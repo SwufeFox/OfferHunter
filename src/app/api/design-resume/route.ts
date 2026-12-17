@@ -295,6 +295,12 @@ export async function POST(req: Request) {
             avatarUrl: draft.profile.avatarUrl,
             customCss: cleanCss,
           });
+          // Feed visual style preference back to profile so future agents respect it
+          const prefEntry = `视觉风格偏好：${prompt.slice(0, 60)}`;
+          const existing = (draft.profile.preferences ?? []).filter(
+            (p) => !p.startsWith("视觉风格偏好："),
+          );
+          draft.profile.preferences = [...existing, prefEntry].slice(-12);
         });
 
         void recordTelemetryEvent({

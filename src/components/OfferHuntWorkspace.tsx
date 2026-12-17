@@ -65,6 +65,8 @@ interface OfferHuntWorkspaceProps {
   userTier?: UserTier;
   websiteCaptureSupported?: boolean;
   onOpenAccountModal?: (source?: string) => void;
+  onDiscussGap?: (topic: string) => void;
+  onOpenInResumeBuilder?: (resumeId: string) => void;
   onUpdateOffer: (id: string, patch: { stage?: OfferStage; notes?: string }) => Promise<void>;
   onDeleteOffer: (id: string) => Promise<void>;
 }
@@ -75,6 +77,8 @@ export function OfferHuntWorkspace({
   userTier = "pro",
   websiteCaptureSupported = true,
   onOpenAccountModal,
+  onDiscussGap,
+  onOpenInResumeBuilder,
   onUpdateOffer,
   onDeleteOffer,
 }: OfferHuntWorkspaceProps) {
@@ -96,6 +100,8 @@ export function OfferHuntWorkspace({
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [pendingDeleteOffer, setPendingDeleteOffer] = useState<StoredOfferRecord | null>(null);
   const [celebrateKey, setCelebrateKey] = useState<number | null>(null);
+  const [importingToBuilder, setImportingToBuilder] = useState(false);
+  const [savedPrefKeys, setSavedPrefKeys] = useState<Record<string, boolean>>({});
   const autoTriggeredRef = useRef(false);
   const abortRef = useRef<AbortController | null>(null);
   const iframeRef = useRef<HTMLIFrameElement>(null);
@@ -225,6 +231,36 @@ export function OfferHuntWorkspace({
     setCopiedKey(key);
     setTimeout(() => setCopiedKey(null), 1600);
     trackEvent("outreach_copied", { tab: key, tier: userTier });
+  }
+
+  async function handleOpenInBuilder(offerId: string) {
+    if (importingToBuilder) return;
+    setImportingToBuilder(true);
+    try {
+      const res = await fetch("/api/store", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "import_offer_to_resume", offerId }),
+      });
+      if (!res.ok) return;
+      const data = (await res.json()) as { store: OfferHuntDatabase; resumeId: string };
+      onStoreUpdated(data.store);
+      onOpenInResumeBuilder?.(data.resumeId);
+    } finally {
+      setImportingToBuilder(false);
+    }
+  }
+
+  async function handleSavePreference(key: string, preference: string) {
+    const res = await fetch("/api/store", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action: "save_preference", preference }),
+    });
+    if (res.ok) {
+      onStoreUpdated((await res.json()) as OfferHuntDatabase);
+      setSavedPrefKeys((prev) => ({ ...prev, [key]: true }));
+    }
   }
 
   function exportCsv() {
@@ -468,20 +504,70 @@ export function OfferHuntWorkspace({
                   </summary>
                   {[
                     {
+                      kind: "jd" as const,
                       title: selectedOffer.sourceKind === "posting" ? "岗位要求" : "参考方向",
                       items: selectedOffer.jdHighlights,
                     },
-                    { title: "经验缺口", items: selectedOffer.missingGaps },
-                    { title: "简历调整", items: selectedOffer.tailoredResume.adaptationNotes },
+                    { kind: "gaps" as const, title: "经验缺口", items: selectedOffer.missingGaps },
+                    {
+                      kind: "notes" as const,
+                      title: "简历调整",
+                      items: selectedOffer.tailoredResume.adaptationNotes,
+                    },
                   ].map(
-                    ({ title, items }) =>
+                    ({ kind, title, items }) =>
                       items.length > 0 && (
                         <section key={title} className="mt-3">
-                          <h3 className="font-semibold">{title}</h3>
-                          <ul className="list-disc space-y-1 pl-5">
-                            {items.map((item, i) => (
-                              <li key={i}>{item}</li>
-                            ))}
+                          <div className="flex items-center justify-between gap-2">
+                            <h3 className="font-semibold">{title}</h3>
+                            {kind === "gaps" && onDiscussGap && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  onDiscussGap(
+                                    `围绕「${selectedOffer.company} · ${selectedOffer.role}」补齐这些经验缺口：\n${items.map((g, idx) => `${idx + 1}. ${g}`).join("\n")}`,
+                                  )
+                                }
+                                className="text-xs font-medium text-[var(--md-sys-color-primary)] hover:underline"
+                              >
+                                打包去建档讨论 →
+                              </button>
+                            )}
+                          </div>
+                          <ul className="mt-1 list-disc space-y-1.5 pl-5">
+                            {items.map((item, i) => {
+                              const prefKey = `${selectedOffer.id}-note-${i}`;
+                              return (
+                                <li key={i} className="pr-1">
+                                  <span>{item}</span>
+                                  {kind === "gaps" && onDiscussGap && (
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        onDiscussGap(
+                                          `[${selectedOffer.company} · ${selectedOffer.role}] 缺口：${item}`,
+                                        )
+                                      }
+                                      className="ml-2 inline-flex items-center rounded-full bg-[var(--md-sys-color-primary-container)]/70 px-2 py-0.5 text-[11px] font-medium text-[var(--md-sys-color-on-primary-container)] transition-opacity hover:opacity-85"
+                                    >
+                                      去讨论 →
+                                    </button>
+                                  )}
+                                  {kind === "notes" && (
+                                    <button
+                                      type="button"
+                                      disabled={savedPrefKeys[prefKey]}
+                                      onClick={() =>
+                                        void handleSavePreference(prefKey, `简历偏好：${item}`)
+                                      }
+                                      className="ml-2 inline-flex items-center rounded-full border border-[var(--md-sys-color-outline-variant)] px-2 py-0.5 text-[11px] text-[var(--md-sys-color-on-surface-variant)] transition-colors hover:border-[var(--md-sys-color-primary)] hover:text-[var(--md-sys-color-primary)] disabled:border-emerald-200 disabled:text-emerald-700"
+                                    >
+                                      {savedPrefKeys[prefKey] ? "已记住偏好" : "记为长期偏好"}
+                                    </button>
+                                  )}
+                                </li>
+                              );
+                            })}
                           </ul>
                         </section>
                       ),
@@ -598,6 +684,19 @@ export function OfferHuntWorkspace({
 
                   {detailTab === "resume" ? (
                     <>
+                      {selectedOffer.packageReady !== false &&
+                        selectedOffer.tailoredResume.markdown &&
+                        onOpenInResumeBuilder && (
+                          <button
+                            type="button"
+                            disabled={importingToBuilder}
+                            onClick={() => void handleOpenInBuilder(selectedOffer.id)}
+                            className="inline-flex h-9 items-center gap-1.5 rounded-full border border-[var(--md-sys-color-outline-variant)] bg-white px-3.5 text-xs font-medium text-[var(--md-sys-color-on-surface)] transition-colors hover:bg-[var(--md-sys-color-surface-container-low)] disabled:opacity-50"
+                          >
+                            <span className="material-symbols-rounded text-[16px]">edit_document</span>
+                            <span>{importingToBuilder ? "导入中…" : "去简历精修"}</span>
+                          </button>
+                        )}
                       <ResumeEvidence
                         scope="hunt"
                         store={store}

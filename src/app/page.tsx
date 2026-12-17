@@ -48,6 +48,8 @@ export default function OfferHuntApp() {
   const [accountSnapshot, setAccountSnapshot] = useState<AccountSnapshot | null>(null);
   const [accountModalOpen, setAccountModalOpen] = useState(false);
   const [showNewTierTag, setShowNewTierTag] = useState(false);
+  const [mentorTopic, setMentorTopic] = useState<{ id: number; text: string } | null>(null);
+  const [builderResumeId, setBuilderResumeId] = useState<string | null>(null);
 
   const bootstrap = useCallback(async () => {
     setLoadFailed(false);
@@ -264,6 +266,8 @@ export default function OfferHuntApp() {
               store={store}
               onStoreUpdated={setStore}
               onGoToBuilder={() => navigate("builder")}
+              externalTopic={mentorTopic}
+              onExternalTopicConsumed={() => setMentorTopic(null)}
             />
           </div>
           <div hidden={view !== "builder"} className="h-full overflow-y-auto px-3 pb-6 sm:px-6">
@@ -272,6 +276,8 @@ export default function OfferHuntApp() {
                 store={store}
                 onStoreUpdated={setStore}
                 onGoToProfile={() => navigate("mentor")}
+                focusResumeId={builderResumeId}
+                onFocusResumeConsumed={() => setBuilderResumeId(null)}
               />
             </div>
           </div>
@@ -284,6 +290,14 @@ export default function OfferHuntApp() {
                   userTier={accountSnapshot?.tier ?? "pro"}
                   websiteCaptureSupported={websiteCaptureSupported}
                   onOpenAccountModal={(src) => void openAccountModal(src ?? "radar")}
+                  onDiscussGap={(topic) => {
+                    setMentorTopic({ id: Date.now(), text: topic });
+                    navigate("mentor");
+                  }}
+                  onOpenInResumeBuilder={(resumeId) => {
+                    setBuilderResumeId(resumeId);
+                    navigate("builder");
+                  }}
                   onUpdateOffer={(id, patch) => mutateStore({ action: "update_offer", id, ...patch })}
                   onDeleteOffer={(id) => mutateStore({ action: "delete_offer", id })}
                 />

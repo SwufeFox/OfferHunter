@@ -61,6 +61,8 @@ export interface UserProfile {
   skills: string[];
   experiences: ProfileExperience[];
   facts: ProfileFact[];
+  /** User editing, content, and visual style preferences fed back to all forked agents. */
+  preferences?: string[];
   /** AI-curated clean Markdown dossier synthesized from materials, chat, and public work inspections. */
   agentNotesMarkdown?: string;
   completeness: number;

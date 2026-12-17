@@ -1,0 +1,27 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "offerhunt-agent",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-10",
+  "compatibility_flags": ["nodejs_compat"],
+  "durable_objects": {
+    "bindings": [
+      {
+        "name": "OfferHuntAgent",
+        "class_name": "OfferHuntAgent"
+      }
+    ]
+  },
+  "migrations": [
+    {
+      "tag": "v1",
+      "new_sqlite_classes": ["OfferHuntAgent"]
+    }
+  ],
+  "r2_buckets": [
+    {
+      "binding": "STORE_BUCKET",
+      "bucket_name": "offerhunt-store"
+    }
+  ]
+}

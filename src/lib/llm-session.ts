@@ -50,6 +50,11 @@ export function buildCandidateBasePrefix(db: OfferHuntDatabase): BasePrefixMessa
  */
 export function buildDynamicStateSnapshot(db: OfferHuntDatabase): string {
   const parts = [`【候选人当前最新档案状态】\n${serializeProfileForLlm(db.profile)}`];
+  if (db.profile.preferences && db.profile.preferences.length > 0) {
+    parts.push(
+      `【候选人已确认的修改与视觉偏好（务必遵循）】\n${db.profile.preferences.map((p) => `- ${p}`).join("\n")}`,
+    );
+  }
   if (db.profile.agentNotesMarkdown?.trim()) {
     parts.push(
       `【Agent 已整理的 Markdown 资料（已核实事实汇总）】\n${db.profile.agentNotesMarkdown.trim().slice(0, 4500)}`,

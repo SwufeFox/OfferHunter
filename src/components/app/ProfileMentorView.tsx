@@ -37,6 +37,8 @@ interface ProfileMentorViewProps {
   store: OfferHuntDatabase;
   onStoreUpdated: (next: OfferHuntDatabase) => void;
   onGoToBuilder: () => void;
+  externalTopic?: { id: number; text: string } | null;
+  onExternalTopicConsumed?: () => void;
 }
 
 function cleanDisplayText(raw: string): string {
@@ -231,7 +233,13 @@ function Review({
   );
 }
 
-export function ProfileMentorView({ store, onStoreUpdated, onGoToBuilder }: ProfileMentorViewProps) {
+export function ProfileMentorView({
+  store,
+  onStoreUpdated,
+  onGoToBuilder,
+  externalTopic,
+  onExternalTopicConsumed,
+}: ProfileMentorViewProps) {
   const [leftTab, setLeftTab] = useState<"profile" | "materials">("profile");
   const [showReview, setShowReview] = useState(true);
   const [uploading, setUploading] = useState(false);
@@ -243,6 +251,25 @@ export function ProfileMentorView({ store, onStoreUpdated, onGoToBuilder }: Prof
   const tonePopoverRef = useRef<HTMLDivElement>(null);
   const [answeringQuestion, setAnsweringQuestion] = useState<string | null>(null);
   const [running, setRunning] = useState(false);
+
+  useEffect(() => {
+    if (!externalTopic?.text) return;
+    setAnsweringQuestion(externalTopic.text);
+    setShowReview(true);
+    onExternalTopicConsumed?.();
+    requestAnimationFrame(() => inputRef.current?.focus());
+  }, [externalTopic, onExternalTopicConsumed]);
+
+  async function removePreference(pref: string) {
+    const res = await fetch("/api/store", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action: "remove_preference", preference: pref }),
+    });
+    if (res.ok) {
+      onStoreUpdated((await res.json()) as OfferHuntDatabase);
+    }
+  }
   const [elapsedSec, setElapsedSec] = useState(0);
   const [pendingUserText, setPendingUserText] = useState<string | null>(null);
   const [traceSteps, setTraceSteps] = useState<ProgressStepEvent[]>([]);
@@ -575,6 +602,29 @@ export function ProfileMentorView({ store, onStoreUpdated, onGoToBuilder }: Prof
                 <section>
                   <h2 className="mb-2 text-sm font-semibold">技能</h2>
                   {profile.skills.join("、")}
+                </section>
+              )}
+              {profile.preferences && profile.preferences.length > 0 && (
+                <section>
+                  <h2 className="mb-2 text-sm font-semibold">修改与风格偏好</h2>
+                  <div className="flex flex-wrap gap-1.5">
+                    {profile.preferences.map((pref) => (
+                      <span
+                        key={pref}
+                        className="inline-flex items-center gap-1 rounded-full bg-[var(--md-sys-color-surface-container-low)] px-2.5 py-1 text-[11px] text-[var(--md-sys-color-on-surface)]"
+                      >
+                        <span className="max-w-[220px] truncate">{pref}</span>
+                        <button
+                          type="button"
+                          aria-label={`移除偏好 ${pref}`}
+                          onClick={() => void removePreference(pref)}
+                          className="ml-0.5 text-[var(--md-sys-color-on-surface-variant)] hover:text-[var(--md-sys-color-error)]"
+                        >
+                          ×
+                        </button>
+                      </span>
+                    ))}
+                  </div>
                 </section>
               )}
               {profile.agentNotesMarkdown && (

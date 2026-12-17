@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { buildResumeDocumentHtml } from "@/lib/resume-html";
 import { createSampleDatabase } from "@/lib/sample-profile";
 import { guardApiRequest } from "@/lib/security/access";
 import { deleteStore, updateStore, writeStore, type OfferStage } from "@/lib/storage/db";
@@ -49,6 +50,9 @@ export async function POST(req: Request) {
     | { action: "update_offer"; id: string; stage?: OfferStage; notes?: string }
     | { action: "delete_offer"; id: string }
     | { action: "delete_generated_resume"; id: string }
+    | { action: "import_offer_to_resume"; offerId: string }
+    | { action: "save_preference"; preference: string }
+    | { action: "remove_preference"; preference: string }
     | { action: "clear_dialog" }
     | { action: "load_sample" }
     | { action: "reset_all" };
@@ -147,6 +151,86 @@ export async function POST(req: Request) {
       db.profile.updatedAt,
       guard.workspaceCookie,
     );
+  }
+
+  if (body.action === "import_offer_to_resume") {
+    let importedId = "";
+    const db = await updateStore(wid, (draft) => {
+      const offer = draft.offers.find((o) => o.id === body.offerId);
+      if (!offer || !offer.tailoredResume.markdown) return;
+      const targetRole = `${offer.company} · ${offer.role}`;
+      const existingIdx = draft.generatedResumes.findIndex((r) => r.id === `from-offer-${offer.id}`);
+      const resumeId = `from-offer-${offer.id}`;
+      importedId = resumeId;
+      const record = {
+        id: resumeId,
+        targetRole,
+        targetJd: offer.jdHighlights.join("\n"),
+        style: "offerhunter" as const,
+        visualBrief: offer.aestheticDna.liveInspected
+          ? `${offer.company} 官网风格（${offer.aestheticDna.vibe}）`
+          : undefined,
+        designNote: offer.aestheticDna.liveInspected
+          ? `已导入 ${offer.company} 投递简历，可继续精修或调整视觉语言`
+          : undefined,
+        highlight: offer.tailoredResume.highlight || offer.role,
+        html:
+          offer.tailoredResume.html ||
+          buildResumeDocumentHtml(offer.tailoredResume.markdown, {
+            title: `${targetRole} - 定制简历`,
+            avatarUrl: draft.profile.avatarUrl,
+          }),
+        markdown: offer.tailoredResume.markdown,
+        latex: "",
+        evidence: offer.evidence,
+        createdAt: now,
+      };
+      if (existingIdx >= 0) {
+        draft.generatedResumes[existingIdx] = record;
+      } else {
+        draft.generatedResumes.unshift(record);
+      }
+      draft.generatedResumes = draft.generatedResumes.slice(0, 12);
+    });
+    if (!importedId) {
+      return NextResponse.json({ error: "该岗位尚未生成定制简历。" }, { status: 400 });
+    }
+    const res = NextResponse.json(
+      { store: db, resumeId: importedId },
+      { headers: { "Cache-Control": "private, no-store" } },
+    );
+    if (guard.workspaceCookie) res.headers.append("Set-Cookie", guard.workspaceCookie);
+    return res;
+  }
+
+  if (body.action === "save_preference") {
+    const pref = String(body.preference ?? "").trim().slice(0, 120);
+    if (!pref) {
+      return NextResponse.json({ error: "偏好内容不能为空。" }, { status: 400 });
+    }
+    const db = await updateStore(wid, (draft) => {
+      const prev = (draft.profile.preferences ?? []).filter((p) => p !== pref);
+      draft.profile.preferences = [...prev, pref].slice(-12);
+    });
+    return await storeResponse({
+      workspaceId: wid,
+      session: guard.session,
+      request: req,
+      db,
+    });
+  }
+
+  if (body.action === "remove_preference") {
+    const pref = String(body.preference ?? "").trim();
+    const db = await updateStore(wid, (draft) => {
+      draft.profile.preferences = (draft.profile.preferences ?? []).filter((p) => p !== pref);
+    });
+    return await storeResponse({
+      workspaceId: wid,
+      session: guard.session,
+      request: req,
+      db,
+    });
   }
 
   if (body.action === "clear_dialog") {

@@ -746,9 +746,17 @@ interface ResumeBuilderViewProps {
   store: OfferHuntDatabase;
   onStoreUpdated: (next: OfferHuntDatabase) => void;
   onGoToProfile: () => void;
+  focusResumeId?: string | null;
+  onFocusResumeConsumed?: () => void;
 }
 
-export function ResumeBuilderView({ store, onStoreUpdated, onGoToProfile }: ResumeBuilderViewProps) {
+export function ResumeBuilderView({
+  store,
+  onStoreUpdated,
+  onGoToProfile,
+  focusResumeId,
+  onFocusResumeConsumed,
+}: ResumeBuilderViewProps) {
   const [roleInput, setRoleInput] = useState<string>();
   const targetRole = roleInput ?? store.profile.targetRoles[0] ?? "";
   const [targetJd, setTargetJd] = useState("");
@@ -759,6 +767,13 @@ export function ResumeBuilderView({ store, onStoreUpdated, onGoToProfile }: Resu
   const [error, setError] = useState<string | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(store.generatedResumes[0]?.id ?? null);
   const [viewMode, setViewMode] = useState<"outline" | "latex">("outline");
+
+  useEffect(() => {
+    if (!focusResumeId) return;
+    setSelectedId(focusResumeId);
+    setViewMode("outline");
+    onFocusResumeConsumed?.();
+  }, [focusResumeId, onFocusResumeConsumed]);
   const [isEditing, setIsEditing] = useState(false);
   const editor = useRef<HTMLTextAreaElement>(null);
   const iframeRef = useRef<HTMLIFrameElement>(null);
