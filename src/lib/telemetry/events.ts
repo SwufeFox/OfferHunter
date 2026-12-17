@@ -29,6 +29,12 @@ export const ALLOWED_EVENT_NAMES = new Set([
   "website_style_succeeded",
   "website_style_failed",
   "feedback_submitted",
+  "outreach_copied",
+  "offer_tailor_started",
+  "offer_tailor_completed",
+  "tier_modal_opened",
+  "tier_switched",
+  "pricing_vote",
 ]);
 
 export interface TelemetryRecord {
@@ -130,6 +136,14 @@ export async function summarizeTelemetry(days = 7): Promise<{
   totalEvents: number;
   uniqueUsers: number;
   eventCounts: Record<string, number>;
+  funnel: {
+    visited: number;
+    mentored: number;
+    hunted: number;
+    ahaAction: number;
+    openedUpgrade: number;
+  };
+  pricingVotes: Record<string, number>;
   recentErrors: Array<{ ts: number; event: string; meta?: Record<string, string | number | boolean> }>;
   feedbacks: Array<{
     ts: number;
@@ -186,6 +200,11 @@ export async function summarizeTelemetry(days = 7): Promise<{
   }
 
   const users = new Set<string>();
+  const mentoredUsers = new Set<string>();
+  const huntedUsers = new Set<string>();
+  const ahaUsers = new Set<string>();
+  const upgradeUsers = new Set<string>();
+  const pricingVotes: Record<string, number> = {};
   const eventCounts: Record<string, number> = {};
   const recentErrors: Array<{
     ts: number;
@@ -203,6 +222,13 @@ export async function summarizeTelemetry(days = 7): Promise<{
   for (const r of records) {
     users.add(r.widHash);
     eventCounts[r.event] = (eventCounts[r.event] ?? 0) + 1;
+    if (r.event === "mentor_completed") mentoredUsers.add(r.widHash);
+    if (r.event === "hunt_completed") huntedUsers.add(r.widHash);
+    if (r.event === "resume_exported" || r.event === "outreach_copied") ahaUsers.add(r.widHash);
+    if (r.event === "tier_modal_opened") upgradeUsers.add(r.widHash);
+    if (r.event === "pricing_vote" && typeof r.meta?.price === "string") {
+      pricingVotes[r.meta.price] = (pricingVotes[r.meta.price] ?? 0) + 1;
+    }
     if (r.event.endsWith("_error") || r.event.endsWith("_failed")) {
       recentErrors.push({ ts: r.ts, event: r.event, meta: r.meta });
     }
@@ -225,6 +251,14 @@ export async function summarizeTelemetry(days = 7): Promise<{
     totalEvents: records.length,
     uniqueUsers: users.size,
     eventCounts,
+    funnel: {
+      visited: users.size,
+      mentored: mentoredUsers.size,
+      hunted: huntedUsers.size,
+      ahaAction: ahaUsers.size,
+      openedUpgrade: upgradeUsers.size,
+    },
+    pricingVotes,
     recentErrors: recentErrors.slice(0, 50),
     feedbacks: feedbacks.slice(0, 100),
   };

@@ -125,6 +125,13 @@ export default function OfferHuntApp() {
     setView(next);
   }
 
+  async function openAccountModal(source = "header") {
+    trackEvent("tier_modal_opened", { source, tier: accountSnapshot?.tier ?? "pro" });
+    setAccountModalOpen(true);
+    const res = await fetch("/api/account");
+    if (res.ok) setAccountSnapshot((await res.json()) as AccountSnapshot);
+  }
+
   if (authRequired) {
     return (
       <InviteGateModal
@@ -243,11 +250,7 @@ export default function OfferHuntApp() {
               </nav>
               <TierBadgeButton
                 snapshot={accountSnapshot}
-                onClick={async () => {
-                  setAccountModalOpen(true);
-                  const res = await fetch("/api/account");
-                  if (res.ok) setAccountSnapshot((await res.json()) as AccountSnapshot);
-                }}
+                onClick={() => void openAccountModal("header")}
               />
             </div>
           </div>
@@ -277,6 +280,7 @@ export default function OfferHuntApp() {
                   onStoreUpdated={setStore}
                   userTier={accountSnapshot?.tier ?? "pro"}
                   websiteCaptureSupported={websiteCaptureSupported}
+                  onOpenAccountModal={(src) => void openAccountModal(src ?? "radar")}
                   onUpdateOffer={(id, patch) => mutateStore({ action: "update_offer", id, ...patch })}
                   onDeleteOffer={(id) => mutateStore({ action: "delete_offer", id })}
                 />

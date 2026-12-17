@@ -64,6 +64,7 @@ interface OfferHuntWorkspaceProps {
   onStoreUpdated: (nextStore: OfferHuntDatabase) => void;
   userTier?: UserTier;
   websiteCaptureSupported?: boolean;
+  onOpenAccountModal?: (source?: string) => void;
   onUpdateOffer: (id: string, patch: { stage?: OfferStage; notes?: string }) => Promise<void>;
   onDeleteOffer: (id: string) => Promise<void>;
 }
@@ -73,6 +74,7 @@ export function OfferHuntWorkspace({
   onStoreUpdated,
   userTier = "pro",
   websiteCaptureSupported = true,
+  onOpenAccountModal,
   onUpdateOffer,
   onDeleteOffer,
 }: OfferHuntWorkspaceProps) {
@@ -184,6 +186,10 @@ export function OfferHuntWorkspace({
     if (tailoringIds.includes(offerId)) return;
     setError(null);
     setTailoringIds((prev) => [...prev, offerId]);
+    trackEvent("offer_tailor_started", {
+      tier: userTier,
+      readyCount: store.offers.filter((o) => o.packageReady !== false).length,
+    });
     try {
       const res = await fetch("/api/tailor-offer", {
         method: "POST",
@@ -196,6 +202,7 @@ export function OfferHuntWorkspace({
         return;
       }
       onStoreUpdated(data);
+      trackEvent("offer_tailor_completed", { tier: userTier });
     } catch {
       setError("网络中断，定制生成失败。");
     } finally {
@@ -217,6 +224,7 @@ export function OfferHuntWorkspace({
     await navigator.clipboard.writeText(text);
     setCopiedKey(key);
     setTimeout(() => setCopiedKey(null), 1600);
+    trackEvent("outreach_copied", { tab: key, tier: userTier });
   }
 
   function exportCsv() {
@@ -344,6 +352,20 @@ export function OfferHuntWorkspace({
       ) : (
         <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
           <div className="max-h-52 space-y-1.5 overflow-y-auto lg:col-span-3 lg:max-h-[calc(100dvh-170px)]">
+            {!isUltra && offers.filter((o) => o.packageReady === false).length >= 2 && onOpenAccountModal && (
+              <div className="flex items-center justify-between gap-2 rounded-xl border border-indigo-100 bg-indigo-50/70 px-3 py-2 text-[11px] text-indigo-900">
+                <span className="truncate">
+                  {offers.filter((o) => o.packageReady === false).length} 家待定制 · Ultra 可一键并发
+                </span>
+                <button
+                  type="button"
+                  onClick={() => onOpenAccountModal("batch_nudge")}
+                  className="shrink-0 rounded-full bg-slate-900 px-2.5 py-0.5 text-[10px] font-semibold text-amber-200 transition-opacity hover:opacity-90"
+                >
+                  解锁并发
+                </button>
+              </div>
+            )}
             {offers.map((offer) => {
               const active = offer.id === selectedOffer?.id;
               const stageLabel = STAGES.find((s) => s.id === offer.stage)?.label;

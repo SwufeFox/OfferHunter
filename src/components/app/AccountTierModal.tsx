@@ -4,7 +4,9 @@ import { useEffect, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import { Check, Crown, KeyRound, LogOut, Sparkles, User, X, Zap } from "lucide-react";
 import type { PublicAccount } from "@/lib/security/accounts";
+import type { BetaBudgetSnapshot } from "@/lib/security/beta-budget";
 import type { TierConfig, UserTier } from "@/lib/security/tiers";
+import { trackEvent } from "@/lib/telemetry/client";
 
 export interface AccountSnapshot {
   account: PublicAccount | null;
@@ -16,6 +18,7 @@ export interface AccountSnapshot {
     used10m: number;
     limit10m: number;
   };
+  betaBudget?: BetaBudgetSnapshot;
   canSwitchTier: boolean;
   allTiers: Record<UserTier, TierConfig>;
 }
@@ -108,6 +111,24 @@ export function AccountTierModal({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [pricingVote, setPricingVote] = useState<string | null>(() => {
+    if (typeof window === "undefined") return null;
+    try {
+      return window.localStorage.getItem("offerhunt_pricing_vote");
+    } catch {
+      return null;
+    }
+  });
+
+  function handlePricingVote(price: string) {
+    setPricingVote(price);
+    try {
+      window.localStorage.setItem("offerhunt_pricing_vote", price);
+    } catch {
+      // ignore storage failure
+    }
+    trackEvent("pricing_vote", { price, tier: snapshot?.tier ?? "pro" });
+  }
 
   useEffect(() => {
     if (!open) return;
@@ -197,6 +218,7 @@ export function AccountTierModal({
         return;
       }
       onUpdated(data);
+      trackEvent("tier_switched", { from: snapshot.tier, to: tier });
       setNotice(`已切换至 ${data.tierConfig.name}`);
     } finally {
       setBusy(false);
@@ -259,11 +281,31 @@ export function AccountTierModal({
             {/* Header */}
             <div className="flex items-start justify-between gap-3">
               <div>
-                <h2 className="text-lg font-bold tracking-tight text-slate-900">
-                  账户与会员
-                </h2>
+                <div className="flex flex-wrap items-center gap-2">
+                  <h2 className="text-lg font-bold tracking-tight text-slate-900">
+                    账户与会员
+                  </h2>
+                  {snapshot.betaBudget?.enabled && (
+                    <span
+                      className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-medium ${
+                        snapshot.betaBudget.exhausted
+                          ? "bg-amber-50 text-amber-700"
+                          : "bg-indigo-50 text-indigo-700"
+                      }`}
+                    >
+                      <span
+                        className={`size-1.5 rounded-full ${
+                          snapshot.betaBudget.exhausted ? "bg-amber-500" : "bg-indigo-500"
+                        }`}
+                      />
+                      {snapshot.betaBudget.exhausted
+                        ? "内测算力池已耗尽 · 已有数据永久保留"
+                        : `内测算力池剩余 ${snapshot.betaBudget.remainingPct}%`}
+                    </span>
+                  )}
+                </div>
                 <p className="mt-0.5 text-xs text-slate-500">
-                  今日额度 {usage.usedToday} / {usage.dailyLimit} 次
+                  今日额度 {usage.usedToday} / {usage.dailyLimit} 次 · 无自动续费，拿到 Offer 随时停
                 </p>
               </div>
               <button
@@ -605,6 +647,31 @@ export function AccountTierModal({
                 </button>
               </form>
             )}
+
+            {/* Lightweight 1-click pricing willingness poll */}
+            <div className="mt-4 flex flex-wrap items-center justify-between gap-2 rounded-2xl bg-slate-50 px-4 py-2.5 text-xs text-slate-600">
+              {pricingVote ? (
+                <span className="text-slate-600">
+                  已记录你的意向（{pricingVote}），正式上线将送早鸟 5 折。
+                </span>
+              ) : (
+                <>
+                  <span>内测后，30 天 Ultra 冲刺卡你愿意付多少？</span>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {["¥19", "¥39", "¥69", "仅用免费"].map((opt) => (
+                      <button
+                        key={opt}
+                        type="button"
+                        onClick={() => handlePricingVote(opt)}
+                        className="rounded-full border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-medium text-slate-700 transition-colors hover:border-indigo-300 hover:bg-indigo-50 hover:text-indigo-700"
+                      >
+                        {opt}
+                      </button>
+                    ))}
+                  </div>
+                </>
+              )}
+            </div>
           </motion.div>
         </motion.div>
       )}

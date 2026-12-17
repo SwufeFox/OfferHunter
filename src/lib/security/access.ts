@@ -11,6 +11,7 @@ import {
   type WorkspaceSession,
 } from "./session";
 import { readAccountCookie, readEffectiveTier } from "./accounts";
+import { recordBetaAiCall } from "./beta-budget";
 import { checkRateLimit } from "./rate-limit";
 import { getTierConfig, type TierConfig, type UserTier } from "./tiers";
 
@@ -244,6 +245,10 @@ export function guardApiRequest(
         };
       }
     }
+  }
+
+  if (options.rateLimit === "ai") {
+    recordBetaAiCall();
   }
 
   return {

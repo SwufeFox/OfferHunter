@@ -1,3 +1,5 @@
+import { isBetaBudgetExhaustedSync } from "./beta-budget";
+
 export type UserTier = "free" | "pro" | "ultra";
 
 export interface TierConfig {
@@ -62,10 +64,12 @@ export const TIER_CONFIGS: Record<UserTier, TierConfig> = {
 
 export function getDefaultTier(): UserTier {
   const envDefault = process.env.OFFERHUNT_DEFAULT_TIER?.trim().toLowerCase();
-  if (envDefault === "free" || envDefault === "pro" || envDefault === "ultra") {
-    return envDefault;
+  const base: UserTier =
+    envDefault === "free" || envDefault === "pro" || envDefault === "ultra" ? envDefault : "pro";
+  if (base === "ultra" && isBetaBudgetExhaustedSync()) {
+    return "free";
   }
-  return "pro";
+  return base;
 }
 
 export function isValidTier(value: unknown): value is UserTier {

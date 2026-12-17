@@ -13,6 +13,7 @@ import {
   updateAccountTier,
   verifyTierUpgradeCode,
 } from "@/lib/security/accounts";
+import { getBetaBudgetSnapshot } from "@/lib/security/beta-budget";
 import { checkRateLimit, peekRateLimitCount } from "@/lib/security/rate-limit";
 import {
   buildWorkspaceCookieHeader,
@@ -38,6 +39,7 @@ async function buildAccountPayload(req: Request, overrideTier?: UserTier) {
 
   const usedToday = peekRateLimitCount(`ai:day:${workspaceId}`, 24 * 60 * 60 * 1000);
   const used10m = peekRateLimitCount(`ai:short:${ip}:${workspaceId}`, 10 * 60 * 1000);
+  const betaBudget = await getBetaBudgetSnapshot();
 
   return {
     account: account ? toPublicAccount(account) : null,
@@ -49,6 +51,7 @@ async function buildAccountPayload(req: Request, overrideTier?: UserTier) {
       used10m,
       limit10m: tierConfig.aiPer10m,
     },
+    betaBudget,
     canSwitchTier: allowSelfTierSwitch(),
     allTiers: TIER_CONFIGS,
   };
@@ -118,6 +121,7 @@ export async function POST(req: Request) {
     const tierConfig = getTierConfig(result.account.tier);
     const usedToday = peekRateLimitCount(`ai:day:${result.account.workspaceId}`, 24 * 60 * 60 * 1000);
     const used10m = peekRateLimitCount(`ai:short:${ip}:${result.account.workspaceId}`, 10 * 60 * 1000);
+    const betaBudget = await getBetaBudgetSnapshot();
     const res = NextResponse.json(
       {
         account: toPublicAccount(result.account),
@@ -129,6 +133,7 @@ export async function POST(req: Request) {
           used10m,
           limit10m: tierConfig.aiPer10m,
         },
+        betaBudget,
         canSwitchTier: allowSelfTierSwitch(),
         allTiers: TIER_CONFIGS,
         workspaceChanged: result.account.workspaceId !== guestSession.workspaceId,
