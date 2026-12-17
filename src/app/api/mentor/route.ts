@@ -1,0 +1,435 @@
+import { guard, type Event } from "@/lib/agent-loop-dsl/dsl";
+import {
+  createMentorTools,
+  toxicMentorProgram,
+  type MentorRunState,
+} from "@/lib/programs/toxic-mentor";
+import { readStore, updateStore } from "@/lib/storage/db";
+import type { ProgressStepEvent, RunSummary } from "@/lib/types";
+import { createOpenAIWorld } from "@/lib/world/openai-world";
+
+export const runtime = "nodejs";
+export const maxDuration = 180;
+
+const URL_REGEX = /https?:\/\/[^\s,，;；)）\]】"'<>]+/gi;
+
+function normalizeUrlKey(rawUrl: string): string {
+  return rawUrl.trim().replace(/[.,。，;；)）\]】]+$/, "").replace(/\/+$/, "").toLowerCase();
+}
+
+function buildLinkLabel(url: string, provided?: string): string {
+  const cleanProvided = (provided ?? "").trim();
+  if (cleanProvided && !/^https?:\/\//i.test(cleanProvided) && cleanProvided.length <= 36) {
+    return cleanProvided;
+  }
+  try {
+    const parsed = new URL(url);
+    const host = parsed.hostname.replace(/^www\./, "");
+    const pathPart = parsed.pathname && parsed.pathname !== "/" ? parsed.pathname.replace(/\/+$/, "") : "";
+    return `${host}${pathPart}`.slice(0, 42);
+  } catch {
+    return url.slice(0, 42);
+  }
+}
+
+function sanitizeContactAndExtractLinks(rawContact: string): {
+  contact: string;
+  extractedLinks: Array<{ label: string; url: string }>;
+} {
+  const extractedLinks: Array<{ label: string; url: string }> = [];
+  const seenUrls = new Set<string>();
+
+  const withoutUrls = rawContact.replace(URL_REGEX, (match) => {
+    const cleanedUrl = match.replace(/[.,。，;；)）\]】]+$/, "");
+    const key = normalizeUrlKey(cleanedUrl);
+    if (cleanedUrl && !seenUrls.has(key)) {
+      seenUrls.add(key);
+      extractedLinks.push({
+        label: buildLinkLabel(cleanedUrl),
+        url: cleanedUrl,
+      });
+    }
+    return " ";
+  });
+
+  // Strip parenthetical verification / HTTP meta-commentary
+  const withoutMetaParens = withoutUrls.replace(
+    /[（(][^）)]*(?:HTTP\s*\d+|公开可访问|可访问|可核验|HR|招聘方|复核|免登录|可达|已验证|待核验|待验证|实测)[^）)]*[）)]/gi,
+    " "
+  );
+
+  // Split into contact tokens and drop verification noise or dangling URL labels
+  const parts = withoutMetaParens
+    .split(/[|｜/／,，;；\n·•]+/)
+    .map((part) =>
+      part
+        .replace(
+          /(?:均|已)?(?:公开)?可访问|HTTP\s*\d{3}|(?:HR|招聘方)(?:可直接|可)?核验|复核(?:通过|正常|成功)?|免登录(?:可)?(?:访问|查看|达)|链接(?:可)?(?:达|访问)|待核验|待验证/gi,
+          ""
+        )
+        .replace(/^(?:链接|网址|作品集(?:链接)?|个人主页|主页|博客|GitHub|Portfolio)\s*[:：]?\s*$/i, "")
+        .replace(/[:：]\s*$/, "")
+        .replace(/\s+/g, " ")
+        .trim()
+    )
+    .filter((part) => part.length >= 2 && !/^[()（）[\]【】\-—_]+$/.test(part));
+
+  const uniqueParts: string[] = [];
+  const seenParts = new Set<string>();
+  for (const part of parts) {
+    const key = part.toLowerCase();
+    if (!seenParts.has(key)) {
+      seenParts.add(key);
+      uniqueParts.push(part);
+    }
+  }
+
+  return {
+    contact: uniqueParts.join(" · ").slice(0, 80),
+    extractedLinks,
+  };
+}
+
+function sanitizeSkillList(skills: string[]): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const raw of skills) {
+    const cleaned = String(raw ?? "")
+      .trim()
+      .replace(/^[-•·\d.、\s]+/, "")
+      .replace(/[（(][^）)]*[）)]/g, "")
+      .replace(/^(?:熟练掌握|熟练使用|熟悉|精通|掌握|了解)\s*/g, "")
+      .trim();
+    if (cleaned.length < 2 || cleaned.length > 12) continue;
+    if (/待验证|待补齐|待补充|待核验|不可|暂无|未知|NULL|HTTP\s*\d/i.test(cleaned)) continue;
+    const key = cleaned.toLowerCase();
+    if (!seen.has(key)) {
+      seen.add(key);
+      out.push(cleaned);
+    }
+    if (out.length >= 10) break;
+  }
+  return out;
+}
+
+function sanitizeFollowUpQuestions(questions: string[]): string[] {
+  const out: string[] = [];
+  for (const raw of questions) {
+    const cleaned = String(raw ?? "")
+      .trim()
+      .replace(/^(?:Q\d+|\d+[.)、]|[-•·])\s*/i, "")
+      .replace(/\s+/g, " ")
+      .trim();
+    if (!cleaned || out.includes(cleaned)) continue;
+    out.push(cleaned);
+    if (out.length >= 2) break;
+  }
+  return out;
+}
+
+function upsertProfileLink(
+  links: Array<{ label: string; url: string; reachable?: boolean }>,
+  incoming: { label?: string; url: string; reachable?: boolean }
+) {
+  const cleanedUrl = incoming.url.trim().replace(/[.,。，;；)）\]】]+$/, "");
+  if (!/^https?:\/\//i.test(cleanedUrl)) return;
+  const key = normalizeUrlKey(cleanedUrl);
+  const existing = links.find((l) => normalizeUrlKey(l.url) === key);
+  if (existing) {
+    if (typeof incoming.reachable === "boolean") {
+      existing.reachable = incoming.reachable;
+    }
+    if (incoming.label && !existing.label) {
+      existing.label = buildLinkLabel(cleanedUrl, incoming.label);
+    }
+  } else {
+    links.push({
+      label: buildLinkLabel(cleanedUrl, incoming.label),
+      url: cleanedUrl,
+      ...(typeof incoming.reachable === "boolean" ? { reachable: incoming.reachable } : {}),
+    });
+  }
+}
+
+function toStep(e: Event): ProgressStepEvent | null {
+  const id = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+  const timestamp = Date.now();
+  if (e.type === "tool") {
+    if (e.call.name === "fetch_ghfind_score") {
+      return {
+        id,
+        timestamp,
+        status: e.res.isError ? "error" : "done",
+        label: `ghfind 扫描 @${String(e.call.arguments?.username ?? "")}`,
+        badge: "ghfind",
+      };
+    }
+    if (e.call.name === "extract_and_audit_links") {
+      return {
+        id,
+        timestamp,
+        status: e.res.isError ? "error" : "done",
+        label: "核验公开作品链接",
+        badge: "链接",
+      };
+    }
+    if (e.call.name === "commit_mentor_turn") {
+      return {
+        id,
+        timestamp,
+        status: "done",
+        label: "正在更新档案…",
+        badge: "已入库",
+      };
+    }
+  }
+  return null;
+}
+
+export async function POST(req: Request) {
+  const body = (await req.json()) as {
+    userMessage?: string;
+    answeringQuestion?: string;
+    githubHandle?: string;
+  };
+
+  const userMessage = (body.userMessage ?? "").trim();
+  const currentDb = await readStore();
+  const enabledMaterials = currentDb.materials.filter((m) => m.enabled);
+
+  if (!userMessage && enabledMaterials.length === 0 && !body.githubHandle?.trim()) {
+    return new Response(JSON.stringify({ error: "请先上传素材或输入内容。" }), {
+      status: 400,
+      headers: { "Content-Type": "application/json" },
+    });
+  }
+
+  const apiKey = process.env.OPENAI_API_KEY?.trim() || "";
+  const baseUrl = process.env.OPENAI_BASE_URL?.trim() || "http://127.0.0.1:3425/v1";
+  const modelId = process.env.LLM_MODEL?.trim() || "minimax-code/MiniMax-M3.1-Flash";
+  const contextWindow = Number(process.env.LLM_CONTEXT_WINDOW || 128_000);
+  const maxTokens = Number(process.env.LLM_MAX_TOKENS || 16_384);
+
+  if (!apiKey) {
+    return new Response(JSON.stringify({ error: "服务端未配置模型密钥" }), { status: 500 });
+  }
+
+  const encoder = new TextEncoder();
+
+  const stream = new ReadableStream({
+    async start(controller) {
+      const send = (event: string, data: unknown) => {
+        controller.enqueue(encoder.encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`));
+      };
+
+      const startedAt = Date.now();
+      const state: MentorRunState = { ghfind: null, linkAudits: [], commit: null };
+      const firstProfile = !currentDb.profile.name && !currentDb.profile.experiences.length;
+      const tools = createMentorTools(state, firstProfile);
+
+      try {
+        const world = createOpenAIWorld({
+          apiKey,
+          baseUrl,
+          modelId,
+          contextWindow,
+          maxTokens,
+          tools,
+        });
+
+        const io = guard(world, {
+          fuel: 20,
+          emit(e) {
+            const step = toStep(e);
+            if (step) send("trace", step);
+          },
+        });
+
+        send("trace", {
+          id: "start",
+          timestamp: Date.now(),
+          status: "running",
+          label: "正在整理经历…",
+          badge: "分析中",
+        } satisfies ProgressStepEvent);
+
+        const recentDialog = currentDb.dialog
+          .slice(-6)
+          .map((m) => `${m.role === "user" ? "用户" : "导师"}：${m.content}`)
+          .join("\n");
+
+        const materialsText = enabledMaterials
+          .map(
+            (m, i) =>
+              `[素材 ${i + 1} · ${m.name} (${m.format.toUpperCase()})]\n${m.extractedText.slice(0, 4500)}`
+          )
+          .join("\n\n");
+
+        const taskPrompt = [
+          firstProfile ? "首次建档。请先从原文提取姓名、求职意向和每段经历，写入 profileUpdate，再给出点评。没有提供的资料不要猜测。" : "",
+          `当前用户画像数据库快照：\n${JSON.stringify(currentDb.profile, null, 2)}`,
+          body.githubHandle?.trim() ? `用户新填写的 GitHub：${body.githubHandle.trim()}` : "",
+          materialsText ? `已上传并启用的素材：\n${materialsText}` : "",
+          recentDialog ? `最近对话记录：\n${recentDialog}` : "",
+          body.answeringQuestion
+            ? `用户正在回答你上一轮的追问「${body.answeringQuestion}」：\n${userMessage}`
+            : userMessage
+              ? `用户本轮输入：\n${userMessage}`
+              : "请从已启用的素材中整理经历，给出最值得改的一处建议。",
+        ]
+          .filter(Boolean)
+          .join("\n\n");
+
+        const result = await toxicMentorProgram(taskPrompt, { io, window: contextWindow });
+
+        if (!state.commit) {
+          throw new Error("导师本轮未成功写入画像，请再试一次。");
+        }
+
+        const commit = state.commit;
+        const now = Date.now();
+
+        const updatedDb = await updateStore((draft) => {
+          const u = commit.profileUpdate ?? {};
+          if (u.name) draft.profile.name = u.name.trim();
+
+          const rawContact = u.contact ?? draft.profile.contact;
+          if (rawContact) {
+            const { contact, extractedLinks } = sanitizeContactAndExtractLinks(rawContact);
+            draft.profile.contact = contact;
+            for (const link of extractedLinks) {
+              upsertProfileLink(draft.profile.links, link);
+            }
+          }
+
+          if (u.education) draft.profile.education = u.education.trim();
+          if (u.githubHandle || body.githubHandle?.trim()) {
+            draft.profile.githubHandle = (u.githubHandle || body.githubHandle || "").trim();
+          }
+          if (Array.isArray(u.targetRoles) && u.targetRoles.length > 0) {
+            draft.profile.targetRoles = [
+              ...new Set([...u.targetRoles.map((r) => r.trim()).filter(Boolean), ...draft.profile.targetRoles]),
+            ].slice(0, 6);
+          }
+          if (Array.isArray(u.links) && u.links.length > 0) {
+            for (const link of u.links) {
+              if (link?.url) {
+                upsertProfileLink(draft.profile.links, {
+                  label: link.label,
+                  url: link.url,
+                });
+              }
+            }
+          }
+          if (Array.isArray(u.skills) && u.skills.length > 0) {
+            draft.profile.skills = sanitizeSkillList([...u.skills, ...draft.profile.skills]);
+          } else if (draft.profile.skills.length > 0) {
+            draft.profile.skills = sanitizeSkillList(draft.profile.skills);
+          }
+          if (Array.isArray(u.experiences) && u.experiences.length > 0) {
+            for (const exp of u.experiences) {
+              const idx = draft.profile.experiences.findIndex(
+                (e) =>
+                  e.projectName.toLowerCase() === exp.projectName.toLowerCase() ||
+                  (e.company.toLowerCase() === exp.company.toLowerCase() &&
+                    e.role.toLowerCase() === exp.role.toLowerCase())
+              );
+              const normalized = {
+                id: idx >= 0 ? draft.profile.experiences[idx]!.id : `exp-${now}-${Math.random().toString(36).slice(2, 6)}`,
+                company: exp.company,
+                role: exp.role,
+                period: exp.period,
+                projectName: exp.projectName,
+                situation: exp.situation,
+                task: exp.task,
+                action: Array.isArray(exp.action) ? exp.action : [String(exp.action ?? "")],
+                result: exp.result,
+                gaps: Array.isArray(exp.gaps) ? exp.gaps : [],
+              };
+              if (idx >= 0) draft.profile.experiences[idx] = normalized;
+              else draft.profile.experiences.unshift(normalized);
+            }
+          }
+          if (state.ghfind) {
+            draft.profile.ghfind = state.ghfind;
+            if (state.ghfind.username && !draft.profile.githubHandle) {
+              draft.profile.githubHandle = state.ghfind.username;
+            }
+          }
+          if (state.linkAudits.length > 0) {
+            for (const la of state.linkAudits) {
+              if (!la.url) continue;
+              upsertProfileLink(draft.profile.links, {
+                label: la.label,
+                url: la.url,
+                reachable: la.status === "reachable",
+              });
+            }
+          }
+          const fact = body.answeringQuestion && userMessage
+            ? { question: body.answeringQuestion, answer: userMessage }
+            : u.confirmedFact;
+          if (fact?.answer) {
+            draft.profile.facts.unshift({
+              id: `fact-${now}`,
+              question: fact.question,
+              answer: fact.answer,
+              addedAt: now,
+            });
+          }
+
+          if (userMessage) {
+            draft.dialog.push({
+              id: `msg-u-${now}`,
+              role: "user",
+              content: body.answeringQuestion
+                ? `「${body.answeringQuestion}」\n${userMessage}`
+                : userMessage,
+              timestamp: now,
+            });
+          }
+
+          draft.dialog.push({
+            id: `msg-m-${now + 1}`,
+            role: "mentor",
+            content: commit.roastContent,
+            timestamp: now + 1,
+            roastScore: commit.roastScore,
+            redFlags: commit.redFlags?.slice(0, 2),
+            followUpQuestions: sanitizeFollowUpQuestions(commit.followUpQuestions ?? []),
+            profileUpdatedNote: u.profileUpdatedNote,
+          });
+          draft.dialog = draft.dialog.slice(-30);
+        });
+
+        const summary: RunSummary = {
+          turns: result.turns,
+          durationMs: Date.now() - startedAt,
+        };
+
+        send("trace", {
+          id: "done",
+          timestamp: Date.now(),
+          status: "done",
+          label: `画像完整度 ${updatedDb.profile.completeness}%`,
+          badge: "完成",
+        } satisfies ProgressStepEvent);
+
+        send("result", { store: updatedDb, summary });
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        send("error", { message });
+      } finally {
+        controller.close();
+      }
+    },
+  });
+
+  return new Response(stream, {
+    headers: {
+      "Content-Type": "text/event-stream; charset=utf-8",
+      "Cache-Control": "no-cache, no-transform",
+      Connection: "keep-alive",
+    },
+  });
+}
