@@ -1,5 +1,9 @@
 import { guard, type Event } from "@/lib/agent-loop-dsl/dsl";
-import { buildCandidateBasePrefix, UNIFIED_BASE_SYSTEM } from "@/lib/llm-session";
+import {
+  buildCandidateBasePrefix,
+  buildDynamicStateSnapshot,
+  UNIFIED_BASE_SYSTEM,
+} from "@/lib/llm-session";
 import {
   createOfferHuntTools,
   OFFER_HUNTER_SYSTEM,
@@ -11,7 +15,11 @@ import { readStore, updateStore } from "@/lib/storage/db";
 import { indexResumeSources, materialLimits } from "@/lib/resume-evidence";
 import { recordTelemetryEvent } from "@/lib/telemetry/events";
 import { neutralAesthetic } from "@/lib/tools/employer-vision";
-import { searchInternetOffers, type CompanyScale } from "@/lib/tools/web-tools";
+import {
+  resolveCompanyWebsiteUrl,
+  searchInternetOffers,
+  type CompanyScale,
+} from "@/lib/tools/web-tools";
 import type { EmployerAestheticDNA, ProgressStepEvent, RunSummary } from "@/lib/types";
 import { createOpenAIWorld } from "@/lib/world/openai-world";
 
@@ -192,36 +200,47 @@ export async function POST(req: Request) {
           }
 
           const now = Date.now();
-          const discovered = primaryRes.offers.slice(0, 4).map((raw, idx) => ({
-            id: `off-${now}-${idx}-${Math.random().toString(36).slice(2, 5)}`,
-            company: raw.company,
-            role: raw.role,
-            location: raw.location,
-            source: raw.source,
-            sourceKind: raw.sourceKind,
-            sourceUrl: raw.sourceUrl,
-            companyUrl: raw.companyUrl,
-            companySize: raw.companySize,
-            matchScore: raw.sourceKind === "posting" ? 78 : 70,
-            tier: (raw.sourceKind === "posting" ? "A" : "B") as "S" | "A" | "B",
-            jdHighlights: raw.snippet ? [raw.snippet.slice(0, 220)] : (raw.tags ?? []),
-            missingGaps: [],
-            aestheticDna: neutralAesthetic(raw.companyUrl || raw.sourceUrl, "点击下方按钮生成专属定制投递包"),
-            tailoredResume: {
-              adaptationNotes: [],
-              highlight: "",
-              oneLineIntro: "",
-              projects: [],
-              markdown: "",
-              html: "",
-            },
-            outreach: {
-              bossGreeting: "",
-              coldEmailSubject: "",
-              coldEmailBody: "",
-              applyChannel: raw.sourceUrl || raw.companyUrl || "官网直投",
-            },
-          }));
+          const topRaw = primaryRes.offers.slice(0, 4);
+          const resolvedUrls = await Promise.all(
+            topRaw.map((raw) =>
+              raw.companyUrl
+                ? Promise.resolve(raw.companyUrl)
+                : resolveCompanyWebsiteUrl(raw.company, raw.sourceUrl).catch(() => ""),
+            ),
+          );
+          const discovered = topRaw.map((raw, idx) => {
+            const companyUrl = resolvedUrls[idx] || raw.companyUrl || "";
+            return {
+              id: `off-${now}-${idx}-${Math.random().toString(36).slice(2, 5)}`,
+              company: raw.company,
+              role: raw.role,
+              location: raw.location,
+              source: raw.source,
+              sourceKind: raw.sourceKind,
+              sourceUrl: raw.sourceUrl,
+              companyUrl,
+              companySize: raw.companySize,
+              matchScore: raw.sourceKind === "posting" ? 78 : 70,
+              tier: (raw.sourceKind === "posting" ? "A" : "B") as "S" | "A" | "B",
+              jdHighlights: raw.snippet ? [raw.snippet.slice(0, 220)] : (raw.tags ?? []),
+              missingGaps: [],
+              aestheticDna: neutralAesthetic(companyUrl || raw.sourceUrl, "点击下方按钮生成专属定制投递包"),
+              tailoredResume: {
+                adaptationNotes: [],
+                highlight: "",
+                oneLineIntro: "",
+                projects: [],
+                markdown: "",
+                html: "",
+              },
+              outreach: {
+                bossGreeting: "",
+                coldEmailSubject: "",
+                coldEmailBody: "",
+                applyChannel: raw.sourceUrl || companyUrl || "官网直投",
+              },
+            };
+          });
 
           const updatedDb = await updateStore(wid, (draft) => {
             for (const offer of discovered) {
@@ -313,8 +332,9 @@ export async function POST(req: Request) {
           badge: "启动",
         } satisfies ProgressStepEvent);
 
-        // Forked child branch from shared candidate root session (materials + profile already in basePrefix)
+        // Layer 2 (Dynamic Profile State + Hunt Task) placed AFTER cached Layer 0+1 prefix
         const taskPrompt = [
+          buildDynamicStateSnapshot(currentDb),
           `【当前分支任务：多角度猎寻与定制投递】\n${OFFER_HUNTER_SYSTEM}`,
           autoExplore
             ? `用户未指定具体关键词：请直接从根会话的素材与档案中提炼 2 个不同角度的搜索关键词（例如：角度1贴合核心技术/项目方向，角度2拓展交叉赛道或英文/远程岗位），分别调用 search_internet_offers 以最大化公司与赛道多样性。`

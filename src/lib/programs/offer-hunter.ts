@@ -8,10 +8,14 @@ import {
   type Program,
   type Toolset,
 } from "@/lib/agent-loop-dsl/dsl";
-import { renderOfferHunterHtml, renderOfferHunterMarkdown } from "@/lib/templates/offerhunter-renderer";
-import { inspectEmployerWebsite, neutralAesthetic } from "@/lib/tools/employer-vision";
 import {
-  employerSiteFromPosting,
+  applyCustomCssToOfferHtml,
+  renderOfferHunterHtml,
+  renderOfferHunterMarkdown,
+} from "@/lib/templates/offerhunter-renderer";
+import { inspectEmployerWebsiteWithCss, neutralAesthetic } from "@/lib/tools/employer-vision";
+import {
+  resolveCompanyWebsiteUrl,
   searchInternetOffers,
   type CompanyScale,
   type RawWebOffer,
@@ -56,18 +60,27 @@ export function createOfferHuntTools(
   const salt = opts?.salt;
   const excludeCompanies = opts?.excludeCompanies ?? [];
   const pending = new Map<string, Promise<EmployerAestheticDNA>>();
+  const customCssByUrl: Record<string, string> = {};
   async function inspect(offer: RawWebOffer) {
-    if (!offer.companyUrl && offer.sourceKind === "posting") {
-      offer.companyUrl = await employerSiteFromPosting(offer.sourceUrl);
+    if (!offer.companyUrl) {
+      offer.companyUrl = await resolveCompanyWebsiteUrl(offer.company, offer.sourceUrl);
     }
     const url = offer.companyUrl;
     if (!url) return neutralAesthetic("", "招聘信息没有提供官网，可手动填写。");
     if (state.aesthetics[url]) return state.aesthetics[url];
     let task = pending.get(url);
     if (!task) {
-      task = inspectEmployerWebsite(url)
-        .catch(() => neutralAesthetic(url, "官网截图或视觉分析失败，可重新读取。"))
-        .then((dna) => (state.aesthetics[url] = dna));
+      task = inspectEmployerWebsiteWithCss(url, { generateCss: true })
+        .then(({ dna, customCss }) => {
+          if (customCss) customCssByUrl[url] = customCss;
+          state.aesthetics[url] = dna;
+          return dna;
+        })
+        .catch(() => {
+          const fallback = neutralAesthetic(url, "官网截图或视觉分析失败，可重新读取。");
+          state.aesthetics[url] = fallback;
+          return fallback;
+        });
       pending.set(url, task);
     }
     return task;
@@ -377,12 +390,14 @@ export function createOfferHuntTools(
             education: stripDefensiveCopy(a.candidateEducation || ""),
           };
 
-          const html = renderOfferHunterHtml({
+          const baseHtml = renderOfferHunterHtml({
             header,
             projects,
             sectionTitle: "核心经历",
             aesthetic: dna,
           });
+          const customCss = raw.companyUrl ? customCssByUrl[raw.companyUrl] : undefined;
+          const html = customCss ? applyCustomCssToOfferHtml(baseHtml, customCss) : baseHtml;
           const markdown = renderOfferHunterMarkdown({
             header,
             projects,

@@ -2609,12 +2609,13 @@ async function fetchGreenhouseOffers(
 // Job feeds omit employer URLs. Only accept links attributed to the hiring
 // organization itself, never the board's own profile or an inferred domain.
 export async function employerSiteFromPosting(postingUrl: string): Promise<string> {
+  if (!postingUrl || !URL.canParse(postingUrl)) return "";
   const posting = new URL(postingUrl);
   if (posting.protocol !== "https:" || !/^(www\.)?(remotive|arbeitnow)\.com$/.test(posting.hostname))
     return "";
   try {
     const res = await fetch(posting, {
-      redirect: "error",
+      redirect: "follow",
       signal: AbortSignal.timeout(5500),
       headers: { "User-Agent": USER_AGENT },
     });
@@ -2654,6 +2655,79 @@ export async function employerSiteFromPosting(postingUrl: string): Promise<strin
   } catch {
     // A posting can expire or block automated access. Keep the original job URL.
   }
+  return "";
+}
+
+const AGGREGATOR_HOST_RE =
+  /(^|\.)(remotive\.com|arbeitnow\.com|linkedin\.com|facebook\.com|instagram\.com|twitter\.com|x\.com|glassdoor\.com|indeed\.com|crunchbase\.com|wikipedia\.org|github\.com|greenhouse\.io|lever\.co|ashbyhq\.com|workable\.com|bamboohr\.com|wellfound\.com)$/i;
+
+/**
+ * Resolves a company's real official homepage URL when a job feed omits companyUrl.
+ * Order: posting JSON-LD -> Clearbit company domain autocomplete -> verified brand .com/.ai/.io probe.
+ */
+export async function resolveCompanyWebsiteUrl(
+  companyName: string,
+  postingUrl?: string,
+): Promise<string> {
+  if (postingUrl) {
+    const fromPosting = await employerSiteFromPosting(postingUrl);
+    if (fromPosting) return fromPosting;
+  }
+
+  const cleanName = companyName
+    .replace(/\b(inc|llc|ltd|corp|co|gmbh|sas|bv|plc|technologies|technology|labs|ai)\b\.?/gi, " ")
+    .replace(/[（(][^）)]*[）)]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!cleanName || cleanName.length < 2) return "";
+
+  // 1. Clearbit company autocomplete (fast, accurate official domain lookup)
+  try {
+    const res = await fetch(
+      `https://autocomplete.clearbit.com/v1/companies/suggest?query=${encodeURIComponent(cleanName)}`,
+      { signal: AbortSignal.timeout(3000), headers: { "User-Agent": USER_AGENT } },
+    );
+    if (res.ok) {
+      const suggestions = (await res.json()) as Array<{ name?: string; domain?: string }>;
+      const targetNorm = cleanName.toLowerCase().replace(/[^a-z0-9\u4e00-\u9fa5]/g, "");
+      const matched = suggestions.find((s) => {
+        if (!s.domain || AGGREGATOR_HOST_RE.test(s.domain)) return false;
+        const sNorm = (s.name ?? "").toLowerCase().replace(/[^a-z0-9\u4e00-\u9fa5]/g, "");
+        return sNorm === targetNorm || sNorm.startsWith(targetNorm) || targetNorm.startsWith(sNorm);
+      }) ?? suggestions.find((s) => s.domain && !AGGREGATOR_HOST_RE.test(s.domain));
+
+      if (matched?.domain) {
+        return `https://${matched.domain.replace(/^https?:\/\//i, "").replace(/\/+$/, "")}/`;
+      }
+    }
+  } catch {
+    // continue to fallback
+  }
+
+  // 2. Direct verified domain probe for concise ASCII brand names (e.g. Qonto -> https://qonto.com/)
+  const slug = cleanName.toLowerCase().replace(/[^a-z0-9]/g, "");
+  if (slug.length >= 3 && slug.length <= 24) {
+    for (const tld of ["com", "ai", "io"]) {
+      const candidate = `https://${slug}.${tld}/`;
+      try {
+        const probe = await fetch(candidate, {
+          method: "HEAD",
+          redirect: "follow",
+          signal: AbortSignal.timeout(2500),
+          headers: { "User-Agent": USER_AGENT },
+        });
+        if (probe.ok || (probe.status >= 300 && probe.status < 400)) {
+          const finalUrl = probe.url && URL.canParse(probe.url) ? new URL(probe.url) : new URL(candidate);
+          if (finalUrl.protocol === "https:" && !AGGREGATOR_HOST_RE.test(finalUrl.hostname)) {
+            return `${finalUrl.origin}/`;
+          }
+        }
+      } catch {
+        // try next TLD
+      }
+    }
+  }
+
   return "";
 }
 

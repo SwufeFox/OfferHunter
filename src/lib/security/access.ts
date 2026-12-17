@@ -192,9 +192,9 @@ export function guardApiRequest(
     if (!shortCheck.allowed) {
       const upgradeHint =
         tier === "free"
-          ? "升级 Pro 或 Ultra 可大幅提高额度。"
+          ? "升级 Pro 或 Ultra 可获得更高使用额度。"
           : tier === "pro"
-            ? "升级 Ultra 可享 60 次/10分钟极速配额。"
+            ? "升级 Ultra 可享最高使用上限。"
             : "";
       return {
         ok: false,
@@ -229,7 +229,7 @@ export function guardApiRequest(
           ok: false,
           response: new Response(
             JSON.stringify({
-              error: `今日 ${tierConfig.name} 档位 AI 调用已达上限（${cfg.dailyLimit} 次/天）。${upgradeHint}`,
+              error: `今日 ${tierConfig.name} 档位使用额度已达上限。${upgradeHint}`,
               code: "DAILY_LIMIT_REACHED",
               tier,
             }),

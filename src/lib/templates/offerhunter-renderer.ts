@@ -1,3 +1,4 @@
+import { sanitizeResumeCss } from "@/lib/resume-html";
 import type { EmployerAestheticDNA, ResumeHeaderProposal, TailoredProject } from "@/lib/types";
 
 function escHtml(s: string): string {
@@ -37,16 +38,19 @@ function resumeStyles(dna?: EmployerAestheticDNA) {
   const accent = dna?.primaryColor ?? "#174add";
   const secondary = dna?.secondaryColor ?? "#35516b";
   const paper = dna?.backgroundColor ?? "#ffffff";
+  const isDarkHeader =
+    paper.toLowerCase() !== "#ffffff" &&
+    readableInk("#ffffff", paper) === "#ffffff";
   const ink = readableInk(dna?.inkColor ?? "#192431", paper);
   const title = readableInk(design?.headingColor ?? accent, "#ffffff");
-  const link = readableInk(accent, paper);
-  const gap = design?.density === "compact" ? 9 : design?.density === "airy" ? 18 : 13;
+  const link = isDarkHeader ? readableInk(accent, paper) : readableInk(accent, "#ffffff");
+  const gap = design?.density === "compact" ? 10 : design?.density === "airy" ? 18 : 13;
   const rule =
     design?.divider === "bold"
-      ? `3px solid ${accent}`
+      ? `2.5px solid ${accent}`
       : design?.divider === "none"
         ? "none"
-        : `1px solid ${title}30`;
+        : `1px solid ${title}24`;
   const radius = design?.radius ?? 0;
   const columns = design?.structure === "columns";
   const panels = design?.structure === "panels";
@@ -55,32 +59,38 @@ function resumeStyles(dna?: EmployerAestheticDNA) {
       ? 'Georgia,"Songti SC","Noto Serif SC",serif'
       : dna?.fontStyle === "mono-editorial"
         ? 'Consolas,"JetBrains Mono",monospace'
-        : '"Segoe UI","PingFang SC",system-ui,sans-serif';
+        : '"Segoe UI","PingFang SC","Noto Sans SC",system-ui,sans-serif';
   const family =
     dna?.fontDetected && /^[\p{L}\d _-]{1,60}$/u.test(dna.fontDetected) ? `"${dna.fontDetected}",` : "";
   return `
     @page { size:A4; margin:11mm }
     * { box-sizing:border-box }
-    body { max-width:210mm; margin:0 auto; padding:11mm; color:#20242b; background:white; overflow-wrap:anywhere; font:10pt/${gap < 10 ? 1.38 : 1.5} "Segoe UI","PingFang SC","Noto Sans SC",system-ui,sans-serif; print-color-adjust:exact; -webkit-print-color-adjust:exact }
-    header { color:${ink}; background:${paper}; text-align:${design?.alignment ?? "left"}; padding:${paper.toLowerCase() === "#ffffff" ? `0 0 ${gap}px` : `${gap + 5}px ${gap + 9}px`}; border-radius:${radius}px; border-bottom:${rule}; display:flex; align-items:flex-start; justify-content:space-between; gap:18px }
-    header .header-main { flex:1; min-width:0 }
-    header .header-avatar { width:72px; height:88px; object-fit:cover; border-radius:${Math.min(12, Math.max(6, radius))}px; border:1px solid ${title}26; flex-shrink:0 }
-    h1,h2,h4,.project-title { font-family:${family}${headingFont}; font-weight:${design?.headingWeight ?? 650}; margin:0; line-height:1.25 }
-    h1 { font-size:${(design?.titleScale ?? 2) * 10}pt; letter-spacing:-.02em; margin-bottom:7px }
-    header p { margin:4px 0 }
-    header a, .profile { color:${link}; text-underline-offset:3px }
-    .highlight { font-weight:600 }
-    .section-title { color:${title}; margin:${gap + 4}px 0 ${gap}px; font-size:13pt; text-align:${design?.alignment ?? "left"} }
-    .resume-project { margin:0 0 ${gap}px; ${panels ? `border:1px solid ${secondary}44; border-radius:${radius}px; padding:${gap}px; background:${secondary}06;` : `border-top:${rule}; padding-top:${Math.round(gap * 0.65)}px;`} }
-    .proj-head { display:flex; align-items:baseline; flex-wrap:wrap; justify-content:space-between; gap:4px 10px; margin-bottom:6px }
-    .project-title { font-size:11.5pt; color:${title} }
-    .employer { font-size:9pt; color:#464d56 }
+    body { max-width:210mm; margin:0 auto; padding:11mm; color:#1f242c; background:#ffffff; overflow-wrap:anywhere; font:9.8pt/${gap < 11 ? 1.44 : 1.54} "Segoe UI","PingFang SC","Noto Sans SC",system-ui,sans-serif; print-color-adjust:exact; -webkit-print-color-adjust:exact }
+    header { position:relative; color:${ink}; background:${paper}; text-align:left; padding:${isDarkHeader ? "24px 28px 22px" : paper.toLowerCase() === "#ffffff" ? `0 0 ${gap + 2}px` : `${gap + 8}px ${gap + 12}px`}; border-radius:${radius}px; border-bottom:${isDarkHeader ? `3px solid ${accent}` : rule}; display:flex; align-items:flex-start; justify-content:space-between; gap:20px; overflow:hidden }
+    header .header-main { flex:1; min-width:0; position:relative; z-index:1 }
+    header .header-avatar { width:72px; height:88px; object-fit:cover; border-radius:${Math.min(12, Math.max(2, radius))}px; border:1px solid ${isDarkHeader ? "rgba(255,255,255,0.22)" : `${title}26`}; flex-shrink:0; position:relative; z-index:1 }
+    h1,h2,h4,.project-title { font-family:${family}${headingFont}; font-weight:${design?.headingWeight ?? 700}; margin:0; line-height:1.22 }
+    h1 { font-size:${Math.min(28, Math.max(19, (design?.titleScale ?? 2.1) * 10))}pt; letter-spacing:-0.025em; margin-bottom:8px }
+    header p { margin:4px 0; font-size:9.3pt; line-height:1.48 }
+    header .highlight { font-weight:600; font-size:9.8pt; opacity:${isDarkHeader ? "0.95" : "1"}; margin-bottom:7px }
+    header .contact-line { opacity:${isDarkHeader ? "0.86" : "0.88"} }
+    header .open-source { display:flex; flex-wrap:wrap; gap:6px 12px; margin:7px 0 6px }
+    header .open-source a { color:${link}; text-decoration:none; border-bottom:1px solid ${link}55; padding-bottom:1px; font-weight:500 }
+    header .profile { color:${link}; font-weight:600 }
+    header .intro { opacity:${isDarkHeader ? "0.82" : "0.85"}; margin-top:6px }
+    header .education-line { opacity:${isDarkHeader ? "0.75" : "0.78"}; font-size:8.9pt; margin-top:5px }
+    .section-title { color:${title}; margin:${gap + 8}px 0 ${gap}px; font-size:12pt; letter-spacing:0.04em; text-transform:uppercase; display:flex; align-items:center; gap:8px }
+    .section-title::before { content:""; display:inline-block; width:4px; height:14px; background:${accent}; border-radius:${Math.min(2, radius)}px; flex-shrink:0 }
+    .resume-project { margin:0 0 ${gap + 2}px; ${panels ? `border:1px solid ${secondary}33; border-radius:${radius}px; padding:${gap + 1}px; background:${secondary}05;` : `border-top:${rule}; padding-top:${Math.round(gap * 0.75)}px;`} }
+    .proj-head { display:flex; align-items:baseline; flex-wrap:wrap; justify-content:space-between; gap:4px 12px; margin-bottom:6px }
+    .project-title { font-size:11pt; color:${title} }
+    .employer { font-size:8.8pt; color:#525b66 }
     .star { margin:0; padding:0; list-style:none }
-    .star>li { margin:3px 0 }
-    .star-action { padding-inline-start:1.3em; margin:2px 0; list-style:disc }
+    .star>li { margin:3.5px 0 }
+    .star-action { padding-inline-start:1.25em; margin:3px 0; list-style:disc }
     .star-action li::marker { color:${accent} }
     .result-row strong { color:${readableInk(secondary, "#ffffff")} }
-    ${columns ? `@media (min-width:580px), print { .resume-project { display:grid; grid-template-columns:26% 1fr; gap:18px } .proj-head { display:block } .employer { display:block; margin-top:6px } }` : ""}
+    ${columns ? `@media (min-width:580px), print { .resume-project { display:grid; grid-template-columns:27% 1fr; gap:18px } .proj-head { display:block } .employer { display:block; margin-top:5px } }` : ""}
     @media screen and (max-width:580px) { body { padding:16px } }
     @media print { body { max-width:none; margin:0; padding:0 } h1,h2,h3,h4,.proj-head { break-after:avoid } li,.resume-project { break-inside:avoid } }
   `;
@@ -88,6 +98,15 @@ function resumeStyles(dna?: EmployerAestheticDNA) {
 
 export function restyleResumeHtml(html: string, dna: EmployerAestheticDNA) {
   return html.replace(/<style>[\s\S]*?<\/style>/i, () => `<style>${resumeStyles(dna)}</style>`);
+}
+
+export function applyCustomCssToOfferHtml(html: string, customCss: string): string {
+  const safe = sanitizeResumeCss(customCss);
+  if (!safe) return html;
+  if (/<style>[\s\S]*?<\/style>/i.test(html)) {
+    return html.replace(/<style>[\s\S]*?<\/style>/i, () => `<style>\n${safe}\n</style>`);
+  }
+  return html.replace(/<\/head>/i, () => `<style>\n${safe}\n</style>\n</head>`);
 }
 
 export function renderOfferHunterHtml(input: RenderResumeInput): string {
@@ -133,10 +152,10 @@ export function renderOfferHunterHtml(input: RenderResumeInput): string {
     <div class="header-main">
       <h1>${escHtml(input.header.name)}</h1>
       <p class="highlight">${escHtml(input.header.highlight)}</p>
-      <p>${input.header.contact ? `${escHtml(input.header.contact)} ｜ ` : ""}<span class="profile">${escHtml(input.header.targetRole)}</span></p>
+      <p class="contact-line">${input.header.contact ? `${escHtml(input.header.contact)} ｜ ` : ""}<span class="profile">${escHtml(input.header.targetRole)}</span></p>
       ${linksHtml ? `<p class="open-source">${linksHtml}</p>` : ""}
       <p class="intro">${escHtml(input.header.oneLineIntro)}</p>
-      ${input.header.education ? `<p>${escHtml(input.header.education)}</p>` : ""}
+      ${input.header.education ? `<p class="education-line">${escHtml(input.header.education)}</p>` : ""}
     </div>
     ${avatarHtml}
   </header>

@@ -61,6 +61,8 @@ export interface UserProfile {
   skills: string[];
   experiences: ProfileExperience[];
   facts: ProfileFact[];
+  /** AI-curated clean Markdown dossier synthesized from materials, chat, and public work inspections. */
+  agentNotesMarkdown?: string;
   completeness: number;
   missingSlots: string[];
   updatedAt: number;

@@ -3,6 +3,10 @@
 import { useEffect, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import { Check, Crown, KeyRound, LogOut, Sparkles, User, X, Zap } from "lucide-react";
+import {
+  TierUpgradeCeremony,
+  type UpgradeCeremonyTier,
+} from "@/components/app/TierUpgradeCeremony";
 import type { PublicAccount } from "@/lib/security/accounts";
 import type { BetaBudgetSnapshot } from "@/lib/security/beta-budget";
 import type { TierConfig, UserTier } from "@/lib/security/tiers";
@@ -25,9 +29,11 @@ export interface AccountSnapshot {
 
 export function TierBadgeButton({
   snapshot,
+  showNewTag = false,
   onClick,
 }: {
   snapshot: AccountSnapshot | null;
+  showNewTag?: boolean;
   onClick: () => void;
 }) {
   const tier: UserTier = snapshot?.tier ?? "pro";
@@ -35,46 +41,68 @@ export function TierBadgeButton({
 
   if (tier === "ultra") {
     return (
-      <button
+      <motion.button
+        key="tier-ultra"
+        initial={{ opacity: 0.4, scale: 0.94 }}
+        animate={{ opacity: 1, scale: 1 }}
+        transition={{ type: "spring", stiffness: 460, damping: 28 }}
         type="button"
         onClick={onClick}
-        className="tier-ultra-ring group relative inline-flex rounded-full shadow-[0_2px_14px_rgba(139,92,246,0.35)] transition-transform hover:scale-[1.03] active:scale-[0.98]"
+        className="tier-ultra-ring group relative inline-flex rounded-full shadow-[0_2px_14px_rgba(139,92,246,0.3)] transition-transform hover:scale-[1.03] active:scale-[0.98]"
       >
         <span className="inline-flex h-8 items-center gap-1.5 rounded-full bg-[#0b0d17] px-3 text-xs font-bold tracking-wide text-white">
           <Crown className="size-3.5 text-amber-300" aria-hidden />
           <span className="bg-gradient-to-r from-amber-200 via-fuchsia-200 to-cyan-200 bg-clip-text text-transparent">
             ULTRA
           </span>
+          {showNewTag && (
+            <span className="rounded-full bg-white/15 px-1.5 py-0.2 text-[9px] font-bold tracking-wider text-amber-200">
+              NEW
+            </span>
+          )}
           {userLabel && (
             <span className="hidden max-w-[72px] truncate border-l border-white/15 pl-1.5 font-normal text-white/75 sm:inline">
               {userLabel}
             </span>
           )}
         </span>
-      </button>
+      </motion.button>
     );
   }
 
   if (tier === "pro") {
     return (
-      <button
+      <motion.button
+        key="tier-pro"
+        initial={{ opacity: 0.4, scale: 0.94 }}
+        animate={{ opacity: 1, scale: 1 }}
+        transition={{ type: "spring", stiffness: 460, damping: 28 }}
         type="button"
         onClick={onClick}
         className="inline-flex h-8.5 items-center gap-1.5 rounded-full bg-gradient-to-r from-[#1d4ed8] via-[#4f46e5] to-[#7c3aed] px-3.5 text-xs font-semibold tracking-wide text-white shadow-[0_2px_10px_rgba(79,70,229,0.28)] transition-all hover:opacity-95 hover:shadow-[0_4px_14px_rgba(79,70,229,0.36)] active:scale-[0.98]"
       >
         <Zap className="size-3.5 fill-current text-blue-100" aria-hidden />
         <span>PRO</span>
+        {showNewTag && (
+          <span className="rounded-full bg-white/20 px-1.5 py-0.2 text-[9px] font-bold tracking-wider text-white">
+            NEW
+          </span>
+        )}
         {userLabel && (
           <span className="hidden max-w-[72px] truncate border-l border-white/25 pl-1.5 font-normal text-white/90 sm:inline">
             {userLabel}
           </span>
         )}
-      </button>
+      </motion.button>
     );
   }
 
   return (
-    <button
+    <motion.button
+      key="tier-free"
+      initial={{ opacity: 0.4, scale: 0.94 }}
+      animate={{ opacity: 1, scale: 1 }}
+      transition={{ type: "spring", stiffness: 460, damping: 28 }}
       type="button"
       onClick={onClick}
       className="inline-flex h-8.5 items-center gap-1.5 rounded-full border border-[var(--md-sys-color-outline-variant)] bg-white px-3 text-xs font-semibold text-[var(--md-sys-color-on-surface-variant)] transition-colors hover:bg-[var(--md-sys-color-surface-container-low)] hover:text-[var(--md-sys-color-on-surface)]"
@@ -86,7 +114,7 @@ export function TierBadgeButton({
           {userLabel}
         </span>
       )}
-    </button>
+    </motion.button>
   );
 }
 
@@ -111,6 +139,7 @@ export function AccountTierModal({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [ceremonyTier, setCeremonyTier] = useState<UpgradeCeremonyTier | null>(null);
   const [pricingVote, setPricingVote] = useState<string | null>(() => {
     if (typeof window === "undefined") return null;
     try {
@@ -220,6 +249,10 @@ export function AccountTierModal({
       onUpdated(data);
       trackEvent("tier_switched", { from: snapshot.tier, to: tier });
       setNotice(`已切换至 ${data.tierConfig.name}`);
+      if (tier === "pro" || tier === "ultra") {
+        onClose();
+        setCeremonyTier(tier);
+      }
     } finally {
       setBusy(false);
     }
@@ -245,6 +278,10 @@ export function AccountTierModal({
       onUpdated(data);
       setRedeemCode("");
       setNotice(`恭喜解锁 ${data.tierConfig.name} 档位！`);
+      if (data.tier === "pro" || data.tier === "ultra") {
+        onClose();
+        setCeremonyTier(data.tier);
+      }
     } finally {
       setBusy(false);
     }
@@ -256,8 +293,9 @@ export function AccountTierModal({
   const tiers: UserTier[] = ["free", "pro", "ultra"];
 
   return (
-    <AnimatePresence>
-      {open && snapshot && (
+    <>
+      <AnimatePresence>
+        {open && snapshot && (
         <motion.div
           role="dialog"
           aria-modal="true"
@@ -305,7 +343,7 @@ export function AccountTierModal({
                   )}
                 </div>
                 <p className="mt-0.5 text-xs text-slate-500">
-                  今日额度 {usage.usedToday} / {usage.dailyLimit} 次 · 无自动续费，拿到 Offer 随时停
+                  无自动续费 · 拿到 Offer 随时停
                 </p>
               </div>
               <button
@@ -542,14 +580,13 @@ export function AccountTierModal({
                         {cfg.tagline}
                       </p>
 
-                      <div className="mt-4 flex items-baseline gap-1.5">
-                        <span className="text-2xl font-bold tabular-nums">{cfg.aiPerDay}</span>
+                      <div className="mt-4">
                         <span
-                          className={`text-xs ${
-                            isUltra ? "text-white/65" : "text-slate-500"
+                          className={`text-lg font-bold tracking-tight ${
+                            isUltra ? "text-white" : "text-slate-900"
                           }`}
                         >
-                          次 / 天
+                          {cfg.quotaLabel}
                         </span>
                       </div>
 
@@ -674,7 +711,14 @@ export function AccountTierModal({
             </div>
           </motion.div>
         </motion.div>
-      )}
-    </AnimatePresence>
+        )}
+      </AnimatePresence>
+      <TierUpgradeCeremony
+        tier={ceremonyTier}
+        onDone={() => {
+          setCeremonyTier(null);
+        }}
+      />
+    </>
   );
 }

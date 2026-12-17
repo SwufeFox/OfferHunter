@@ -38,6 +38,129 @@ export function neutralAesthetic(url: string, reason: string): EmployerAesthetic
 }
 
 export async function inspectEmployerWebsite(url: string): Promise<EmployerAestheticDNA> {
+  const { dna } = await inspectEmployerWebsiteWithCss(url, { generateCss: false });
+  return dna;
+}
+
+function extractCssFromModelOutput(raw: string): string | null {
+  const fenced = raw.match(/```(?:css)?\s*([\s\S]*?)```/i);
+  const candidate = (fenced ? fenced[1] : raw).trim();
+  if (!candidate || candidate.length < 120) return null;
+  if (!/[a-zA-Z.#:\[\]]+\s*\{[\s\S]*?\}/.test(candidate)) return null;
+  return candidate;
+}
+
+export async function generateWebsiteMatchedCss(params: {
+  endpoint?: string;
+  apiKey?: string;
+  dna: EmployerAestheticDNA;
+  imageDataUrls: string[];
+  browserStyles?: unknown;
+}): Promise<string | null> {
+  const apiKey = params.apiKey ?? process.env.OPENAI_API_KEY?.trim() ?? "";
+  if (!apiKey) return null;
+  const endpoint = (
+    params.endpoint ??
+    process.env.OPENAI_BASE_URL?.trim() ??
+    "http://127.0.0.1:3425/v1"
+  ).replace(/\/+$/, "");
+  const model =
+    process.env.VISION_MODEL?.trim() ||
+    process.env.LLM_MODEL?.trim() ||
+    "minimax-code/MiniMax-M3.1-Flash";
+
+  const systemPrompt = `你是顶级品牌视觉与印刷排版总监。你的任务是：直接观察目标公司官网的多张原始截图（首屏 + 内容区）、浏览器实测样式与视觉总结，为一份单页 A4 求职简历编写一套真正神似该官网视觉语言的完整 CSS（直接输出 \`\`\`css ... \`\`\`）。
+
+核心防偏移原则：
+- **以原始截图为第一依据**，文字总结只是辅助。严格还原截图里的真实色调、明暗比例、圆角/直角几何、留白疏密、字号反差与视觉氛围，禁止脑补截图中不存在的颜色或模板套路。
+
+必须精准匹配以下固定 DOM 选择器（不要编造不存在的类名）：
+- body（简历容器，max-width: 210mm; margin: 0 auto）
+- header（页首，display: flex; justify-content: space-between; gap: 20px）
+  - header .header-main
+  - header h1（候选人姓名）
+  - header .highlight（核心亮点一句话）
+  - header .contact-line（联系方式 + span.profile 目标岗位）
+  - header .open-source 与 header .open-source a（作品链接）
+  - header .intro（个人简介）
+  - header .education-line（教育背景）
+  - header .header-avatar（头像 img，若有则保持 72px×88px object-fit:cover 与风格统一）
+- main / section
+  - .section-title（区块标题，如「核心经历」）
+  - .resume-project（每段经历容器）
+  - .proj-head（包含 .project-title 与 .employer）
+  - .star（经历列表）、.responsibility、.star-action（行动要点 ul）、.result-row 与 .result-row strong
+
+高审美设计硬性要求（杜绝廉价模板感）：
+1. 真正复刻官网截图的视觉灵魂：
+   - 仔细观察截图的材质、几何语言（锐利直角 vs 柔和圆角）、留白节奏、字号反差、装饰细节。
+   - 若官网为深色科技/电影感（如深炭灰底 + 高亮青/电光蓝点缀 + 极简线稿）：页首 header 可用深底，但必须用精致的视觉层次（例如左对齐超大粗体 h1、顶部或左侧锐利亮色装饰线、用纯 CSS linear-gradient / repeating-linear-gradient 做出极低对比度的几何斜线或科技暗纹、::after 细微角标、克制留白），绝对不要把 6 行文字全部居中堆成一个呆板的 PPT 黑块！
+   - 若官网为杂志/极简白底/瑞士网格/产品风：用对应的高级排版（大字号反差、细线分割、两栏或左栏时间/右栏正文 grid、精致编号感或极简标签）。
+2. 链接与元数据精致化：header .open-source a 绝不使用默认粗陋下划线，改用极简半透明边框胶囊、细底线或低调箭头感；span.profile 用高识别度品牌强调色或微标签呈现。
+3. 印刷与可读性底线：
+   - 正文区（main）保持白底或极浅纸色 + 高对比深墨色文字，确保 HR 3 秒扫读无压力。
+   - 必须包含 @page { size: A4; margin: 11mm; }、print-color-adjust: exact; -webkit-print-color-adjust: exact; 与 @media print { body { max-width:none; margin:0; padding:0; } h1,h2,h4,.proj-head { break-after:avoid; } .resume-project { break-inside:avoid; } }。
+   - 禁止 @import、禁止外部 url()（仅允许 CSS 渐变与纯色）。
+4. 只输出一个 \`\`\`css ... \`\`\` 代码块，不要解释文字。`;
+
+  const dnaBrief = [
+    `官网视觉概括：${params.dna.vibe}`,
+    `配色方案：主强调色 ${params.dna.primaryColor}、次强调色 ${params.dna.secondaryColor}、首屏底色 ${params.dna.backgroundColor}、首屏文字色 ${params.dna.inkColor}、白底标题色 ${params.dna.website?.headingColor ?? params.dna.primaryColor}`,
+    `字体与结构：fontStyle=${params.dna.fontStyle}，fontDetected=${params.dna.fontDetected || "无"}，structure=${params.dna.website?.structure ?? "stack"}，radius=${params.dna.website?.radius ?? 0}px，divider=${params.dna.website?.divider ?? "hairline"}，headingWeight=${params.dna.website?.headingWeight ?? 700}`,
+    `具体视觉观察：\n${params.dna.visualSignals.map((s, i) => `${i + 1}. ${s}`).join("\n")}`,
+    params.browserStyles ? `浏览器实测样式：${JSON.stringify(params.browserStyles)}` : "",
+  ]
+    .filter(Boolean)
+    .join("\n");
+
+  const validImages = params.imageDataUrls
+    .filter((u) => typeof u === "string" && u.startsWith("data:image/"))
+    .slice(0, 3);
+
+  const userContent: Array<
+    { type: "text"; text: string } | { type: "image_url"; image_url: { url: string } }
+  > = [
+    {
+      type: "text",
+      text: `请直接对照下方附带的 ${validImages.length} 张官网原始截图（以截图视觉为第一依据，防止风格偏移），结合以下总结编写这套简历的完整 CSS：\n\n${dnaBrief}`,
+    },
+    ...validImages.map((url) => ({
+      type: "image_url" as const,
+      image_url: { url },
+    })),
+  ];
+
+  try {
+    const response = await fetch(`${endpoint}/chat/completions`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${apiKey}` },
+      signal: AbortSignal.timeout(45000),
+      body: JSON.stringify({
+        model,
+        temperature: 0.3,
+        max_tokens: 8192,
+        messages: [
+          { role: "system", content: systemPrompt },
+          { role: "user", content: userContent },
+        ],
+      }),
+    });
+    if (!response.ok) return null;
+    const data = (await response.json()) as {
+      choices?: Array<{ message?: { content?: string } }>;
+    };
+    const content = data.choices?.[0]?.message?.content;
+    if (typeof content !== "string") return null;
+    return extractCssFromModelOutput(content);
+  } catch {
+    return null;
+  }
+}
+
+export async function inspectEmployerWebsiteWithCss(
+  url: string,
+  options: { generateCss?: boolean } = { generateCss: true },
+): Promise<{ dna: EmployerAestheticDNA; customCss: string | null }> {
   const key = process.env.OPENAI_API_KEY?.trim();
   if (!key) throw new Error("未配置视觉模型密钥。");
   const captured = await captureWebsite(url);
@@ -85,7 +208,7 @@ export async function inspectEmployerWebsite(url: string): Promise<EmployerAesth
     throw new Error("视觉模型没有返回足够的页面观察依据。");
   }
   const { styles } = captured;
-  return {
+  const dna: EmployerAestheticDNA = {
     vibe: result.vibe.slice(0, 80),
     copyTone: result.copyTone.slice(0, 100),
     visualSignals: result.observations.slice(0, 4).map((s: string) => s.slice(0, 160)),
@@ -110,4 +233,17 @@ export async function inspectEmployerWebsite(url: string): Promise<EmployerAesth
       titleScale: bounded(result.titleScale, 1.6, 3),
     },
   };
+
+  const customCss =
+    options.generateCss !== false
+      ? await generateWebsiteMatchedCss({
+          endpoint,
+          apiKey: key,
+          dna,
+          imageDataUrls: captured.images.map((img) => `data:image/jpeg;base64,${img.toString("base64")}`),
+          browserStyles: captured.styles,
+        })
+      : null;
+
+  return { dna, customCss };
 }

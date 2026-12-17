@@ -47,6 +47,7 @@ export default function OfferHuntApp() {
   const [websiteCaptureSupported, setWebsiteCaptureSupported] = useState(true);
   const [accountSnapshot, setAccountSnapshot] = useState<AccountSnapshot | null>(null);
   const [accountModalOpen, setAccountModalOpen] = useState(false);
+  const [showNewTierTag, setShowNewTierTag] = useState(false);
 
   const bootstrap = useCallback(async () => {
     setLoadFailed(false);
@@ -126,6 +127,7 @@ export default function OfferHuntApp() {
   }
 
   async function openAccountModal(source = "header") {
+    setShowNewTierTag(false);
     trackEvent("tier_modal_opened", { source, tier: accountSnapshot?.tier ?? "pro" });
     setAccountModalOpen(true);
     const res = await fetch("/api/account");
@@ -250,6 +252,7 @@ export default function OfferHuntApp() {
               </nav>
               <TierBadgeButton
                 snapshot={accountSnapshot}
+                showNewTag={showNewTierTag}
                 onClick={() => void openAccountModal("header")}
               />
             </div>
@@ -293,7 +296,12 @@ export default function OfferHuntApp() {
           open={accountModalOpen}
           snapshot={accountSnapshot}
           onClose={() => setAccountModalOpen(false)}
-          onUpdated={setAccountSnapshot}
+          onUpdated={(next) => {
+            if (accountSnapshot && next.tier !== accountSnapshot.tier && (next.tier === "pro" || next.tier === "ultra")) {
+              setShowNewTierTag(true);
+            }
+            setAccountSnapshot(next);
+          }}
           onWorkspaceReload={bootstrap}
         />
       </div>

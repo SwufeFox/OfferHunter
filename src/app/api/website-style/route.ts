@@ -2,8 +2,8 @@ import { guardApiRequest, isWebsiteCaptureSupported } from "@/lib/security/acces
 import { readStore, updateStore } from "@/lib/storage/db";
 import { storeResponse } from "@/lib/storage/store-http";
 import { recordTelemetryEvent } from "@/lib/telemetry/events";
-import { inspectEmployerWebsite } from "@/lib/tools/employer-vision";
-import { restyleResumeHtml } from "@/lib/templates/offerhunter-renderer";
+import { inspectEmployerWebsiteWithCss } from "@/lib/tools/employer-vision";
+import { applyCustomCssToOfferHtml, restyleResumeHtml } from "@/lib/templates/offerhunter-renderer";
 
 export const runtime = "nodejs";
 export const maxDuration = 90;
@@ -36,8 +36,11 @@ export async function POST(req: Request) {
   }
   await recordTelemetryEvent({ workspaceId: wid, event: "website_style_attempted" });
   let dna;
+  let customCss: string | null = null;
   try {
-    dna = await inspectEmployerWebsite(url);
+    const inspected = await inspectEmployerWebsiteWithCss(url, { generateCss: true });
+    dna = inspected.dna;
+    customCss = inspected.customCss;
   } catch (error) {
     const reason =
       error instanceof Error && /^[\u4e00-\u9fa5]/.test(error.message)
@@ -54,9 +57,15 @@ export async function POST(req: Request) {
     const record = draft.offers.find((item) => item.id === id);
     if (!record) return;
     record.aestheticDna = dna;
-    record.tailoredResume.html = restyleResumeHtml(record.tailoredResume.html, dna);
+    record.tailoredResume.html = customCss
+      ? applyCustomCssToOfferHtml(record.tailoredResume.html, customCss)
+      : restyleResumeHtml(record.tailoredResume.html, dna);
     record.updatedAt = Date.now();
   });
-  await recordTelemetryEvent({ workspaceId: wid, event: "website_style_succeeded" });
+  await recordTelemetryEvent({
+    workspaceId: wid,
+    event: "website_style_succeeded",
+    meta: { customCss: Boolean(customCss) },
+  });
   return storeResponse({ workspaceId: wid, session: guard.session, request: req, db: updated });
 }

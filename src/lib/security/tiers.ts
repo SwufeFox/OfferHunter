@@ -6,6 +6,7 @@ export interface TierConfig {
   id: UserTier;
   name: string;
   tagline: string;
+  quotaLabel: string;
   aiPer10m: number;
   aiPerDay: number;
   maxMaterials: number;
@@ -19,13 +20,14 @@ export const TIER_CONFIGS: Record<UserTier, TierConfig> = {
     id: "free",
     name: "Free",
     tagline: "轻量尝鲜",
+    quotaLabel: "基础用量",
     aiPer10m: 4,
     aiPerDay: 8,
     maxMaterials: 5,
     maxFileBytes: 2 * 1024 * 1024,
     maxFilesPerUpload: 2,
     perks: [
-      "素材库 5 份（单文件 ≤ 2MB）",
+      "基础素材库容量",
       "逐家手动生成定制简历",
       "一页 A4 简历与 PDF 导出",
     ],
@@ -34,13 +36,14 @@ export const TIER_CONFIGS: Record<UserTier, TierConfig> = {
     id: "pro",
     name: "Pro",
     tagline: "完整求职工作流",
+    quotaLabel: "比 Free 多得多",
     aiPer10m: 15,
     aiPerDay: 50,
     maxMaterials: 20,
     maxFileBytes: 5 * 1024 * 1024,
     maxFilesPerUpload: 5,
     perks: [
-      "素材库 20 份 · 支持截图识别",
+      "大容量素材库 · 支持截图识别",
       "自由 AI 视觉语言排版定制",
       "逐家手动定制简历与话术",
     ],
@@ -49,6 +52,7 @@ export const TIER_CONFIGS: Record<UserTier, TierConfig> = {
     id: "ultra",
     name: "Ultra",
     tagline: "全自动并发旗舰",
+    quotaLabel: "最高使用上限",
     aiPer10m: 60,
     aiPerDay: 300,
     maxMaterials: 50,
@@ -56,8 +60,8 @@ export const TIER_CONFIGS: Record<UserTier, TierConfig> = {
     maxFilesPerUpload: 10,
     perks: [
       "自动开猎 + 并发全量定制",
-      "素材库 50 份（单文件 ≤ 15MB）",
-      "极速配额 · 专属黑金虹彩标识",
+      "超大素材库容量与高并发通道",
+      "专属黑金虹彩标识",
     ],
   },
 };

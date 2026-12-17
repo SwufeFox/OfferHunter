@@ -182,7 +182,8 @@ nav[aria-label="求职工作台"] button {
 
 @media (prefers-reduced-motion: reduce) {
   .gemini-spark-box:focus-within,
-  .gemini-spark-box[data-active="true"] {
+  .gemini-spark-box[data-active="true"],
+  .tier-ultra-ring {
     animation: none;
   }
 }

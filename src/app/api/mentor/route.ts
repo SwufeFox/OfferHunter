@@ -1,5 +1,10 @@
 import { guard, type Event } from "@/lib/agent-loop-dsl/dsl";
-import { buildCandidateBasePrefix, UNIFIED_BASE_SYSTEM } from "@/lib/llm-session";
+import { buildMentorPersonaBlock, resolveMentorTone } from "@/lib/agents/skills";
+import {
+  buildCandidateBasePrefix,
+  buildDynamicStateSnapshot,
+  UNIFIED_BASE_SYSTEM,
+} from "@/lib/llm-session";
 import {
   createMentorTools,
   TOXIC_MENTOR_SYSTEM,
@@ -159,6 +164,30 @@ function toStep(e: Event): ProgressStepEvent | null {
   const id = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
   const timestamp = Date.now();
   if (e.type === "tool") {
+    if (e.call.name === "inspect_public_work") {
+      const target =
+        typeof e.call.arguments?.githubAuthor === "string"
+          ? `查阅 GitHub PR（${e.call.arguments.githubAuthor}${e.call.arguments.repoKeyword ? ` / ${e.call.arguments.repoKeyword}` : ""}）`
+          : typeof e.call.arguments?.url === "string"
+            ? `深度读取公开作品 ${e.call.arguments.url.replace(/^https?:\/\//, "").slice(0, 38)}`
+            : "深度读取公开作品与 PR 证据";
+      return {
+        id,
+        timestamp,
+        status: e.res.isError ? "error" : "done",
+        label: target,
+        badge: "查阅",
+      };
+    }
+    if (e.call.name === "save_agent_markdown") {
+      return {
+        id,
+        timestamp,
+        status: e.res.isError ? "error" : "done",
+        label: "整理结构化 Markdown 资料",
+        badge: "整理",
+      };
+    }
     if (e.call.name === "extract_and_audit_links") {
       return {
         id,
@@ -263,31 +292,26 @@ export async function POST(req: Request) {
           badge: "分析中",
         } satisfies ProgressStepEvent);
 
+        const tone = resolveMentorTone(body.tone);
         const recentDialog = currentDb.dialog
           .slice(-6)
           .map((m) => `${m.role === "user" ? "用户" : "导师"}：${m.content}`)
           .join("\n");
 
-        const toneHint =
-          body.tone === "mild"
-            ? "点评口吻：温和鼓励、耐心拆解，帮助候选人建立信心同时给出具体改写。"
-            : body.tone === "roast"
-              ? "点评口吻：模拟大厂压力面（魔鬼压面），追问更犀利直接、一针见血指出技术深度与归因漏洞（但不人身攻击）。"
-              : "";
-
-        // Forked child branch from shared root session (materials + profile already in basePrefix)
+        // Layer 2 (Dynamic State + Persona Skill + Turn Input) placed AFTER cached Layer 0+1 prefix
         const taskPrompt = [
-          `【当前分支任务：建档与简历点评】\n${TOXIC_MENTOR_SYSTEM}`,
+          buildDynamicStateSnapshot(currentDb),
+          TOXIC_MENTOR_SYSTEM,
+          buildMentorPersonaBlock(tone),
           recentDialog ? `最近对话记录：\n${recentDialog}` : "",
-          toneHint,
           firstProfile
-            ? "首次建档。请先从根会话素材提取姓名、求职意向和每段经历，写入 profileUpdate，再给出点评。没有提供的资料不要猜测。"
+            ? "首次建档。请先从根会话素材提取姓名、求职意向和每段经历，写入 profileUpdate，再按当前角色风格给出点评。没有提供的资料不要猜测。"
             : "",
           body.answeringQuestion
             ? `用户正在回答你上一轮的追问「${body.answeringQuestion}」：\n${userMessage}`
             : userMessage
               ? `用户本轮输入：\n${userMessage}`
-              : "请从根会话素材中整理经历，给出最值得改的一处建议。",
+              : "请结合根会话素材与最新档案，按当前角色风格给出最值得优化的建议。",
         ]
           .filter(Boolean)
           .join("\n\n");
@@ -323,7 +347,7 @@ export async function POST(req: Request) {
           if (u.education) draft.profile.education = u.education.trim();
           if (Array.isArray(u.targetRoles) && u.targetRoles.length > 0) {
             draft.profile.targetRoles = [
-              ...new Set([...u.targetRoles.map((r) => r.trim()).filter(Boolean), ...draft.profile.targetRoles]),
+              ...new Set([...draft.profile.targetRoles, ...u.targetRoles.map((r) => r.trim()).filter(Boolean)]),
             ].slice(0, 6);
           }
           if (Array.isArray(u.links) && u.links.length > 0) {
@@ -362,7 +386,7 @@ export async function POST(req: Request) {
                 gaps: Array.isArray(exp.gaps) ? exp.gaps : [],
               };
               if (idx >= 0) draft.profile.experiences[idx] = normalized;
-              else draft.profile.experiences.unshift(normalized);
+              else draft.profile.experiences.push(normalized);
             }
           }
           if (state.linkAudits.length > 0) {
@@ -379,12 +403,24 @@ export async function POST(req: Request) {
             ? { question: body.answeringQuestion, answer: userMessage }
             : u.confirmedFact;
           if (fact?.answer) {
-            draft.profile.facts.unshift({
-              id: `fact-${now}`,
-              question: fact.question,
-              answer: fact.answer,
-              addedAt: now,
-            });
+            const q = fact.question.trim();
+            const a = fact.answer.trim();
+            const dupIdx = draft.profile.facts.findIndex(
+              (f) => f.question.trim() === q && f.answer.trim() === a,
+            );
+            if (dupIdx === -1) {
+              draft.profile.facts.push({
+                id: `fact-${now}`,
+                question: q,
+                answer: a,
+                addedAt: now,
+              });
+            }
+          }
+
+          const nextAgentMd = (state.agentNotesMarkdown ?? u.agentNotesMarkdown ?? "").trim();
+          if (nextAgentMd) {
+            draft.profile.agentNotesMarkdown = nextAgentMd.slice(0, 8000);
           }
 
           if (userMessage) {

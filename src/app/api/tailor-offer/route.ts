@@ -5,10 +5,16 @@ import { guardApiRequest } from "@/lib/security/access";
 import { readStore, updateStore } from "@/lib/storage/db";
 import { storeResponse } from "@/lib/storage/store-http";
 import {
+  applyCustomCssToOfferHtml,
   renderOfferHunterHtml,
   renderOfferHunterMarkdown,
 } from "@/lib/templates/offerhunter-renderer";
-import { inspectEmployerWebsite, neutralAesthetic } from "@/lib/tools/employer-vision";
+import {
+  generateWebsiteMatchedCss,
+  inspectEmployerWebsiteWithCss,
+  neutralAesthetic,
+} from "@/lib/tools/employer-vision";
+import { resolveCompanyWebsiteUrl } from "@/lib/tools/web-tools";
 import type { TailoredProject } from "@/lib/types";
 
 export const runtime = "nodejs";
@@ -71,14 +77,6 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: "服务端未配置模型密钥。" }, { status: 500 });
   }
 
-  // Optionally inspect employer website in parallel with nothing blocking
-  const aesthetic =
-    target.companyUrl && !target.aestheticDna.liveInspected
-      ? await inspectEmployerWebsite(target.companyUrl).catch(() =>
-          neutralAesthetic(target.companyUrl, "使用标准清爽排版"),
-        )
-      : target.aestheticDna;
-
   const childPrompt = [
     `【当前分支任务：单家公司定制投递包】\n${TAILOR_OFFER_PROMPT}`,
     `目标公司：${target.company}`,
@@ -87,21 +85,45 @@ export async function POST(req: Request) {
     `岗位摘要/线索说明：${target.jdHighlights.join("；") || "无额外摘要"}`,
   ].join("\n\n");
 
-  const upstream = await fetch(`${baseUrl}/chat/completions`, {
-    method: "POST",
-    signal: req.signal,
-    headers: {
-      "Content-Type": "application/json",
-      Authorization: `Bearer ${apiKey}`,
-    },
-    body: JSON.stringify({
-      model: modelId,
-      temperature: 0.3,
-      max_tokens: maxTokens,
-      response_format: { type: "json_object" },
-      messages: forkOpenAIMessages(db, childPrompt),
+  // Resolve official company homepage if feed omitted it, then inspect + generate website-matched CSS in parallel
+  const resolvedCompanyUrl =
+    target.companyUrl || (await resolveCompanyWebsiteUrl(target.company, target.sourceUrl));
+
+  const aestheticPromise =
+    resolvedCompanyUrl && !target.aestheticDna.liveInspected
+      ? inspectEmployerWebsiteWithCss(resolvedCompanyUrl, { generateCss: true }).catch(() => ({
+          dna: neutralAesthetic(resolvedCompanyUrl, "使用标准清爽排版"),
+          customCss: null as string | null,
+        }))
+      : target.aestheticDna.website?.thumbnail
+        ? generateWebsiteMatchedCss({
+            dna: target.aestheticDna,
+            imageDataUrls: [target.aestheticDna.website.thumbnail],
+          })
+            .then((customCss) => ({ dna: target.aestheticDna, customCss }))
+            .catch(() => ({ dna: target.aestheticDna, customCss: null as string | null }))
+        : Promise.resolve({ dna: target.aestheticDna, customCss: null as string | null });
+
+  const [visualResult, upstream] = await Promise.all([
+    aestheticPromise,
+    fetch(`${baseUrl}/chat/completions`, {
+      method: "POST",
+      signal: req.signal,
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${apiKey}`,
+      },
+      body: JSON.stringify({
+        model: modelId,
+        temperature: 0.3,
+        max_tokens: maxTokens,
+        response_format: { type: "json_object" },
+        messages: forkOpenAIMessages(db, childPrompt),
+      }),
     }),
-  });
+  ]);
+  const aesthetic = visualResult.dna;
+  const customCss = visualResult.customCss;
 
   if (!upstream.ok) {
     return NextResponse.json(
@@ -164,7 +186,8 @@ export async function POST(req: Request) {
       }))
     : [];
 
-  const html = renderOfferHunterHtml({ header, projects, aesthetic });
+  const baseHtml = renderOfferHunterHtml({ header, projects, aesthetic });
+  const html = customCss ? applyCustomCssToOfferHtml(baseHtml, customCss) : baseHtml;
   const markdown = renderOfferHunterMarkdown({ header, projects });
   const evidence = indexResumeSources(db, materialLimits.hunt).snapshot(markdown);
 
@@ -182,6 +205,9 @@ export async function POST(req: Request) {
       ? parsed.jdHighlights.map(String)
       : rec.jdHighlights;
     rec.missingGaps = Array.isArray(parsed.missingGaps) ? parsed.missingGaps.map(String) : [];
+    if (resolvedCompanyUrl && !rec.companyUrl) {
+      rec.companyUrl = resolvedCompanyUrl;
+    }
     rec.aestheticDna = aesthetic;
     rec.tailoredResume = {
       adaptationNotes: Array.isArray(parsed.tailoringNotes) ? parsed.tailoringNotes.map(String) : [],

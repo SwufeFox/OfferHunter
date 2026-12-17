@@ -198,8 +198,11 @@ export async function POST(req: Request) {
 
         const userContent = captured
           ? [
-              { type: "text" as const, text: textLines },
-              ...captured.images.slice(0, 2).map((img) => ({
+              {
+                type: "text" as const,
+                text: `${textLines}\n\n请直接以附带的官网原始截图视觉为第一依据，防止风格偏移。`,
+              },
+              ...captured.images.slice(0, 3).map((img) => ({
                 type: "image_url" as const,
                 image_url: { url: `data:image/jpeg;base64,${img.toString("base64")}` },
               })),

@@ -577,6 +577,47 @@ export function ProfileMentorView({ store, onStoreUpdated, onGoToBuilder }: Prof
                   {profile.skills.join("、")}
                 </section>
               )}
+              {profile.agentNotesMarkdown && (
+                <details className="rounded-xl border border-[var(--md-sys-color-outline-variant)]/70 bg-[var(--md-sys-color-surface-container-low)]/55 px-3.5 py-2.5">
+                  <summary className="flex cursor-pointer list-none items-center justify-between gap-2 text-xs font-semibold text-[var(--md-sys-color-on-surface)] [&::-webkit-details-marker]:hidden">
+                    <span>AI 整理资料.md</span>
+                    <span className="text-[11px] font-normal text-[var(--md-sys-color-on-surface-variant)]">
+                      {profile.agentNotesMarkdown.length} 字 · 展开查看
+                    </span>
+                  </summary>
+                  <div className="mt-2.5 flex items-center justify-end gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        void navigator.clipboard.writeText(profile.agentNotesMarkdown ?? "");
+                      }}
+                      className="rounded-full border border-[var(--md-sys-color-outline-variant)] bg-white px-2.5 py-0.5 text-[11px] text-[var(--md-sys-color-on-surface-variant)] hover:text-[var(--md-sys-color-on-surface)]"
+                    >
+                      复制
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const blob = new Blob([profile.agentNotesMarkdown ?? ""], {
+                          type: "text/markdown;charset=utf-8",
+                        });
+                        const url = URL.createObjectURL(blob);
+                        const a = document.createElement("a");
+                        a.href = url;
+                        a.download = `${profile.name || "OfferHunt"}-AI整理资料.md`;
+                        a.click();
+                        URL.revokeObjectURL(url);
+                      }}
+                      className="rounded-full border border-[var(--md-sys-color-outline-variant)] bg-white px-2.5 py-0.5 text-[11px] text-[var(--md-sys-color-on-surface-variant)] hover:text-[var(--md-sys-color-on-surface)]"
+                    >
+                      下载 .md
+                    </button>
+                  </div>
+                  <pre className="mt-2 max-h-72 overflow-auto whitespace-pre-wrap break-words rounded-lg bg-white p-3 font-sans text-xs leading-relaxed text-[var(--md-sys-color-on-surface)]">
+                    {profile.agentNotesMarkdown}
+                  </pre>
+                </details>
+              )}
             </div>
           )}
         </div>
@@ -688,7 +729,9 @@ export function ProfileMentorView({ store, onStoreUpdated, onGoToBuilder }: Prof
             )}
 
             {running && (() => {
-              const linkDone = traceSteps.find((s) => s.badge === "链接");
+              const linkDone = [...traceSteps]
+                .reverse()
+                .find((s) => s.badge === "查阅" || s.badge === "链接" || s.badge === "整理");
               const commitDone = traceSteps.find((s) => s.badge === "已入库" || s.badge === "完成");
               const notes = [
                 {
