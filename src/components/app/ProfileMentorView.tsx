@@ -33,12 +33,19 @@ function profileRankBadge(completeness: number): { emoji: string; label: string 
   return { emoji: "🥚", label: "空白画布" };
 }
 
+export interface MentorExternalTopic {
+  id: number;
+  text: string;
+  relatedOffer?: { id: string; company: string; role: string };
+}
+
 interface ProfileMentorViewProps {
   store: OfferHuntDatabase;
   onStoreUpdated: (next: OfferHuntDatabase) => void;
   onGoToBuilder: () => void;
-  externalTopic?: { id: number; text: string } | null;
+  externalTopic?: MentorExternalTopic | null;
   onExternalTopicConsumed?: () => void;
+  onReturnToOffer?: (offerId: string, autoRetailor: boolean) => void;
 }
 
 function cleanDisplayText(raw: string): string {
@@ -160,10 +167,12 @@ function Review({
   msg,
   question,
   onAnswer,
+  onReturnToOffer,
 }: {
   msg: MentorMessage;
   question: string | null;
   onAnswer: (question: string) => void;
+  onReturnToOffer?: (offerId: string, autoRetailor: boolean) => void;
 }) {
   return (
     <article className="space-y-5 text-sm leading-relaxed">
@@ -229,6 +238,18 @@ function Review({
           )}
         </footer>
       )}
+      {msg.relatedOffer && onReturnToOffer && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-indigo-100 bg-indigo-50/60 px-3.5 py-2 text-xs text-indigo-900">
+          <span>已针对「{msg.relatedOffer.company}」更新档案与偏好</span>
+          <button
+            type="button"
+            onClick={() => onReturnToOffer(msg.relatedOffer!.id, true)}
+            className="shrink-0 rounded-full bg-indigo-600 px-3 py-1 text-[11px] font-medium text-white transition-opacity hover:opacity-90"
+          >
+            返回并按最新档案刷新投递包 →
+          </button>
+        </div>
+      )}
     </article>
   );
 }
@@ -239,6 +260,7 @@ export function ProfileMentorView({
   onGoToBuilder,
   externalTopic,
   onExternalTopicConsumed,
+  onReturnToOffer,
 }: ProfileMentorViewProps) {
   const [leftTab, setLeftTab] = useState<"profile" | "materials">("profile");
   const [showReview, setShowReview] = useState(true);
@@ -250,11 +272,17 @@ export function ProfileMentorView({
   const [tonePopoverOpen, setTonePopoverOpen] = useState(false);
   const tonePopoverRef = useRef<HTMLDivElement>(null);
   const [answeringQuestion, setAnsweringQuestion] = useState<string | null>(null);
+  const [activeRelatedOffer, setActiveRelatedOffer] = useState<{
+    id: string;
+    company: string;
+    role: string;
+  } | null>(null);
   const [running, setRunning] = useState(false);
 
   useEffect(() => {
     if (!externalTopic?.text) return;
     setAnsweringQuestion(externalTopic.text);
+    setActiveRelatedOffer(externalTopic.relatedOffer ?? null);
     setShowReview(true);
     onExternalTopicConsumed?.();
     requestAnimationFrame(() => inputRef.current?.focus());
@@ -430,6 +458,7 @@ export function ProfileMentorView({
           userMessage: text,
           answeringQuestion: activeQuestion ?? undefined,
           tone,
+          ...(activeRelatedOffer ? { relatedOffer: activeRelatedOffer } : {}),
         },
         {
           onTrace(ev) {
@@ -437,6 +466,7 @@ export function ProfileMentorView({
           },
           onResult(data) {
             setPendingUserText(null);
+            setActiveRelatedOffer(null);
             onStoreUpdated(data.store);
             setLeftTab("profile");
           },
@@ -753,6 +783,7 @@ export function ProfileMentorView({
                         msg={msg}
                         question={idx === recentChat.length - 1 ? answeringQuestion : null}
                         onAnswer={answer}
+                        onReturnToOffer={onReturnToOffer}
                       />
                     </div>
                   ),

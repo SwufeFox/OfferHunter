@@ -65,8 +65,10 @@ interface OfferHuntWorkspaceProps {
   userTier?: UserTier;
   websiteCaptureSupported?: boolean;
   onOpenAccountModal?: (source?: string) => void;
-  onDiscussGap?: (topic: string) => void;
+  onDiscussGap?: (topic: string, relatedOffer: { id: string; company: string; role: string }) => void;
   onOpenInResumeBuilder?: (resumeId: string) => void;
+  focusOfferRequest?: { id: string; autoRetailor?: boolean; ts: number } | null;
+  onFocusOfferConsumed?: () => void;
   onUpdateOffer: (id: string, patch: { stage?: OfferStage; notes?: string }) => Promise<void>;
   onDeleteOffer: (id: string) => Promise<void>;
 }
@@ -79,6 +81,8 @@ export function OfferHuntWorkspace({
   onOpenAccountModal,
   onDiscussGap,
   onOpenInResumeBuilder,
+  focusOfferRequest,
+  onFocusOfferConsumed,
   onUpdateOffer,
   onDeleteOffer,
 }: OfferHuntWorkspaceProps) {
@@ -101,7 +105,6 @@ export function OfferHuntWorkspace({
   const [pendingDeleteOffer, setPendingDeleteOffer] = useState<StoredOfferRecord | null>(null);
   const [celebrateKey, setCelebrateKey] = useState<number | null>(null);
   const [importingToBuilder, setImportingToBuilder] = useState(false);
-  const [savedPrefKeys, setSavedPrefKeys] = useState<Record<string, boolean>>({});
   const autoTriggeredRef = useRef(false);
   const abortRef = useRef<AbortController | null>(null);
   const iframeRef = useRef<HTMLIFrameElement>(null);
@@ -226,6 +229,20 @@ export function OfferHuntWorkspace({
   const offers: StoredOfferRecord[] = store.offers;
   const selectedOffer = offers.find((o) => o.id === selectedOfferId) ?? offers[0] ?? null;
 
+  useEffect(() => {
+    if (!focusOfferRequest?.id) return;
+    setSelectedOfferId(focusOfferRequest.id);
+    const target = store.offers.find((o) => o.id === focusOfferRequest.id);
+    if (target) {
+      applyMaterialDynamicSeed(target.aestheticDna.primaryColor);
+    }
+    onFocusOfferConsumed?.();
+    if (focusOfferRequest.autoRetailor) {
+      void handleTailorOffer(focusOfferRequest.id);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [focusOfferRequest]);
+
   async function copyText(key: string, text: string) {
     await navigator.clipboard.writeText(text);
     setCopiedKey(key);
@@ -248,18 +265,6 @@ export function OfferHuntWorkspace({
       onOpenInResumeBuilder?.(data.resumeId);
     } finally {
       setImportingToBuilder(false);
-    }
-  }
-
-  async function handleSavePreference(key: string, preference: string) {
-    const res = await fetch("/api/store", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ action: "save_preference", preference }),
-    });
-    if (res.ok) {
-      onStoreUpdated((await res.json()) as OfferHuntDatabase);
-      setSavedPrefKeys((prev) => ({ ...prev, [key]: true }));
     }
   }
 
@@ -457,6 +462,20 @@ export function OfferHuntWorkspace({
               <h2 className="text-lg font-semibold">
                 {selectedOffer.company}　{selectedOffer.role}
               </h2>
+              {selectedOffer.packageReady !== false &&
+                store.profile.updatedAt > (selectedOffer.syncedProfileAt ?? selectedOffer.updatedAt) && (
+                  <div className="mb-3 mt-2 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-200/80 bg-amber-50/75 px-3.5 py-2 text-xs text-amber-900">
+                    <span>你的档案或偏好有新进展，这份投递包基于旧版档案生成。</span>
+                    <button
+                      type="button"
+                      disabled={tailoringIds.includes(selectedOffer.id)}
+                      onClick={() => void handleTailorOffer(selectedOffer.id)}
+                      className="shrink-0 rounded-full bg-amber-700 px-3 py-1 text-[11px] font-medium text-white transition-opacity hover:opacity-90 disabled:opacity-50"
+                    >
+                      {tailoringIds.includes(selectedOffer.id) ? "同步刷新中…" : "按最新档案刷新"}
+                    </button>
+                  </div>
+                )}
               <div className="mb-4 mt-1 flex flex-wrap items-center gap-x-4 gap-y-1 text-[13px] text-[var(--md-sys-color-on-surface-variant)]">
                 {selectedOffer.sourceKind === "posting" ? (
                   <span>
@@ -526,6 +545,11 @@ export function OfferHuntWorkspace({
                                 onClick={() =>
                                   onDiscussGap(
                                     `围绕「${selectedOffer.company} · ${selectedOffer.role}」补齐这些经验缺口：\n${items.map((g, idx) => `${idx + 1}. ${g}`).join("\n")}`,
+                                    {
+                                      id: selectedOffer.id,
+                                      company: selectedOffer.company,
+                                      role: selectedOffer.role,
+                                    },
                                   )
                                 }
                                 className="text-xs font-medium text-[var(--md-sys-color-primary)] hover:underline"
@@ -535,39 +559,29 @@ export function OfferHuntWorkspace({
                             )}
                           </div>
                           <ul className="mt-1 list-disc space-y-1.5 pl-5">
-                            {items.map((item, i) => {
-                              const prefKey = `${selectedOffer.id}-note-${i}`;
-                              return (
-                                <li key={i} className="pr-1">
-                                  <span>{item}</span>
-                                  {kind === "gaps" && onDiscussGap && (
-                                    <button
-                                      type="button"
-                                      onClick={() =>
-                                        onDiscussGap(
-                                          `[${selectedOffer.company} · ${selectedOffer.role}] 缺口：${item}`,
-                                        )
-                                      }
-                                      className="ml-2 inline-flex items-center rounded-full bg-[var(--md-sys-color-primary-container)]/70 px-2 py-0.5 text-[11px] font-medium text-[var(--md-sys-color-on-primary-container)] transition-opacity hover:opacity-85"
-                                    >
-                                      去讨论 →
-                                    </button>
-                                  )}
-                                  {kind === "notes" && (
-                                    <button
-                                      type="button"
-                                      disabled={savedPrefKeys[prefKey]}
-                                      onClick={() =>
-                                        void handleSavePreference(prefKey, `简历偏好：${item}`)
-                                      }
-                                      className="ml-2 inline-flex items-center rounded-full border border-[var(--md-sys-color-outline-variant)] px-2 py-0.5 text-[11px] text-[var(--md-sys-color-on-surface-variant)] transition-colors hover:border-[var(--md-sys-color-primary)] hover:text-[var(--md-sys-color-primary)] disabled:border-emerald-200 disabled:text-emerald-700"
-                                    >
-                                      {savedPrefKeys[prefKey] ? "已记住偏好" : "记为长期偏好"}
-                                    </button>
-                                  )}
-                                </li>
-                              );
-                            })}
+                            {items.map((item, i) => (
+                              <li key={i} className="pr-1">
+                                <span>{item}</span>
+                                {kind === "gaps" && onDiscussGap && (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      onDiscussGap(
+                                        `[${selectedOffer.company} · ${selectedOffer.role}] 缺口：${item}`,
+                                        {
+                                          id: selectedOffer.id,
+                                          company: selectedOffer.company,
+                                          role: selectedOffer.role,
+                                        },
+                                      )
+                                    }
+                                    className="ml-2 inline-flex items-center rounded-full bg-[var(--md-sys-color-primary-container)]/70 px-2 py-0.5 text-[11px] font-medium text-[var(--md-sys-color-on-primary-container)] transition-opacity hover:opacity-85"
+                                  >
+                                    去讨论 →
+                                  </button>
+                                )}
+                              </li>
+                            ))}
                           </ul>
                         </section>
                       ),

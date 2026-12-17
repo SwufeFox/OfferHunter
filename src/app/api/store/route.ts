@@ -51,6 +51,7 @@ export async function POST(req: Request) {
     | { action: "delete_offer"; id: string }
     | { action: "delete_generated_resume"; id: string }
     | { action: "import_offer_to_resume"; offerId: string }
+    | { action: "save_resume_markdown"; id: string; markdown: string }
     | { action: "save_preference"; preference: string }
     | { action: "remove_preference"; preference: string }
     | { action: "clear_dialog" }
@@ -164,6 +165,8 @@ export async function POST(req: Request) {
       importedId = resumeId;
       const record = {
         id: resumeId,
+        sourceOfferId: offer.id,
+        syncedProfileAt: offer.syncedProfileAt ?? draft.profile.updatedAt,
         targetRole,
         targetJd: offer.jdHighlights.join("\n"),
         style: "offerhunter" as const,
@@ -171,8 +174,8 @@ export async function POST(req: Request) {
           ? `${offer.company} 官网风格（${offer.aestheticDna.vibe}）`
           : undefined,
         designNote: offer.aestheticDna.liveInspected
-          ? `已导入 ${offer.company} 投递简历，可继续精修或调整视觉语言`
-          : undefined,
+          ? `与「${offer.company}」双向同步：此处修改将自动回写到投递页`
+          : `已与「${offer.company}」双向关联：修改将自动同步到投递页`,
         highlight: offer.tailoredResume.highlight || offer.role,
         html:
           offer.tailoredResume.html ||
@@ -201,6 +204,38 @@ export async function POST(req: Request) {
     );
     if (guard.workspaceCookie) res.headers.append("Set-Cookie", guard.workspaceCookie);
     return res;
+  }
+
+  if (body.action === "save_resume_markdown") {
+    const nextMd = String(body.markdown ?? "").trim();
+    if (!nextMd) {
+      return NextResponse.json({ error: "简历正文不能为空。" }, { status: 400 });
+    }
+    const db = await updateStore(wid, (draft) => {
+      const rec = draft.generatedResumes.find((r) => r.id === body.id);
+      if (!rec) return;
+      rec.markdown = nextMd;
+      rec.html = buildResumeDocumentHtml(nextMd, {
+        title: `${rec.targetRole} - 定制简历`,
+        avatarUrl: draft.profile.avatarUrl,
+        customCss: rec.customCss,
+      });
+      // Bidirectional live sync back to linked offer in 投递
+      if (rec.sourceOfferId) {
+        const linkedOffer = draft.offers.find((o) => o.id === rec.sourceOfferId);
+        if (linkedOffer) {
+          linkedOffer.tailoredResume.markdown = nextMd;
+          linkedOffer.tailoredResume.html = rec.html;
+          linkedOffer.updatedAt = now;
+        }
+      }
+    });
+    return await storeResponse({
+      workspaceId: wid,
+      session: guard.session,
+      request: req,
+      db,
+    });
   }
 
   if (body.action === "save_preference") {

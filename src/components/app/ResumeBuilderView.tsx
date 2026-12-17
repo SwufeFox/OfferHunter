@@ -789,6 +789,29 @@ export function ResumeBuilderView({
   const [designElapsedSec, setDesignElapsedSec] = useState(0);
   const [designStages, setDesignStages] = useState<string[]>([]);
   const [designError, setDesignError] = useState<string | null>(null);
+  const [savingEdit, setSavingEdit] = useState(false);
+
+  async function commitEditedMarkdown(recordId: string, nextMd: string) {
+    if (savingEdit) return;
+    setSavingEdit(true);
+    try {
+      const res = await fetch("/api/store", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "save_resume_markdown", id: recordId, markdown: nextMd }),
+      });
+      if (res.ok) {
+        onStoreUpdated((await res.json()) as OfferHuntDatabase);
+        setEditedById((prev) => {
+          const next = { ...prev };
+          delete next[recordId];
+          return next;
+        });
+      }
+    } finally {
+      setSavingEdit(false);
+    }
+  }
 
   const effectiveAvatarUrl =
     showAvatar
@@ -1208,9 +1231,28 @@ export function ResumeBuilderView({
                         {showAvatar ? "头像" : "无头像"}
                       </button>
                     )}
+                    {!streaming && selected?.sourceOfferId && (
+                      <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2.5 py-1 text-[11px] font-medium text-emerald-700">
+                        双向同步中
+                      </span>
+                    )}
+                    {!streaming &&
+                      selected &&
+                      store.profile.updatedAt > (selected.syncedProfileAt ?? selected.createdAt) && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setRoleInput(selected.targetRole);
+                            void handleBuild();
+                          }}
+                          className="inline-flex items-center gap-1 rounded-full bg-amber-50 px-2.5 py-1 text-[11px] font-medium text-amber-800 transition-colors hover:bg-amber-100"
+                        >
+                          档案有新进展 · 同步更新
+                        </button>
+                      )}
                     {!streaming && isModified && (
                       <span className="inline-flex items-center gap-1 rounded-full bg-[var(--md-sys-color-secondary-container)] px-2.5 py-1 text-[11px] font-medium text-[var(--md-sys-color-on-secondary-container)]">
-                        已修改
+                        {savingEdit ? "保存中…" : "未保存修改"}
                       </span>
                     )}
                   </div>
@@ -1239,11 +1281,18 @@ export function ResumeBuilderView({
                               });
                             }}
                           />
-                          <md-filled-tonal-button onClick={() => setIsEditing((v) => !v)}>
+                          <md-filled-tonal-button
+                            onClick={() => {
+                              if (isEditing && selected && isModified) {
+                                void commitEditedMarkdown(selected.id, activeMarkdown);
+                              }
+                              setIsEditing((v) => !v);
+                            }}
+                          >
                             <span slot="icon" className="material-symbols-rounded text-[18px]">
                               {isEditing ? "check" : "edit"}
                             </span>
-                            {isEditing ? "完成" : "编辑"}
+                            {isEditing ? (savingEdit ? "保存中" : "保存") : "编辑"}
                           </md-filled-tonal-button>
                         </>
                       )}

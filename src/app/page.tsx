@@ -10,7 +10,7 @@ import {
 } from "@/components/app/AccountTierModal";
 import { FeedbackAndPrivacyBar } from "@/components/app/FeedbackAndPrivacyBar";
 import { InviteGateModal } from "@/components/app/InviteGateModal";
-import { ProfileMentorView } from "@/components/app/ProfileMentorView";
+import { ProfileMentorView, type MentorExternalTopic } from "@/components/app/ProfileMentorView";
 import { ResumeBuilderView } from "@/components/app/ResumeBuilderView";
 import { applyMaterialDynamicSeed } from "@/components/material/MaterialProvider";
 import { BriefcaseIcon, ProfileBookIcon, ResumeDocIcon } from "@/components/ui/DynamicNavIcons";
@@ -48,8 +48,13 @@ export default function OfferHuntApp() {
   const [accountSnapshot, setAccountSnapshot] = useState<AccountSnapshot | null>(null);
   const [accountModalOpen, setAccountModalOpen] = useState(false);
   const [showNewTierTag, setShowNewTierTag] = useState(false);
-  const [mentorTopic, setMentorTopic] = useState<{ id: number; text: string } | null>(null);
+  const [mentorTopic, setMentorTopic] = useState<MentorExternalTopic | null>(null);
   const [builderResumeId, setBuilderResumeId] = useState<string | null>(null);
+  const [focusOfferRequest, setFocusOfferRequest] = useState<{
+    id: string;
+    autoRetailor?: boolean;
+    ts: number;
+  } | null>(null);
 
   const bootstrap = useCallback(async () => {
     setLoadFailed(false);
@@ -181,21 +186,24 @@ export default function OfferHuntApp() {
                   }, 1800);
                 }}
                 title="点一下抽求职好运签"
-                className="group flex items-center gap-1.5 rounded-full px-1.5 py-1 text-base font-semibold tracking-tight transition-colors hover:bg-[var(--md-sys-color-surface-container)]/60 sm:text-lg"
+                className="group flex items-center gap-2 rounded-xl px-1.5 py-1 transition-colors hover:bg-zinc-900/[0.04]"
               >
                 <motion.span
                   animate={{ rotate: sparkSpin }}
-                  whileHover={{ scale: 1.12, rotate: sparkSpin + 12 }}
-                  whileTap={{ scale: 0.92 }}
-                  transition={{ type: "spring", stiffness: 360, damping: 18 }}
-                  className="inline-flex drop-shadow-[0_2px_6px_rgba(79,70,229,0.28)]"
+                  whileHover={{ scale: 1.06 }}
+                  whileTap={{ scale: 0.94 }}
+                  transition={{ type: "spring", stiffness: 420, damping: 24 }}
+                  className="inline-flex shadow-[0_2px_8px_rgba(9,9,11,0.16)] rounded-[9px]"
                 >
-                  <GeminiSpark className="size-7 sm:size-8" />
+                  <GeminiSpark className="size-7 sm:size-[30px]" />
                 </motion.span>
-                <span translate="no" className="ml-0.5 text-[17px] font-bold tracking-[-0.03em] text-[#0f172a] sm:text-[19px]">
-                  Offer
-                  <span className="bg-gradient-to-r from-[#2563eb] via-[#5b4ce6] to-[#9333ea] bg-clip-text text-transparent">
-                    Hunt
+                <span className="flex items-baseline gap-1.5" translate="no">
+                  <span className="text-[17px] tracking-[-0.04em] text-zinc-950 sm:text-[18px]">
+                    <span className="font-bold">Offer</span>
+                    <span className="font-medium text-zinc-600">Hunt</span>
+                  </span>
+                  <span className="hidden rounded-[5px] border border-zinc-200/90 bg-zinc-50 px-1.5 py-[1px] text-[9px] font-semibold tracking-[0.12em] text-zinc-500 uppercase sm:inline-block">
+                    BETA
                   </span>
                 </span>
               </button>
@@ -268,6 +276,10 @@ export default function OfferHuntApp() {
               onGoToBuilder={() => navigate("builder")}
               externalTopic={mentorTopic}
               onExternalTopicConsumed={() => setMentorTopic(null)}
+              onReturnToOffer={(offerId, autoRetailor) => {
+                setFocusOfferRequest({ id: offerId, autoRetailor, ts: Date.now() });
+                navigate("radar");
+              }}
             />
           </div>
           <div hidden={view !== "builder"} className="h-full overflow-y-auto px-3 pb-6 sm:px-6">
@@ -290,14 +302,16 @@ export default function OfferHuntApp() {
                   userTier={accountSnapshot?.tier ?? "pro"}
                   websiteCaptureSupported={websiteCaptureSupported}
                   onOpenAccountModal={(src) => void openAccountModal(src ?? "radar")}
-                  onDiscussGap={(topic) => {
-                    setMentorTopic({ id: Date.now(), text: topic });
+                  onDiscussGap={(topic, relatedOffer) => {
+                    setMentorTopic({ id: Date.now(), text: topic, relatedOffer });
                     navigate("mentor");
                   }}
                   onOpenInResumeBuilder={(resumeId) => {
                     setBuilderResumeId(resumeId);
                     navigate("builder");
                   }}
+                  focusOfferRequest={focusOfferRequest}
+                  onFocusOfferConsumed={() => setFocusOfferRequest(null)}
                   onUpdateOffer={(id, patch) => mutateStore({ action: "update_offer", id, ...patch })}
                   onDeleteOffer={(id) => mutateStore({ action: "delete_offer", id })}
                 />

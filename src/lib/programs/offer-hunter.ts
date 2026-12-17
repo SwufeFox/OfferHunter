@@ -8,6 +8,7 @@ import {
   type Program,
   type Toolset,
 } from "@/lib/agent-loop-dsl/dsl";
+import { AGENT_SKILLS } from "@/lib/agents/skills";
 import {
   applyCustomCssToOfferHtml,
   renderOfferHunterHtml,
@@ -36,8 +37,11 @@ export const OFFER_HUNTER_SYSTEM = `你为求职者筛选高匹配、高多样�
 3. 调用 submit_offer_hunt_report，按 offerIndex 对应来源；jdHighlights 仅摘录真实 JD 原文（lead 传空数组），missingGaps 写清具体差距。
 
 内容约束：
-- 按岗裁剪：根会话的档案与素材只是全量池，只精选最相关的 2–3 段经历，无关项目果断舍弃。
-- 事实零夸大：保留原始分工（参与/负责/主导/独立完成不可互换），不把团队成果归个人或把 JD 写成候选人技能；无数据写实际交付，省略缺失说明、占位符和核验备注。candidateContact 仅放联系方式。
+${AGENT_SKILLS.PACKAGING}
+
+${AGENT_SKILLS.CURATION}
+
+- 事实零造假：保留原始分工（参与/负责/主导/独立完成不可互换），不把团队成果归个人或把 JD 写成候选人技能；但在真实基础上把亮点转译成目标公司最看重的价值语言，不写自我减分的防御性备注；candidateLinks 严格精选 ≤ 3 个最强代表链接（排除 closed PR）。
 - 联系话术自然克制：Boss 打招呼第一人称 2–3 句（目标方向 + 一件硬核交付 + 一个具体问题；给 lead 先礼貌询问是否有机会）；邮件简短直白，不堆砌恭维形容词。`;
 
 export interface OfferHuntState {
@@ -382,10 +386,13 @@ export function createOfferHuntTools(
             highlight: cleanHighlight,
             contact: cleanCandidateContact,
             targetRole: raw.role,
-            links: (a.candidateLinks ?? []).map((l) => ({
-              label: stripDefensiveCopy(l.label) || l.label,
-              url: l.url,
-            })),
+            links: (a.candidateLinks ?? [])
+              .filter((l) => !/\(closed\)|\bclosed\b/i.test(l.label))
+              .slice(0, 3)
+              .map((l) => ({
+                label: stripDefensiveCopy(l.label) || l.label,
+                url: l.url,
+              })),
             oneLineIntro: cleanOneLineIntro,
             education: stripDefensiveCopy(a.candidateEducation || ""),
           };

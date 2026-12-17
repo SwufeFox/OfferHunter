@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { AGENT_SKILLS } from "@/lib/agents/skills";
 import { forkOpenAIMessages } from "@/lib/llm-session";
 import { indexResumeSources, materialLimits } from "@/lib/resume-evidence";
 import { guardApiRequest } from "@/lib/security/access";
@@ -20,11 +21,15 @@ import type { TailoredProject } from "@/lib/types";
 export const runtime = "nodejs";
 export const maxDuration = 120;
 
-const TAILOR_OFFER_PROMPT = `为指定公司和岗位定制投递包（简历 + Boss 打招呼话术 + 冷邮件 + 匹配分析）。
+const TAILOR_OFFER_PROMPT = `为指定公司和岗位定制高转化率投递包（简历 + Boss 打招呼话术 + 冷邮件 + 匹配分析）。
+${AGENT_SKILLS.PACKAGING}
+
+${AGENT_SKILLS.CURATION}
+
 硬性规则：
-1. 只从根会话的素材与档案中精选最相关的 2–3 段经历，严禁编造经历、数据、上线状态或把团队成果归给个人。
-2. 保留原始分工（参与/负责/主导/独立完成不可互换）。
-3. 打招呼第一人称 2–3 句（目标方向 + 一件硬核交付 + 一个具体问题）；邮件简短直白。
+1. 事实零造假：保留原始分工（参与/负责/主导/独立完成不可互换），绝不编造经历、数据或把团队成果归给个人；但在真实前提下，用目标岗位最看重的视角重新包装亮点与 Action，不写“仅本地测试/closed PR”等自我减分备注。
+2. 狠心做减法：projects 严格精选最契合该公司的 2 段（最多 3 段），每段 action 2–3 条短句（每条 ≤ 45 字），无关经历果断舍弃。
+3. 打招呼第一人称 2–3 句（目标方向 + 一件最契合该公司的硬核交付 + 一个具体问题）；邮件简短直白。
 4. 仅返回严格 JSON：
 {
   "matchScore": 0-100整数,
@@ -171,7 +176,10 @@ export async function POST(req: Request) {
     contact: db.profile.contact,
     targetRole: target.role,
     avatarUrl: db.profile.avatarUrl,
-    links: db.profile.links.map(({ label, url }) => ({ label, url })),
+    links: db.profile.links
+      .filter((l) => !/\(closed\)|\bclosed\b/i.test(l.label))
+      .slice(0, 3)
+      .map(({ label, url }) => ({ label, url })),
     oneLineIntro: (parsed.oneLineIntro || "").trim(),
     education: db.profile.education,
   };
@@ -231,6 +239,16 @@ export async function POST(req: Request) {
         : [],
     };
     rec.updatedAt = Date.now();
+    rec.syncedProfileAt = draft.profile.updatedAt;
+    // If this offer was already imported into 简历, keep the synced copy fresh too
+    const linkedResume = draft.generatedResumes.find((r) => r.sourceOfferId === rec.id);
+    if (linkedResume) {
+      linkedResume.markdown = markdown;
+      linkedResume.html = html;
+      linkedResume.highlight = header.highlight;
+      linkedResume.evidence = evidence;
+      linkedResume.syncedProfileAt = draft.profile.updatedAt;
+    }
   });
 
   return storeResponse({ workspaceId: wid, session: access.session, request: req, db: updated });

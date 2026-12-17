@@ -219,6 +219,7 @@ export async function POST(req: Request) {
     userMessage?: string;
     answeringQuestion?: string;
     tone?: "mild" | "sharp" | "roast";
+    relatedOffer?: { id: string; company: string; role: string };
   };
 
   const userMessage = (body.userMessage ?? "").trim();
@@ -298,11 +299,16 @@ export async function POST(req: Request) {
           .map((m) => `${m.role === "user" ? "用户" : "导师"}：${m.content}`)
           .join("\n");
 
+        const relatedOfferNote = body.relatedOffer
+          ? `【关联目标岗位上下文】候选人正在围绕「${body.relatedOffer.company} · ${body.relatedOffer.role}」补齐经验缺口或明确边界，请优先把有价值的补充沉淀进档案与 agentNotesMarkdown，并把用户表达的取舍/偏好提炼到 profileUpdate.learnedPreferences。`
+          : "";
+
         // Layer 2 (Dynamic State + Persona Skill + Turn Input) placed AFTER cached Layer 0+1 prefix
         const taskPrompt = [
           buildDynamicStateSnapshot(currentDb),
           TOXIC_MENTOR_SYSTEM,
           buildMentorPersonaBlock(tone),
+          relatedOfferNote,
           recentDialog ? `最近对话记录：\n${recentDialog}` : "",
           firstProfile
             ? "首次建档。请先从根会话素材提取姓名、求职意向和每段经历，写入 profileUpdate，再按当前角色风格给出点评。没有提供的资料不要猜测。"
@@ -418,6 +424,19 @@ export async function POST(req: Request) {
             }
           }
 
+          if (Array.isArray(u.learnedPreferences) && u.learnedPreferences.length > 0) {
+            const cleanedPrefs = u.learnedPreferences
+              .map((p) => String(p ?? "").trim().slice(0, 80))
+              .filter(Boolean);
+            if (cleanedPrefs.length > 0) {
+              const merged = [...(draft.profile.preferences ?? [])];
+              for (const p of cleanedPrefs) {
+                if (!merged.includes(p)) merged.push(p);
+              }
+              draft.profile.preferences = merged.slice(-12);
+            }
+          }
+
           const nextAgentMd = (state.agentNotesMarkdown ?? u.agentNotesMarkdown ?? "").trim();
           if (nextAgentMd) {
             draft.profile.agentNotesMarkdown = nextAgentMd.slice(0, 8000);
@@ -443,6 +462,7 @@ export async function POST(req: Request) {
             redFlags: commit.redFlags?.slice(0, 2),
             followUpQuestions: sanitizeFollowUpQuestions(commit.followUpQuestions ?? []),
             profileUpdatedNote: u.profileUpdatedNote,
+            ...(body.relatedOffer ? { relatedOffer: body.relatedOffer } : {}),
           });
           draft.dialog = draft.dialog.slice(-30);
         });

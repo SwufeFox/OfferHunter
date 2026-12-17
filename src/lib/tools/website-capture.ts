@@ -210,3 +210,119 @@ export async function captureWebsite(url: string) {
     await browser?.close();
   }
 }
+
+export interface ResumeVisualCheckResult {
+  screenshotBase64: string;
+  diagnostics: {
+    pageHeightPx: number;
+    horizontalOverflow: boolean;
+    crushedElements: Array<{ tag: string; width: number; sample: string }>;
+  };
+}
+
+/**
+ * Renders generated A4 resume HTML completely offline in headless Chromium,
+ * captures a full-page JPEG screenshot, and detects layout defects (horizontal overflow,
+ * narrow crushed text columns) so the AI designer can visually inspect and auto-repair its own output.
+ */
+export async function renderResumeForVisualCheck(
+  html: string,
+): Promise<ResumeVisualCheckResult | null> {
+  if (typeof navigator !== "undefined" && navigator.userAgent === "Cloudflare-Workers") {
+    return null;
+  }
+
+  const load = process.getBuiltinModule("module").createRequire(`${process.cwd()}/package.json`);
+  const fs = load("node:fs") as { existsSync: typeof existsSyncFn };
+  const { chromium } = load("playwright-core") as {
+    chromium: {
+      executablePath(): string;
+      launch(options: {
+        executablePath: string;
+        chromiumSandbox: boolean;
+        timeout: number;
+        args: string[];
+      }): Promise<Browser>;
+    };
+  };
+  const sharp = load("sharp") as (input: Buffer) => SharpPipeline;
+
+  const executablePath = [
+    process.env.CHROMIUM_PATH,
+    ...[process.env.ProgramFiles, process.env["ProgramFiles(x86)"], process.env.LOCALAPPDATA]
+      .filter((root): root is string => Boolean(root))
+      .flatMap((root) => [
+        path.join(root, "Google/Chrome/Application/chrome.exe"),
+        path.join(root, "Microsoft/Edge/Application/msedge.exe"),
+      ]),
+    "/usr/bin/google-chrome",
+    "/usr/bin/chromium",
+    "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+    chromium.executablePath(),
+  ].find((file) => file && fs.existsSync(file));
+
+  if (!executablePath) return null;
+
+  let browser: Browser | undefined;
+  try {
+    browser = await chromium.launch({
+      executablePath,
+      chromiumSandbox: true,
+      timeout: 8000,
+      args: ["--disable-quic"],
+    });
+    const context = await browser.newContext({
+      viewport: { width: 794, height: 1123 },
+      deviceScaleFactor: 1,
+      reducedMotion: "reduce",
+      serviceWorkers: "block",
+      acceptDownloads: false,
+    });
+    const page = await context.newPage();
+    await context.route("**/*", (route) => route.abort());
+    await page.setContent(html, { waitUntil: "load", timeout: 4000 });
+
+    const diagnostics = await page.evaluate(() => {
+      const root = document.documentElement;
+      const horizontalOverflow = root.scrollWidth > root.clientWidth + 6;
+      const pageHeightPx = Math.round(document.body.scrollHeight);
+      const crushedElements: Array<{ tag: string; width: number; sample: string }> = [];
+
+      for (const el of Array.from(document.querySelectorAll("li, p"))) {
+        const text = (el.textContent || "").replace(/\s+/g, " ").trim();
+        if (text.length < 18) continue;
+        const rect = el.getBoundingClientRect();
+        if (rect.width > 0 && rect.width < 175 && rect.height > 70) {
+          crushedElements.push({
+            tag: el.tagName.toLowerCase(),
+            width: Math.round(rect.width),
+            sample: text.slice(0, 36),
+          });
+          if (crushedElements.length >= 4) break;
+        }
+      }
+
+      return { pageHeightPx, horizontalOverflow, crushedElements };
+    });
+
+    const rawShot = await page.screenshot({
+      type: "jpeg",
+      quality: 80,
+      fullPage: true,
+      timeout: 5000,
+    });
+    const resized = await sharp(rawShot)
+      .resize({ width: 900 })
+      .jpeg({ quality: 76 })
+      .toBuffer();
+
+    return {
+      screenshotBase64: resized.toString("base64"),
+      diagnostics,
+    };
+  } catch {
+    return null;
+  } finally {
+    await browser?.close().catch(() => {});
+  }
+}

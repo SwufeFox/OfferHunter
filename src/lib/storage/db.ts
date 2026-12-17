@@ -79,11 +79,14 @@ export interface MentorMessage {
   redFlags?: CritiqueRedFlag[];
   followUpQuestions?: string[];
   profileUpdatedNote?: string;
+  relatedOffer?: { id: string; company: string; role: string };
 }
 
 export interface GeneratedResumeRecord {
   evidence?: EvidenceSnapshot;
   id: string;
+  sourceOfferId?: string;
+  syncedProfileAt?: number;
   targetRole: string;
   targetJd?: string;
   style: "offerhunter" | "minimal" | "academic";
@@ -105,6 +108,7 @@ export interface StoredOfferRecord extends DiscoveredOfferPackage {
   notes: string;
   savedAt: number;
   updatedAt: number;
+  syncedProfileAt?: number;
   huntQuery: string;
 }
 

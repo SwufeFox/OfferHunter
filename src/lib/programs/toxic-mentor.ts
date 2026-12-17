@@ -40,6 +40,7 @@ export interface MentorTurnPayload {
     skills?: string[];
     experiences?: Array<Omit<ProfileExperience, "id"> & { id?: string }>;
     confirmedFact?: { question: string; answer: string };
+    learnedPreferences?: string[];
     agentNotesMarkdown?: string;
     profileUpdatedNote?: string;
   };
@@ -224,6 +225,12 @@ export function createMentorTools(state: MentorRunState, firstProfile = false): 
                     answer: { type: "string" },
                   },
                   required: ["question", "answer"],
+                },
+                learnedPreferences: {
+                  type: "array",
+                  items: { type: "string" },
+                  description:
+                    "可选：从本轮对话中自动提炼出的用户长期修改/投递/风格偏好（如“不写顾问抬头”“优先展示开源PR”“偏好远程/一线城市”），每条≤35字",
                 },
                 agentNotesMarkdown: {
                   type: "string",

@@ -3,7 +3,7 @@ import { guardApiRequest, isWebsiteCaptureSupported } from "@/lib/security/acces
 import { buildResumeDocumentHtml, sanitizeResumeCss } from "@/lib/resume-html";
 import { readStore, updateStore } from "@/lib/storage/db";
 import { recordTelemetryEvent } from "@/lib/telemetry/events";
-import { captureWebsite } from "@/lib/tools/website-capture";
+import { captureWebsite, renderResumeForVisualCheck } from "@/lib/tools/website-capture";
 
 export const runtime = "nodejs";
 export const maxDuration = 120;
@@ -15,8 +15,12 @@ const DESIGNER_SYSTEM_PROMPT = `你是顶尖的平面与 A4 简历排版设计�
 
 设计准则：
 1. 必须鲜明体现用户要求的风格与大胆度，善用配色、渐变、CSS Grid 分栏、圆角、边框、阴影、字体层级与留白。
-2. 保证正文清晰可读（对比度 ≥ 4.5:1），保留 @page { size: A4; } 与 @media print { print-color-adjust: exact; }。
-3. 禁止 @import 与外部 url(...)；字体仅用系统/中文字体栈。
+2. 严禁排版崩坏：
+   - 注意部分 li.bullet-row（如嵌套的“行动”子条目）不含 strong.bullet-key，如果对 li.bullet-row 用两列 Grid，必须写 li.bullet-row:has(> strong.bullet-key)，绝不能把没有 label 的普通 li 挤进 80px 窄列里竖排换行！
+   - 若用户要求“纯黑白灰无彩色”，必须覆盖所有链接 a、强调字和边框的颜色，严禁残留浏览器默认蓝色下划线或蓝色边框。
+   - 严禁在 ::before / ::after 里捏造无关的品牌名或英文水印（如 SSPAI 等）。
+3. 保证正文清晰可读（对比度 ≥ 4.5:1），保留 @page { size: A4; } 与 @media print { print-color-adjust: exact; }。
+4. 禁止 @import 与外部 url(...)；字体仅用系统/中文字体栈。
 
 必须严格按以下顺序流式输出（不要输出多余解释）：
 先输出 3 行与该风格紧密相关的简短有趣设计步骤（每行 ≤ 18 字），再输出 1 行总结，最后输出 CSS 代码块：
@@ -125,6 +129,13 @@ export async function POST(req: Request) {
         title: `${rec.targetRole} - 定制简历`,
         avatarUrl: draft.profile.avatarUrl,
       });
+      if (rec.sourceOfferId) {
+        const linkedOffer = draft.offers.find((o) => o.id === rec.sourceOfferId);
+        if (linkedOffer) {
+          linkedOffer.tailoredResume.html = rec.html;
+          linkedOffer.updatedAt = Date.now();
+        }
+      }
     });
     const res = NextResponse.json(
       { store: updated, css: "", designNote: "" },
@@ -278,11 +289,94 @@ export async function POST(req: Request) {
         }
 
         const parsed = extractCssAndNote(fullText);
-        const cleanCss = sanitizeResumeCss(parsed.css);
+        let cleanCss = sanitizeResumeCss(parsed.css);
         if (!cleanCss) {
           throw new Error("未能提取到有效 CSS 样式，请换个描述再试一次。");
         }
         const designNote = parsed.designNote || "已按你的视觉语言定制排版";
+
+        // Visual Self-Inspection & Auto-Repair Loop: render the actual A4 HTML,
+        // inspect DOM layout + screenshot with Vision model, and auto-fix any broken layout.
+        if (isWebsiteCaptureSupported() && !req.signal.aborted) {
+          send("trace", { stage: "正在渲染 A4 成品并视觉质检…" });
+          const candidateHtml = buildResumeDocumentHtml(targetResume.markdown, {
+            title: `${targetResume.targetRole} - 定制简历`,
+            avatarUrl: db.profile.avatarUrl,
+            customCss: cleanCss,
+          });
+          const check = await renderResumeForVisualCheck(candidateHtml);
+          if (check && !req.signal.aborted) {
+            const diagLines = [
+              `页面渲染高度：${check.diagnostics.pageHeightPx}px（标准 A4 单页约 1123px）`,
+              check.diagnostics.horizontalOverflow ? "⚠️ 检测到水平溢出滚动条" : "水平宽度正常",
+              check.diagnostics.crushedElements.length > 0
+                ? `⚠️ 检测到窄列挤压竖排文字：${check.diagnostics.crushedElements.map((c) => `<${c.tag}> 仅宽 ${c.width}px「${c.sample}…」`).join("；")}`
+                : "未检测到窄列文字挤压",
+            ].join("\n");
+
+            try {
+              const reviewRes = await fetch(`${baseUrl}/chat/completions`, {
+                method: "POST",
+                signal: req.signal,
+                headers: {
+                  "Content-Type": "application/json",
+                  Authorization: `Bearer ${apiKey}`,
+                },
+                body: JSON.stringify({
+                  model: visionModel,
+                  temperature: 0.2,
+                  max_tokens: 12_000,
+                  messages: [
+                    {
+                      role: "system",
+                      content: `你是严格的 A4 简历视觉质检总监。你会看到一份刚渲染出来的简历成品截图、DOM 几何检测报告以及对应的 CSS。
+请检查以下 4 项：
+1. 是否有文字被挤进窄列竖排换行、重叠、裁切或水平溢出；
+2. 是否有未请求的伪元素乱入文字/水印；
+3. 颜色、链接、分隔线是否严格符合用户风格需求（如要求纯黑白灰就不允许残留默认蓝链接/蓝线）；
+4. 整体视觉是否干净专业、可读性强。
+
+判定规则：
+- 若成品干净无明显硬伤，只回复四个字母：PASS
+- 若发现任何问题，直接输出修复后的完整 \`\`\`css ... \`\`\` 代码块（不要输出多余解释）。`,
+                    },
+                    {
+                      role: "user",
+                      content: [
+                        {
+                          type: "text",
+                          text: `用户风格需求：${prompt}\n视觉大胆度：${boldnessDesc}\n\nDOM 几何检测报告：\n${diagLines}\n\n当前 CSS：\n\`\`\`css\n${cleanCss}\n\`\`\`\n\n请对照下方成品渲染截图质检；有问题则输出修复后的完整 CSS，无问题回复 PASS。`,
+                        },
+                        {
+                          type: "image_url",
+                          image_url: { url: `data:image/jpeg;base64,${check.screenshotBase64}` },
+                        },
+                      ],
+                    },
+                  ],
+                }),
+              });
+
+              if (reviewRes.ok) {
+                const reviewData = (await reviewRes.json()) as {
+                  choices?: Array<{ message?: { content?: string } }>;
+                };
+                const reviewText = (reviewData.choices?.[0]?.message?.content ?? "")
+                  .replace(/<think>[\s\S]*?<\/think>/gi, "")
+                  .trim();
+                if (reviewText && !/^PASS\b/i.test(reviewText)) {
+                  const repaired = sanitizeResumeCss(extractCssAndNote(reviewText).css);
+                  if (repaired.length >= 120) {
+                    send("trace", { stage: "质检发现排版瑕疵，已自动精修…" });
+                    cleanCss = repaired;
+                  }
+                }
+              }
+            } catch {
+              // Keep initial cleanCss if visual review times out
+            }
+          }
+        }
 
         const updated = await updateStore(wid, (draft) => {
           const rec = draft.generatedResumes.find((r) => r.id === resumeId);
@@ -295,6 +389,14 @@ export async function POST(req: Request) {
             avatarUrl: draft.profile.avatarUrl,
             customCss: cleanCss,
           });
+          // Bidirectional live sync: push new visual CSS HTML back to linked offer in 投递
+          if (rec.sourceOfferId) {
+            const linkedOffer = draft.offers.find((o) => o.id === rec.sourceOfferId);
+            if (linkedOffer) {
+              linkedOffer.tailoredResume.html = rec.html;
+              linkedOffer.updatedAt = Date.now();
+            }
+          }
           // Feed visual style preference back to profile so future agents respect it
           const prefEntry = `视觉风格偏好：${prompt.slice(0, 60)}`;
           const existing = (draft.profile.preferences ?? []).filter(
