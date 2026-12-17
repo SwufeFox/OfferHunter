@@ -117,6 +117,8 @@ export interface DiscoveredOfferPackage {
   role: string;
   location: string;
   salary?: string;
+  sector?: string;
+  region?: string;
   source: string;
   sourceKind?: "posting" | "lead";
   sourceUrl: string;

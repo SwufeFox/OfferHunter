@@ -1,7 +1,5 @@
 import type { GhFindSnapshot } from "@/lib/storage/db";
-import type {
-  VerifiableLinkAudit,
-} from "@/lib/types";
+import type { VerifiableLinkAudit } from "@/lib/types";
 
 const USER_AGENT =
   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
@@ -23,6 +21,30 @@ async function fetchWithTimeout(url: string, timeoutMs = 6500): Promise<Response
   }
 }
 
+async function fetchTextWithTimeout(
+  url: string,
+  timeoutMs = 4500,
+): Promise<{ ok: boolean; status: number; text: string }> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch(url, {
+      headers: {
+        "User-Agent": USER_AGENT,
+        Accept: "application/json, application/rss+xml, text/xml, text/html;q=0.9, */*;q=0.8",
+      },
+      redirect: "follow",
+      signal: controller.signal,
+    });
+    const text = await res.text();
+    return { ok: res.ok, status: res.status, text };
+  } catch {
+    return { ok: false, status: 0, text: "" };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 /**
  * Verifies whether candidate portfolio / GitHub URLs are publicly reachable
  * (OfferHunter's "作品链接无需登录即可公开查看" rule).
@@ -30,7 +52,7 @@ async function fetchWithTimeout(url: string, timeoutMs = 6500): Promise<Response
 export async function auditUrlsAccessibility(urls: string[]): Promise<VerifiableLinkAudit[]> {
   const unique = [...new Set(urls.map((u) => u.trim()).filter((u) => /^https?:\/\//i.test(u)))].slice(
     0,
-    6
+    6,
   );
 
   if (unique.length === 0) {
@@ -80,7 +102,7 @@ export async function auditUrlsAccessibility(urls: string[]): Promise<Verifiable
           note: `请求超时或无法连接（${err instanceof Error ? err.message : "network error"}），建议确认国内/国际网络可访问性。`,
         };
       }
-    })
+    }),
   );
 }
 
@@ -92,6 +114,9 @@ export interface RawWebOffer {
   role: string;
   location: string;
   salary?: string;
+  sector?: string;
+  region?: string;
+  relevance?: number;
   source: string;
   sourceKind: "posting" | "lead";
   sourceUrl: string;
@@ -132,6 +157,8 @@ interface CuratedCompanySeed {
   sourceUrl: string;
   roleTemplate: (isInternship: boolean) => string;
   snippet: string;
+  sector?: string;
+  region?: string;
   tags: string[];
 }
 
@@ -227,16 +254,20 @@ const CURATED_HIGH_SIGNAL_TARGETS: Record<RoleDomainKey, CuratedCompanySeed[]> =
       company: "小红书 Xiaohongshu",
       companyUrl: "https://www.xiaohongshu.com",
       sourceUrl: "https://job.xiaohongshu.com",
-      roleTemplate: (intern) => (intern ? "内容运营实习生（社区生态方向）" : "内容运营专员（社区与创作者增长）"),
-      snippet: "负责垂类优质内容选题策划、创作者冷启动与爆款复盘；看重网感、数据归因能力（CTR/互动率/完播率）及个人公开内容作品集。",
+      roleTemplate: (intern) =>
+        intern ? "内容运营实习生（社区生态方向）" : "内容运营专员（社区与创作者增长）",
+      snippet:
+        "负责垂类优质内容选题策划、创作者冷启动与爆款复盘；看重网感、数据归因能力（CTR/互动率/完播率）及个人公开内容作品集。",
       tags: ["内容运营", "社区增长", "选题策划", "数据复盘"],
     },
     {
       company: "哔哩哔哩 Bilibili",
       companyUrl: "https://www.bilibili.com",
       sourceUrl: "https://jobs.bilibili.com",
-      roleTemplate: (intern) => (intern ? "内容运营实习生（知识/科技区）" : "内容运营（UP主生态与活动策划）"),
-      snippet: "策划垂类征稿活动与热门话题，联动 UP 主提升投稿活跃与播放转化；偏好有校园自媒体、B站/公众号运营实战数据的候选人。",
+      roleTemplate: (intern) =>
+        intern ? "内容运营实习生（知识/科技区）" : "内容运营（UP主生态与活动策划）",
+      snippet:
+        "策划垂类征稿活动与热门话题，联动 UP 主提升投稿活跃与播放转化；偏好有校园自媒体、B站/公众号运营实战数据的候选人。",
       tags: ["内容运营", "UP主生态", "活动策划", "新媒体"],
     },
     {
@@ -244,7 +275,8 @@ const CURATED_HIGH_SIGNAL_TARGETS: Record<RoleDomainKey, CuratedCompanySeed[]> =
       companyUrl: "https://sspai.com",
       sourceUrl: "https://sspai.com",
       roleTemplate: (intern) => (intern ? "新媒体与内容编辑实习生" : "内容运营与专题编辑"),
-      snippet: "围绕效率工具、AI 应用与数字生活方式产出高质量选题与专题栏目；强调文字审美、结构化表达和独立策展能力。",
+      snippet:
+        "围绕效率工具、AI 应用与数字生活方式产出高质量选题与专题栏目；强调文字审美、结构化表达和独立策展能力。",
       tags: ["内容编辑", "科技媒体", "效率工具", "专题策划"],
     },
   ],
@@ -254,7 +286,8 @@ const CURATED_HIGH_SIGNAL_TARGETS: Record<RoleDomainKey, CuratedCompanySeed[]> =
       companyUrl: "https://www.feishu.cn",
       sourceUrl: "https://jobs.bytedance.com",
       roleTemplate: (intern) => (intern ? "产品运营实习生（效率协作与AI）" : "用户增长与产品运营"),
-      snippet: "搭建用户分层触达、最佳实践模板生态与活动转化漏斗，通过留存与活跃数据迭代运营策略；看重逻辑清晰与项目闭环能力。",
+      snippet:
+        "搭建用户分层触达、最佳实践模板生态与活动转化漏斗，通过留存与活跃数据迭代运营策略；看重逻辑清晰与项目闭环能力。",
       tags: ["产品运营", "用户增长", "漏斗分析", "SaaS"],
     },
     {
@@ -270,7 +303,8 @@ const CURATED_HIGH_SIGNAL_TARGETS: Record<RoleDomainKey, CuratedCompanySeed[]> =
       companyUrl: "https://www.meituan.com",
       sourceUrl: "https://zhaopin.meituan.com",
       roleTemplate: (intern) => (intern ? "增长运营实习生" : "商业化与增长运营"),
-      snippet: "拆解拉新、首单转化与复购核心指标，结合 SQL/Excel 数据洞察落地策略优化，看重务实执行与量化结果。",
+      snippet:
+        "拆解拉新、首单转化与复购核心指标，结合 SQL/Excel 数据洞察落地策略优化，看重务实执行与量化结果。",
       tags: ["增长运营", "SQL", "指标拆解", "本地生活"],
     },
   ],
@@ -280,15 +314,18 @@ const CURATED_HIGH_SIGNAL_TARGETS: Record<RoleDomainKey, CuratedCompanySeed[]> =
       companyUrl: "https://www.kimi.com",
       sourceUrl: "https://www.moonshot.cn",
       roleTemplate: (intern) => (intern ? "AI 产品经理实习生" : "AI 产品经理（大模型应用）"),
-      snippet: "定义大模型对话、长文本与 Agent 工作流产品体验，构建评测集并协同算法迭代效果；极度看重 AI 原生直觉与真实 Demo 作品。",
+      snippet:
+        "定义大模型对话、长文本与 Agent 工作流产品体验，构建评测集并协同算法迭代效果；极度看重 AI 原生直觉与真实 Demo 作品。",
       tags: ["AI产品", "大模型", "Prompt/Eval", "Agent"],
     },
     {
       company: "MiniMax",
       companyUrl: "https://www.minimaxi.com",
       sourceUrl: "https://www.minimaxi.com",
-      roleTemplate: (intern) => (intern ? "AI 产品实习生（多模态/Agent）" : "AI 产品经理（多模态与开放平台）"),
-      snippet: "深入多模态模型与开发者平台场景，完成需求抽象、竞品拆解与核心指标验证，偏好动手搭过 AI 应用的候选人。",
+      roleTemplate: (intern) =>
+        intern ? "AI 产品实习生（多模态/Agent）" : "AI 产品经理（多模态与开放平台）",
+      snippet:
+        "深入多模态模型与开发者平台场景，完成需求抽象、竞品拆解与核心指标验证，偏好动手搭过 AI 应用的候选人。",
       tags: ["AI产品", "多模态", "开放平台", "产品拆解"],
     },
     {
@@ -332,7 +369,8 @@ const CURATED_HIGH_SIGNAL_TARGETS: Record<RoleDomainKey, CuratedCompanySeed[]> =
       companyUrl: "https://www.bytedance.com",
       sourceUrl: "https://jobs.bytedance.com",
       roleTemplate: (intern) => (intern ? "Web 前端开发实习生（React/TypeScript）" : "前端开发工程师"),
-      snippet: "负责高交互 Web 应用、AI 工作台与前端工程化建设；看重 React/TypeScript 基础、性能优化实践与可公开访问的在线作品。",
+      snippet:
+        "负责高交互 Web 应用、AI 工作台与前端工程化建设；看重 React/TypeScript 基础、性能优化实践与可公开访问的在线作品。",
       tags: ["前端", "React", "TypeScript", "性能优化"],
     },
     {
@@ -340,7 +378,8 @@ const CURATED_HIGH_SIGNAL_TARGETS: Record<RoleDomainKey, CuratedCompanySeed[]> =
       companyUrl: "https://vercel.com",
       sourceUrl: "https://vercel.com/careers",
       roleTemplate: (intern) => (intern ? "Frontend Engineering Intern" : "Frontend / Design Engineer"),
-      snippet: "Build fast, accessible web experiences with Next.js, React, and modern design systems; values public GitHub repos and shipped live demos.",
+      snippet:
+        "Build fast, accessible web experiences with Next.js, React, and modern design systems; values public GitHub repos and shipped live demos.",
       tags: ["Frontend", "Next.js", "TypeScript", "Design Systems"],
     },
     {
@@ -358,7 +397,8 @@ const CURATED_HIGH_SIGNAL_TARGETS: Record<RoleDomainKey, CuratedCompanySeed[]> =
       companyUrl: "https://www.bytedance.com",
       sourceUrl: "https://jobs.bytedance.com",
       roleTemplate: (intern) => (intern ? "后端研发实习生（Go/Java/Python）" : "后端研发工程师"),
-      snippet: "负责高并发微服务架构设计与稳定性治理，看重扎实的计算机基础、数据库调优及可量化的线上性能改进。",
+      snippet:
+        "负责高并发微服务架构设计与稳定性治理，看重扎实的计算机基础、数据库调优及可量化的线上性能改进。",
       tags: ["后端", "Go", "分布式", "高并发"],
     },
     {
@@ -366,7 +406,8 @@ const CURATED_HIGH_SIGNAL_TARGETS: Record<RoleDomainKey, CuratedCompanySeed[]> =
       companyUrl: "https://www.pingcap.com",
       sourceUrl: "https://www.pingcap.com/careers",
       roleTemplate: (intern) => (intern ? "基础架构/后端实习生" : "后端研发工程师（云原生/数据库）"),
-      snippet: "参与 TiDB 云服务与分布式存储生态研发；非常看重 GitHub 开源 PR、系统调试能力与清晰技术文档。",
+      snippet:
+        "参与 TiDB 云服务与分布式存储生态研发；非常看重 GitHub 开源 PR、系统调试能力与清晰技术文档。",
       tags: ["后端", "Go/Rust", "云原生", "开源"],
     },
     {
@@ -384,7 +425,8 @@ const CURATED_HIGH_SIGNAL_TARGETS: Record<RoleDomainKey, CuratedCompanySeed[]> =
       companyUrl: "https://www.bytedance.com",
       sourceUrl: "https://jobs.bytedance.com",
       roleTemplate: (intern) => (intern ? "全栈研发实习生（AI 应用方向）" : "全栈开发工程师"),
-      snippet: "端到端交付 Next.js/React 前端与 Node/Python 后端服务，快速迭代 AI 原生产品原型并上线验证。",
+      snippet:
+        "端到端交付 Next.js/React 前端与 Node/Python 后端服务，快速迭代 AI 原生产品原型并上线验证。",
       tags: ["全栈", "TypeScript", "Next.js", "Node/Python"],
     },
     {
@@ -392,15 +434,18 @@ const CURATED_HIGH_SIGNAL_TARGETS: Record<RoleDomainKey, CuratedCompanySeed[]> =
       companyUrl: "https://www.kimi.com",
       sourceUrl: "https://www.moonshot.cn",
       roleTemplate: (intern) => (intern ? "全栈工程实习生（AI 产品研发）" : "全栈工程师（大模型应用）"),
-      snippet: "负责 Kimi Web/App 交互体验与后端流式推理编排，偏好能独立从 0 到 1 上线项目的极客型工程师。",
+      snippet:
+        "负责 Kimi Web/App 交互体验与后端流式推理编排，偏好能独立从 0 到 1 上线项目的极客型工程师。",
       tags: ["全栈", "AI应用", "TypeScript", "流式交互"],
     },
     {
       company: "Vercel",
       companyUrl: "https://vercel.com",
       sourceUrl: "https://vercel.com/careers",
-      roleTemplate: (intern) => (intern ? "Fullstack Software Engineering Intern" : "Fullstack Software Engineer"),
-      snippet: "Ship end-to-end developer tools, AI SDK integrations, and high-throughput web infrastructure.",
+      roleTemplate: (intern) =>
+        intern ? "Fullstack Software Engineering Intern" : "Fullstack Software Engineer",
+      snippet:
+        "Ship end-to-end developer tools, AI SDK integrations, and high-throughput web infrastructure.",
       tags: ["Fullstack", "Next.js", "TypeScript", "AI SDK"],
     },
   ],
@@ -410,7 +455,8 @@ const CURATED_HIGH_SIGNAL_TARGETS: Record<RoleDomainKey, CuratedCompanySeed[]> =
       companyUrl: "https://www.minimaxi.com",
       sourceUrl: "https://www.minimaxi.com",
       roleTemplate: (intern) => (intern ? "AI 应用/Agent 研发实习生" : "AI 工程师（Agent 与推理应用）"),
-      snippet: "构建多步 Agent 编排、工具调用评测与推理加速链路；看重 GitHub 硬核代码、评测基准设计与工程落地速度。",
+      snippet:
+        "构建多步 Agent 编排、工具调用评测与推理加速链路；看重 GitHub 硬核代码、评测基准设计与工程落地速度。",
       tags: ["AI工程", "Agent", "LLM", "Python/TS"],
     },
     {
@@ -436,7 +482,8 @@ const CURATED_HIGH_SIGNAL_TARGETS: Record<RoleDomainKey, CuratedCompanySeed[]> =
       companyUrl: "https://www.meituan.com",
       sourceUrl: "https://zhaopin.meituan.com",
       roleTemplate: (intern) => (intern ? "商业数据分析实习生" : "商业数据分析师"),
-      snippet: "通过 SQL/Python 拆解业务波动与实验归因，输出可落地的经营建议；看重指标体系思维与清晰结论表达。",
+      snippet:
+        "通过 SQL/Python 拆解业务波动与实验归因，输出可落地的经营建议；看重指标体系思维与清晰结论表达。",
       tags: ["数据分析", "SQL", "Python", "实验归因"],
     },
     {
@@ -478,7 +525,8 @@ const CURATED_HIGH_SIGNAL_TARGETS: Record<RoleDomainKey, CuratedCompanySeed[]> =
       companyUrl: "https://www.figma.com",
       sourceUrl: "https://www.figma.com/careers",
       roleTemplate: (intern) => (intern ? "Product Design Intern" : "Product Designer"),
-      snippet: "Craft intuitive creative tools and systems; values high craft, interactive prototypes, and clear design rationale.",
+      snippet:
+        "Craft intuitive creative tools and systems; values high craft, interactive prototypes, and clear design rationale.",
       tags: ["Product Design", "UI/UX", "Systems", "Prototyping"],
     },
   ],
@@ -496,7 +544,8 @@ const CURATED_HIGH_SIGNAL_TARGETS: Record<RoleDomainKey, CuratedCompanySeed[]> =
       companyUrl: "https://www.insta360.com",
       sourceUrl: "https://www.insta360.com",
       roleTemplate: (intern) => (intern ? "海外市场/社媒营销实习生" : "全球品牌营销专员"),
-      snippet: "联动全球 KOL 与科技媒体推进新品发布传播，偏好双语表达流利、懂短视频内容爆款逻辑的候选人。",
+      snippet:
+        "联动全球 KOL 与科技媒体推进新品发布传播，偏好双语表达流利、懂短视频内容爆款逻辑的候选人。",
       tags: ["海外营销", "KOL合作", "硬件出海", "品牌传播"],
     },
     {
@@ -586,10 +635,9 @@ function expandSearchQuery(rawQuery: string): ExpandedSearchPlan {
 
   for (const rule of ROLE_EXPANSION_RULES) {
     if (rule.pattern.test(originalQuery)) {
-      const englishQueries = [...new Set([
-        ...rule.englishQueries,
-        ...(asciiTokens.length > 0 ? [asciiTokens.join(" ")] : []),
-      ])].slice(0, 3);
+      const englishQueries = [
+        ...new Set([...rule.englishQueries, ...(asciiTokens.length > 0 ? [asciiTokens.join(" ")] : [])]),
+      ].slice(0, 3);
       const filterTerms = [...new Set([...rule.filterTerms, ...asciiTokens])];
       return {
         originalQuery,
@@ -603,7 +651,11 @@ function expandSearchQuery(rawQuery: string): ExpandedSearchPlan {
   }
 
   const fallbackEnglish =
-    asciiTokens.length > 0 ? asciiTokens.join(" ") : isNonEnglish ? "software product operations" : originalQuery;
+    asciiTokens.length > 0
+      ? asciiTokens.join(" ")
+      : isNonEnglish
+        ? "software product operations"
+        : originalQuery;
   return {
     originalQuery,
     isNonEnglish,
@@ -627,8 +679,10 @@ const STARTUP_INDIE_TARGETS: Partial<Record<RoleDomainKey, CuratedCompanySeed[]>
       companySize: "精品小厂",
       companyUrl: "https://www.xiaoyuzhoufm.com",
       sourceUrl: "https://www.xiaoyuzhoufm.com",
-      roleTemplate: (intern) => (intern ? "播客与兴趣社区内容运营实习生" : "内容生态与社区运营（精品小厂）"),
-      snippet: "专注高质量播客与同好社区生态，扁平化团队不卷 PPT；极度看重网感、独立审美、懂梗与真实社区冷启动经验。",
+      roleTemplate: (intern) =>
+        intern ? "播客与兴趣社区内容运营实习生" : "内容生态与社区运营（精品小厂）",
+      snippet:
+        "专注高质量播客与同好社区生态，扁平化团队不卷 PPT；极度看重网感、独立审美、懂梗与真实社区冷启动经验。",
       tags: ["精品小厂", "播客社区", "内容运营", "同好文化"],
     },
     {
@@ -637,7 +691,8 @@ const STARTUP_INDIE_TARGETS: Partial<Record<RoleDomainKey, CuratedCompanySeed[]>
       companyUrl: "https://www.gcores.com",
       sourceUrl: "https://www.gcores.com",
       roleTemplate: (intern) => (intern ? "泛娱乐/亚文化内容编辑实习生" : "内容策划与播客/视频运营"),
-      snippet: "国内头部独立游戏与亚文化内容厂牌，涵盖播客、视频、线下核聚变活动；偏好有鲜明个人表达与强内容操盘力的创作者。",
+      snippet:
+        "国内头部独立游戏与亚文化内容厂牌，涵盖播客、视频、线下核聚变活动；偏好有鲜明个人表达与强内容操盘力的创作者。",
       tags: ["独立厂牌", "亚文化", "内容策划", "线下活动"],
     },
     {
@@ -646,7 +701,8 @@ const STARTUP_INDIE_TARGETS: Partial<Record<RoleDomainKey, CuratedCompanySeed[]>
       companyUrl: "https://www.taptap.cn",
       sourceUrl: "https://www.taptap.cn",
       roleTemplate: (intern) => (intern ? "玩家社区内容运营实习生" : "社区运营（游戏与创作者生态）"),
-      snippet: "不联运、重口碑的独立玩家社区与开发者平台；欢迎反套路、真懂玩家语境与弹幕/梗文化的内容运营。",
+      snippet:
+        "不联运、重口碑的独立玩家社区与开发者平台；欢迎反套路、真懂玩家语境与弹幕/梗文化的内容运营。",
       tags: ["玩家社区", "内容生态", "创作者运营", "口碑驱动"],
     },
     {
@@ -655,7 +711,8 @@ const STARTUP_INDIE_TARGETS: Partial<Record<RoleDomainKey, CuratedCompanySeed[]>
       companyUrl: "https://sspai.com",
       sourceUrl: "https://sspai.com",
       roleTemplate: (intern) => (intern ? "新媒体与专题编辑实习生" : "内容运营与数字生活编辑"),
-      snippet: "小而美的科技与效率媒体团队，强调文字质感、专题策划与社区专栏运营，适合厌倦大厂流水线的创作者。",
+      snippet:
+        "小而美的科技与效率媒体团队，强调文字质感、专题策划与社区专栏运营，适合厌倦大厂流水线的创作者。",
       tags: ["独立媒体", "专题编辑", "远程友好", "精品小厂"],
     },
     {
@@ -664,7 +721,8 @@ const STARTUP_INDIE_TARGETS: Partial<Record<RoleDomainKey, CuratedCompanySeed[]>
       companyUrl: "https://www.vistopia.com.cn",
       sourceUrl: "https://www.vistopia.com.cn",
       roleTemplate: (intern) => (intern ? "播客与文化内容策划实习生" : "文化音频与新媒体内容运营"),
-      snippet: "精品文化音频与视频厂牌，深耕深度播客、青年文化与公共表达，极度看重叙事审美与原创内容把控力。",
+      snippet:
+        "精品文化音频与视频厂牌，深耕深度播客、青年文化与公共表达，极度看重叙事审美与原创内容把控力。",
       tags: ["文化厂牌", "深度播客", "内容策划", "精品小厂"],
     },
     {
@@ -673,7 +731,8 @@ const STARTUP_INDIE_TARGETS: Partial<Record<RoleDomainKey, CuratedCompanySeed[]>
       companyUrl: "https://www.hypergryph.com",
       sourceUrl: "https://jobs.hypergryph.com",
       roleTemplate: (intern) => (intern ? "玩家社区与二创生态实习生" : "社区内容运营（二创与同人生态）"),
-      snippet: "以极致先锋审美与高粘性玩家二创社区著称的独立游戏厂商，欢迎真懂二创梗文化与社区氛围的运营者。",
+      snippet:
+        "以极致先锋审美与高粘性玩家二创社区著称的独立游戏厂商，欢迎真懂二创梗文化与社区氛围的运营者。",
       tags: ["先锋审美", "二创生态", "游戏社区", "上海"],
     },
     {
@@ -682,7 +741,8 @@ const STARTUP_INDIE_TARGETS: Partial<Record<RoleDomainKey, CuratedCompanySeed[]>
       companyUrl: "https://www.saturnbird.com",
       sourceUrl: "https://www.saturnbird.com",
       roleTemplate: (intern) => (intern ? "品牌内容与社群体验实习生" : "品牌内容策划与用户社群运营"),
-      snippet: "以高辨识度视觉美学与“返航计划”线下社群著称的新消费精品团队，看重创意表达与线下同好联动能力。",
+      snippet:
+        "以高辨识度视觉美学与“返航计划”线下社群著称的新消费精品团队，看重创意表达与线下同好联动能力。",
       tags: ["新消费美学", "社群文化", "线下联动", "品牌内容"],
     },
     {
@@ -730,8 +790,10 @@ const STARTUP_INDIE_TARGETS: Partial<Record<RoleDomainKey, CuratedCompanySeed[]>
       companySize: "早期创业",
       companyUrl: "https://zeabur.com",
       sourceUrl: "https://zeabur.com",
-      roleTemplate: (intern) => (intern ? "前端工程实习生（React/Next.js）" : "Frontend Engineer (Developer Tools)"),
-      snippet: "出海开发者 PaaS 创业团队，追求极致部署体验与交互细节；看重 GitHub 公开项目、审美与端到端交付力。",
+      roleTemplate: (intern) =>
+        intern ? "前端工程实习生（React/Next.js）" : "Frontend Engineer (Developer Tools)",
+      snippet:
+        "出海开发者 PaaS 创业团队，追求极致部署体验与交互细节；看重 GitHub 公开项目、审美与端到端交付力。",
       tags: ["早期创业", "开发者工具", "Next.js", "全远程"],
     },
     {
@@ -739,8 +801,10 @@ const STARTUP_INDIE_TARGETS: Partial<Record<RoleDomainKey, CuratedCompanySeed[]>
       companySize: "早期创业",
       companyUrl: "https://dify.ai",
       sourceUrl: "https://dify.ai",
-      roleTemplate: (intern) => (intern ? "前端开发实习生（AI Workflow 画布）" : "前端工程师（开源 LLM 平台）"),
-      snippet: "全球高星开源 LLM 应用开发平台，聚焦可视化编排画布与复杂 React 状态管理；欢迎开源贡献者。",
+      roleTemplate: (intern) =>
+        intern ? "前端开发实习生（AI Workflow 画布）" : "前端工程师（开源 LLM 平台）",
+      snippet:
+        "全球高星开源 LLM 应用开发平台，聚焦可视化编排画布与复杂 React 状态管理；欢迎开源贡献者。",
       tags: ["开源创业", "AI Workflow", "React", "TypeScript"],
     },
     {
@@ -749,7 +813,8 @@ const STARTUP_INDIE_TARGETS: Partial<Record<RoleDomainKey, CuratedCompanySeed[]>
       companyUrl: "https://linear.app",
       sourceUrl: "https://linear.app/careers",
       roleTemplate: (intern) => (intern ? "Frontend Craft Intern" : "Product Frontend Engineer"),
-      snippet: "极客审美标杆小团队，追求 60fps 本地优先交互与像素级工艺；最看重个人作品集与对软件手艺的执着。",
+      snippet:
+        "极客审美标杆小团队，追求 60fps 本地优先交互与像素级工艺；最看重个人作品集与对软件手艺的执着。",
       tags: ["精品小厂", "Design Engineering", "Local-First", "Remote"],
     },
   ],
@@ -789,7 +854,8 @@ const STARTUP_INDIE_TARGETS: Partial<Record<RoleDomainKey, CuratedCompanySeed[]>
       companyUrl: "https://dify.ai",
       sourceUrl: "https://dify.ai",
       roleTemplate: (intern) => (intern ? "AI 产品经理实习生（Agent 平台）" : "AI 产品经理（开源生态）"),
-      snippet: "面向全球开发者定义 AI Workflow 与 Agent 交互范式，偏好自己能写 Demo、懂提示词工程的实干型 PM。",
+      snippet:
+        "面向全球开发者定义 AI Workflow 与 Agent 交互范式，偏好自己能写 Demo、懂提示词工程的实干型 PM。",
       tags: ["早期创业", "AI产品", "开源社区", "Agent"],
     },
     {
@@ -869,6 +935,903 @@ const STARTUP_INDIE_TARGETS: Partial<Record<RoleDomainKey, CuratedCompanySeed[]>
   ],
 };
 
+interface DiverseCompanySeed {
+  company: string;
+  companySize: "早期创业" | "精品小厂" | "独角兽" | "大厂";
+  companyUrl: string;
+  sourceUrl: string;
+  snippet: string;
+  sector: string;
+  region: string;
+  tags: string[];
+}
+
+const DIVERSE_HIGH_SIGNAL_TARGETS: DiverseCompanySeed[] = [
+  {
+    company: "阿里巴巴 Alibaba",
+    companySize: "大厂",
+    companyUrl: "https://www.alibabagroup.com",
+    sourceUrl: "https://www.alibabagroup.com",
+    snippet: "电商、云计算与全球化业务并行的综合互联网集团，可按具体业务线定向了解团队方向。",
+    sector: "电商/云计算",
+    region: "中国/亚太",
+    tags: ["电商", "云计算", "全球化"],
+  },
+  {
+    company: "京东 JD.com",
+    companySize: "大厂",
+    companyUrl: "https://www.jd.com",
+    sourceUrl: "https://www.jd.com",
+    snippet: "以自营电商、供应链和物流基础设施为核心的零售与技术服务集团。",
+    sector: "电商/物流",
+    region: "中国",
+    tags: ["电商", "供应链", "物流"],
+  },
+  {
+    company: "小米 Xiaomi",
+    companySize: "大厂",
+    companyUrl: "https://www.mi.com",
+    sourceUrl: "https://www.mi.com",
+    snippet: "手机、AIoT 与智能硬件生态公司，硬件、软件与互联网服务方向并行。",
+    sector: "消费电子/智能硬件",
+    region: "中国/全球",
+    tags: ["智能硬件", "消费电子", "AIoT"],
+  },
+  {
+    company: "网易 NetEase",
+    companySize: "大厂",
+    companyUrl: "https://www.163.com",
+    sourceUrl: "https://www.163.com",
+    snippet: "游戏、音乐、教育与内容业务并行的互联网公司，岗位方向覆盖较广。",
+    sector: "游戏/内容",
+    region: "中国",
+    tags: ["游戏", "音乐", "内容"],
+  },
+  {
+    company: "快手 Kuaishou",
+    companySize: "大厂",
+    companyUrl: "https://www.kuaishou.com",
+    sourceUrl: "https://www.kuaishou.com",
+    snippet: "短视频与直播社区平台，内容生态、推荐技术和商业化方向并行。",
+    sector: "短视频/直播",
+    region: "中国",
+    tags: ["短视频", "社区", "直播电商"],
+  },
+  {
+    company: "携程 Trip.com Group",
+    companySize: "大厂",
+    companyUrl: "https://www.trip.com",
+    sourceUrl: "https://careers.trip.com",
+    snippet: "在线旅游与出行服务平台，产品、技术、运营和国际化业务线丰富。",
+    sector: "在线旅游",
+    region: "中国/全球",
+    tags: ["旅游", "平台", "国际化"],
+  },
+  {
+    company: "蚂蚁集团 Ant Group",
+    companySize: "大厂",
+    companyUrl: "https://www.antgroup.com",
+    sourceUrl: "https://www.antgroup.com",
+    snippet: "支付、数字金融与可信技术平台公司，覆盖消费与产业数字化场景。",
+    sector: "金融科技",
+    region: "中国/全球",
+    tags: ["支付", "金融科技", "风控"],
+  },
+  {
+    company: "哔哩哔哩 Bilibili",
+    companySize: "大厂",
+    companyUrl: "https://www.bilibili.com",
+    sourceUrl: "https://jobs.bilibili.com",
+    snippet: "视频与兴趣社区平台，内容生态、游戏、直播和创作者服务方向并行。",
+    sector: "内容社区/游戏",
+    region: "中国",
+    tags: ["社区", "视频", "创作者生态"],
+  },
+  {
+    company: "得物 Poizon",
+    companySize: "独角兽",
+    companyUrl: "https://www.dewu.com",
+    sourceUrl: "https://www.dewu.com",
+    snippet: "潮流消费与社区电商平台，商品、内容、供应链和年轻用户运营方向并行。",
+    sector: "潮流电商/社区",
+    region: "中国",
+    tags: ["潮流消费", "电商", "社区"],
+  },
+  {
+    company: "米哈游 miHoYo",
+    companySize: "独角兽",
+    companyUrl: "https://www.mihoyo.com",
+    sourceUrl: "https://www.mihoyo.com",
+    snippet: "游戏与 IP 内容公司，覆盖游戏研发、全球发行与玩家社区运营。",
+    sector: "游戏",
+    region: "中国/全球",
+    tags: ["游戏", "IP", "全球化"],
+  },
+  {
+    company: "大疆 DJI",
+    companySize: "大厂",
+    companyUrl: "https://www.dji.com",
+    sourceUrl: "https://www.dji.com",
+    snippet: "无人机、影像设备与机器人硬件公司，软硬件与全球市场方向并行。",
+    sector: "无人机/影像硬件",
+    region: "中国/全球",
+    tags: ["硬件", "影像", "机器人"],
+  },
+  {
+    company: "蔚来 NIO",
+    companySize: "独角兽",
+    companyUrl: "https://www.nio.com",
+    sourceUrl: "https://www.nio.com",
+    snippet: "智能电动车与能源服务体系公司，覆盖车机软件、自动驾驶与用户社区。",
+    sector: "智能电动车",
+    region: "中国/全球",
+    tags: ["汽车", "能源", "用户社区"],
+  },
+  {
+    company: "安克创新 Anker",
+    companySize: "独角兽",
+    companyUrl: "https://www.anker.com",
+    sourceUrl: "https://www.anker.com",
+    snippet: "消费电子与智能硬件品牌，产品、研发、跨境渠道和品牌运营方向并行。",
+    sector: "消费电子/跨境电商",
+    region: "中国/全球",
+    tags: ["消费电子", "跨境电商", "品牌"],
+  },
+  {
+    company: "影石 Insta360",
+    companySize: "独角兽",
+    companyUrl: "https://www.insta360.com",
+    sourceUrl: "https://www.insta360.com",
+    snippet: "全景与运动影像硬件公司，覆盖影像算法、嵌入式、软件和全球市场。",
+    sector: "影像硬件",
+    region: "中国/全球",
+    tags: ["影像", "硬件", "全球化"],
+  },
+  {
+    company: "滴滴 DiDi",
+    companySize: "大厂",
+    companyUrl: "https://www.didiglobal.com",
+    sourceUrl: "https://www.didiglobal.com",
+    snippet: "出行与本地生活服务平台，地图、调度、国际化与数据技术方向并行。",
+    sector: "出行/地图",
+    region: "中国/全球",
+    tags: ["出行", "地图", "国际化"],
+  },
+  {
+    company: "Grab",
+    companySize: "大厂",
+    companyUrl: "https://www.grab.com",
+    sourceUrl: "https://www.grab.com",
+    snippet: "东南亚出行、外卖与支付平台，区域化产品、运营和工程团队分布多国。",
+    sector: "出行/支付",
+    region: "亚太",
+    tags: ["出行", "支付", "东南亚"],
+  },
+  {
+    company: "Shopee",
+    companySize: "大厂",
+    companyUrl: "https://shopee.sg",
+    sourceUrl: "https://careers.shopee.sg",
+    snippet: "东南亚电商与数字生活平台，覆盖电商、支付、物流与卖家生态。",
+    sector: "电商",
+    region: "亚太",
+    tags: ["电商", "东南亚", "平台"],
+  },
+  {
+    company: "Mercari",
+    companySize: "独角兽",
+    companyUrl: "https://about.mercari.com",
+    sourceUrl: "https://about.mercari.com",
+    snippet: "日本二手交易与循环经济平台，产品、机器学习与跨境交易方向并行。",
+    sector: "二手电商",
+    region: "亚太/日本",
+    tags: ["电商", "二手交易", "日本"],
+  },
+  {
+    company: "Coupang",
+    companySize: "大厂",
+    companyUrl: "https://www.coupang.com",
+    sourceUrl: "https://www.coupang.com",
+    snippet: "韩国电商与物流平台，覆盖零售、履约网络、数据和广告技术。",
+    sector: "电商/物流",
+    region: "亚太/韩国",
+    tags: ["电商", "物流", "韩国"],
+  },
+  {
+    company: "Stripe",
+    companySize: "大厂",
+    companyUrl: "https://stripe.com",
+    sourceUrl: "https://stripe.com/jobs",
+    snippet: "全球支付与金融基础设施平台，开发者产品、风控、合规和金融方向并行。",
+    sector: "金融科技",
+    region: "全球",
+    tags: ["支付", "金融基础设施", "开发者产品"],
+  },
+  {
+    company: "Shopify",
+    companySize: "大厂",
+    companyUrl: "https://www.shopify.com",
+    sourceUrl: "https://www.shopify.com/careers",
+    snippet: "面向全球商家的电商基础设施平台，覆盖建站、支付、物流和商家服务。",
+    sector: "电商 SaaS",
+    region: "全球/远程",
+    tags: ["电商", "SaaS", "远程"],
+  },
+  {
+    company: "Atlassian",
+    companySize: "大厂",
+    companyUrl: "https://www.atlassian.com",
+    sourceUrl: "https://www.atlassian.com/company/careers",
+    snippet: "团队协作与开发者效率软件公司，Jira、Confluence 等产品覆盖全球团队。",
+    sector: "协作 SaaS",
+    region: "全球/亚太",
+    tags: ["协作", "DevOps", "SaaS"],
+  },
+  {
+    company: "Canva",
+    companySize: "独角兽",
+    companyUrl: "https://www.canva.com",
+    sourceUrl: "https://www.lifeatcanva.com",
+    snippet: "在线设计平台，覆盖模板、品牌工具、内容创作和全球化增长。",
+    sector: "设计工具",
+    region: "亚太/全球",
+    tags: ["设计", "创作者工具", "全球化"],
+  },
+  {
+    company: "Cloudflare",
+    companySize: "大厂",
+    companyUrl: "https://www.cloudflare.com",
+    sourceUrl: "https://www.cloudflare.com/careers",
+    snippet: "全球网络、安全与边缘计算平台，系统工程、网络安全和开发者产品方向并行。",
+    sector: "云/网络安全",
+    region: "全球",
+    tags: ["云计算", "网络安全", "边缘计算"],
+  },
+  {
+    company: "Datadog",
+    companySize: "大厂",
+    companyUrl: "https://www.datadoghq.com",
+    sourceUrl: "https://careers.datadoghq.com",
+    snippet: "云可观测性与安全平台，覆盖指标、日志、追踪和工程效率产品。",
+    sector: "可观测性",
+    region: "全球",
+    tags: ["可观测性", "云基础设施", "开发者工具"],
+  },
+  {
+    company: "Figma",
+    companySize: "大厂",
+    companyUrl: "https://www.figma.com",
+    sourceUrl: "https://www.figma.com/careers",
+    snippet: "协作式界面设计与产品开发平台，设计工具、协作和社区生态方向并行。",
+    sector: "设计工具",
+    region: "全球",
+    tags: ["设计", "协作", "开发者工具"],
+  },
+  {
+    company: "Notion",
+    companySize: "独角兽",
+    companyUrl: "https://www.notion.com",
+    sourceUrl: "https://www.notion.com/careers",
+    snippet: "集文档、知识库与项目管理于一体的生产力平台，覆盖个人和团队协作。",
+    sector: "生产力/协作",
+    region: "全球/亚太",
+    tags: ["生产力", "知识管理", "协作"],
+  },
+  {
+    company: "Salesforce",
+    companySize: "大厂",
+    companyUrl: "https://www.salesforce.com",
+    sourceUrl: "https://careers.salesforce.com",
+    snippet: "企业级 CRM 与云软件平台，覆盖销售、服务、数据和 AI 产品线。",
+    sector: "企业软件",
+    region: "全球",
+    tags: ["CRM", "企业软件", "SaaS"],
+  },
+  {
+    company: "Grafana Labs",
+    companySize: "独角兽",
+    companyUrl: "https://grafana.com",
+    sourceUrl: "https://grafana.com/about/careers",
+    snippet: "开源可观测性平台与云服务团队，远程协作友好，覆盖指标、日志与追踪。",
+    sector: "可观测性",
+    region: "全球/远程",
+    tags: ["可观测性", "开源", "远程"],
+  },
+  {
+    company: "GitLab",
+    companySize: "大厂",
+    companyUrl: "https://about.gitlab.com",
+    sourceUrl: "https://about.gitlab.com/jobs",
+    snippet: "端到端 DevSecOps 平台，全远程团队分布全球，开源与开发者生态突出。",
+    sector: "DevOps",
+    region: "全球/远程",
+    tags: ["DevOps", "开源", "全远程"],
+  },
+  {
+    company: "Duolingo",
+    companySize: "独角兽",
+    companyUrl: "https://www.duolingo.com",
+    sourceUrl: "https://careers.duolingo.com",
+    snippet: "语言学习与教育科技产品公司，产品、学习科学、设计和增长方向并行。",
+    sector: "教育科技",
+    region: "全球/远程",
+    tags: ["教育", "移动产品", "增长"],
+  },
+  {
+    company: "Reddit",
+    companySize: "大厂",
+    companyUrl: "https://www.reddit.com",
+    sourceUrl: "https://redditinc.com/careers",
+    snippet: "兴趣社区与讨论平台，覆盖社区运营、推荐与广告产品，支持远程协作。",
+    sector: "社区/社交",
+    region: "全球/远程",
+    tags: ["社区", "社交", "推荐"],
+  },
+  {
+    company: "Airbnb",
+    companySize: "大厂",
+    companyUrl: "https://www.airbnb.com",
+    sourceUrl: "https://careers.airbnb.com",
+    snippet: "全球住宿与体验平台，产品、设计、信任安全和出行增长方向并行。",
+    sector: "旅游平台",
+    region: "全球",
+    tags: ["旅游", "平台", "设计"],
+  },
+  {
+    company: "Coinbase",
+    companySize: "独角兽",
+    companyUrl: "https://www.coinbase.com",
+    sourceUrl: "https://www.coinbase.com/careers",
+    snippet: "加密资产交易与基础设施公司，覆盖交易、托管、链上产品和安全工程。",
+    sector: "加密金融",
+    region: "全球/远程",
+    tags: ["金融科技", "加密", "安全"],
+  },
+  {
+    company: "Wise",
+    companySize: "独角兽",
+    companyUrl: "https://wise.com",
+    sourceUrl: "https://wise.jobs",
+    snippet: "跨境汇款与多币种账户平台，产品、支付基础设施和合规运营方向并行。",
+    sector: "跨境金融",
+    region: "全球/远程",
+    tags: ["金融科技", "跨境支付", "远程"],
+  },
+  {
+    company: "Databricks",
+    companySize: "独角兽",
+    companyUrl: "https://www.databricks.com",
+    sourceUrl: "https://www.databricks.com/company/careers",
+    snippet: "数据湖仓与数据 AI 平台，覆盖数据工程、机器学习、平台基础设施和企业服务。",
+    sector: "数据/AI",
+    region: "全球",
+    tags: ["数据工程", "AI", "云平台"],
+  },
+];
+
+const DIVERSE_STARTUP_TARGETS: DiverseCompanySeed[] = [
+  {
+    company: "Supabase",
+    companySize: "精品小厂",
+    companyUrl: "https://supabase.com",
+    sourceUrl: "https://supabase.com",
+    snippet: "开源后端与 Postgres 开发者平台，覆盖数据库、鉴权、存储和边缘函数。",
+    sector: "开发者工具/数据库",
+    region: "全球/远程",
+    tags: [],
+  },
+  {
+    company: "Cal.com",
+    companySize: "早期创业",
+    companyUrl: "https://cal.com",
+    sourceUrl: "https://cal.com",
+    snippet: "开源日程与预约基础设施，小团队、远程协作，开发者体验导向。",
+    sector: "开源日程/开发者工具",
+    region: "全球/远程",
+    tags: [],
+  },
+  {
+    company: "Appwrite",
+    companySize: "精品小厂",
+    companyUrl: "https://appwrite.io",
+    sourceUrl: "https://appwrite.io",
+    snippet: "开源后端即服务平台，面向 Web 与移动开发者提供鉴权、数据库和函数。",
+    sector: "后端云/BaaS",
+    region: "全球/远程",
+    tags: [],
+  },
+  {
+    company: "Neon",
+    companySize: "早期创业",
+    companyUrl: "https://neon.tech",
+    sourceUrl: "https://neon.tech",
+    snippet: "Serverless Postgres 平台，专注分支数据库与开发者工作流。",
+    sector: "Serverless 数据库",
+    region: "全球/远程",
+    tags: [],
+  },
+  {
+    company: "Turso",
+    companySize: "早期创业",
+    companyUrl: "https://turso.tech",
+    sourceUrl: "https://turso.tech",
+    snippet: "基于 SQLite 的边缘数据库团队，强调低延迟与分布式数据访问。",
+    sector: "边缘数据库",
+    region: "全球/远程",
+    tags: [],
+  },
+  {
+    company: "Payload",
+    companySize: "早期创业",
+    companyUrl: "https://payloadcms.com",
+    sourceUrl: "https://payloadcms.com",
+    snippet: "开源 Headless CMS 与内容管理框架，TypeScript 开发者体验突出。",
+    sector: "开源 CMS",
+    region: "全球/远程",
+    tags: [],
+  },
+  {
+    company: "Directus",
+    companySize: "精品小厂",
+    companyUrl: "https://directus.io",
+    sourceUrl: "https://directus.io",
+    snippet: "开源数据平台与无头 CMS，面向团队的数据建模和内容管理。",
+    sector: "开源数据平台",
+    region: "全球/远程",
+    tags: [],
+  },
+  {
+    company: "Hoppscotch",
+    companySize: "早期创业",
+    companyUrl: "https://hoppscotch.io",
+    sourceUrl: "https://hoppscotch.io",
+    snippet: "开源 API 开发与调试工具，轻量 Web 体验，开发者社区友好。",
+    sector: "API 开发工具",
+    region: "印度/全球远程",
+    tags: [],
+  },
+  {
+    company: "Plane",
+    companySize: "早期创业",
+    companyUrl: "https://plane.so",
+    sourceUrl: "https://plane.so",
+    snippet: "开源项目管理工具，面向产品与研发团队的协作工作流。",
+    sector: "开源项目管理",
+    region: "全球/远程",
+    tags: [],
+  },
+  {
+    company: "Twenty",
+    companySize: "早期创业",
+    companyUrl: "https://twenty.com",
+    sourceUrl: "https://twenty.com",
+    snippet: "开源 CRM 团队，专注可组合、开发者友好的客户关系管理。",
+    sector: "开源 CRM",
+    region: "全球/远程",
+    tags: [],
+  },
+  {
+    company: "Hugging Face",
+    companySize: "独角兽",
+    companyUrl: "https://huggingface.co",
+    sourceUrl: "https://huggingface.co",
+    snippet: "开源机器学习模型与数据集社区，覆盖模型、推理和开发者平台。",
+    sector: "开源 AI 社区",
+    region: "全球/远程",
+    tags: [],
+  },
+  {
+    company: "Replicate",
+    companySize: "精品小厂",
+    companyUrl: "https://replicate.com",
+    sourceUrl: "https://replicate.com",
+    snippet: "模型托管与推理 API 平台，让开发者方便运行开源机器学习模型。",
+    sector: "模型推理 API",
+    region: "全球/远程",
+    tags: [],
+  },
+  {
+    company: "Together AI",
+    companySize: "独角兽",
+    companyUrl: "https://www.together.ai",
+    sourceUrl: "https://www.together.ai",
+    snippet: "开源模型推理云与训练平台，覆盖生成式 AI 基础设施。",
+    sector: "AI 推理云",
+    region: "美国/全球",
+    tags: [],
+  },
+  {
+    company: "Deepgram",
+    companySize: "精品小厂",
+    companyUrl: "https://deepgram.com",
+    sourceUrl: "https://deepgram.com",
+    snippet: "企业级语音识别与语音 AI API 平台，关注实时音频理解。",
+    sector: "语音 AI",
+    region: "美国/全球远程",
+    tags: [],
+  },
+  {
+    company: "ElevenLabs",
+    companySize: "独角兽",
+    companyUrl: "https://elevenlabs.io",
+    sourceUrl: "https://elevenlabs.io",
+    snippet: "语音生成与音频 AI 平台，覆盖配音、语音代理和多语言音频。",
+    sector: "语音合成 AI",
+    region: "全球/远程",
+    tags: [],
+  },
+  {
+    company: "SiliconFlow 硅基流动",
+    companySize: "早期创业",
+    companyUrl: "https://siliconflow.cn",
+    sourceUrl: "https://siliconflow.cn",
+    snippet: "面向开发者的大模型推理与模型服务平台，关注高效推理基础设施。",
+    sector: "大模型推理",
+    region: "中国",
+    tags: [],
+  },
+  {
+    company: "智谱 Zhipu AI",
+    companySize: "独角兽",
+    companyUrl: "https://www.zhipuai.cn",
+    sourceUrl: "https://www.zhipuai.cn",
+    snippet: "通用大模型与 API 平台公司，覆盖模型研发、产品应用和开发者生态。",
+    sector: "大模型",
+    region: "中国",
+    tags: [],
+  },
+  {
+    company: "百川智能 Baichuan AI",
+    companySize: "独角兽",
+    companyUrl: "https://www.baichuan-inc.com",
+    sourceUrl: "https://www.baichuan-inc.com",
+    snippet: "大模型研发与应用公司，聚焦中文基础模型和行业应用。",
+    sector: "大模型",
+    region: "中国",
+    tags: [],
+  },
+  {
+    company: "阶跃星辰 StepFun",
+    companySize: "独角兽",
+    companyUrl: "https://www.stepfun.com",
+    sourceUrl: "https://www.stepfun.com",
+    snippet: "多模态大模型公司，方向覆盖基础模型、对话与智能体应用。",
+    sector: "多模态大模型",
+    region: "中国",
+    tags: [],
+  },
+  {
+    company: "面壁智能 ModelBest",
+    companySize: "早期创业",
+    companyUrl: "https://www.modelbest.cn",
+    sourceUrl: "https://www.modelbest.cn",
+    snippet: "专注高效端侧大模型与轻量模型应用的 AI 团队。",
+    sector: "端侧大模型",
+    region: "中国",
+    tags: [],
+  },
+  {
+    company: "零一万物 01.AI",
+    companySize: "独角兽",
+    companyUrl: "https://www.01.ai",
+    sourceUrl: "https://www.01.ai",
+    snippet: "大模型与 AI 应用公司，覆盖模型研发、企业服务和生产力产品。",
+    sector: "大模型/AI 应用",
+    region: "中国/全球",
+    tags: [],
+  },
+  {
+    company: "Framer",
+    companySize: "独角兽",
+    companyUrl: "https://www.framer.com",
+    sourceUrl: "https://www.framer.com",
+    snippet: "网站设计与发布平台，强调视觉表达、动效和设计到上线的连贯体验。",
+    sector: "网站设计工具",
+    region: "欧洲/全球",
+    tags: [],
+  },
+  {
+    company: "Rive",
+    companySize: "精品小厂",
+    companyUrl: "https://rive.app",
+    sourceUrl: "https://rive.app",
+    snippet: "实时交互动效设计与运行工具，连接设计师与开发者工作流。",
+    sector: "交互动效",
+    region: "欧洲/全球远程",
+    tags: [],
+  },
+  {
+    company: "Spline",
+    companySize: "早期创业",
+    companyUrl: "https://spline.design",
+    sourceUrl: "https://spline.design",
+    snippet: "面向 Web 的 3D 设计与交互工具，产品视觉和创意开发导向。",
+    sector: "3D 设计工具",
+    region: "全球/远程",
+    tags: [],
+  },
+  {
+    company: "Pitch",
+    companySize: "精品小厂",
+    companyUrl: "https://pitch.com",
+    sourceUrl: "https://pitch.com",
+    snippet: "协作演示文稿与叙事工具，重视设计品质和团队内容协作。",
+    sector: "演示协作",
+    region: "欧洲/全球远程",
+    tags: [],
+  },
+  {
+    company: "LottieFiles",
+    companySize: "精品小厂",
+    companyUrl: "https://lottiefiles.com",
+    sourceUrl: "https://lottiefiles.com",
+    snippet: "Lottie 动效生态与设计交付平台，覆盖动效资产、播放器和设计协作。",
+    sector: "动效工具",
+    region: "亚太/全球远程",
+    tags: [],
+  },
+  {
+    company: "豆瓣 Douban",
+    companySize: "精品小厂",
+    companyUrl: "https://www.douban.com",
+    sourceUrl: "https://www.douban.com",
+    snippet: "以书影音评分与兴趣小组为核心的文化社区，重视内容与社区氛围。",
+    sector: "文化社区",
+    region: "中国",
+    tags: [],
+  },
+  {
+    company: "什么值得买 SMZDM",
+    companySize: "精品小厂",
+    companyUrl: "https://www.smzdm.com",
+    sourceUrl: "https://www.smzdm.com",
+    snippet: "消费内容与导购社区平台，覆盖好价信息、评测内容和用户创作。",
+    sector: "消费内容",
+    region: "中国",
+    tags: [],
+  },
+  {
+    company: "36氪 36Kr",
+    companySize: "精品小厂",
+    companyUrl: "https://36kr.com",
+    sourceUrl: "https://36kr.com",
+    snippet: "创投与科技商业媒体平台，关注创业公司、投融资和产业趋势报道。",
+    sector: "创投媒体",
+    region: "中国",
+    tags: [],
+  },
+  {
+    company: "极客公园 GeekPark",
+    companySize: "精品小厂",
+    companyUrl: "https://www.geekpark.net",
+    sourceUrl: "https://www.geekpark.net",
+    snippet: "科技产品与创业创新媒体，覆盖深度报道、活动与创意内容策划。",
+    sector: "科技媒体",
+    region: "中国",
+    tags: [],
+  },
+  {
+    company: "叠纸 Papergames",
+    companySize: "独角兽",
+    companyUrl: "https://www.papergames.cn",
+    sourceUrl: "https://www.papergames.cn",
+    snippet: "女性向游戏与互动娱乐公司，覆盖游戏研发、美术、剧情和海外发行。",
+    sector: "女性向游戏",
+    region: "中国/全球",
+    tags: [],
+  },
+  {
+    company: "莉莉丝 Lilith Games",
+    companySize: "独角兽",
+    companyUrl: "https://www.lilithgames.com",
+    sourceUrl: "https://www.lilithgames.com",
+    snippet: "游戏研发与全球发行公司，覆盖策略、卡牌和放置类产品。",
+    sector: "游戏",
+    region: "中国/全球",
+    tags: [],
+  },
+  {
+    company: "游戏科学 Game Science",
+    companySize: "精品小厂",
+    companyUrl: "https://www.gamesci.cn",
+    sourceUrl: "https://www.gamesci.cn",
+    snippet: "专注高品质单机游戏研发的团队，重视美术、技术与叙事品质。",
+    sector: "单机游戏",
+    region: "中国/全球",
+    tags: [],
+  },
+  {
+    company: "Monzo",
+    companySize: "精品小厂",
+    companyUrl: "https://monzo.com",
+    sourceUrl: "https://monzo.com",
+    snippet: "英国数字银行，覆盖移动银行、消费金融和支付产品。",
+    sector: "数字银行",
+    region: "英国/欧洲",
+    tags: [],
+  },
+  {
+    company: "Ramp",
+    companySize: "独角兽",
+    companyUrl: "https://ramp.com",
+    sourceUrl: "https://ramp.com",
+    snippet: "企业支出管理与金融自动化平台，覆盖企业卡、费用和财务工作流。",
+    sector: "企业支出管理",
+    region: "美国/全球",
+    tags: [],
+  },
+  {
+    company: "Brex",
+    companySize: "独角兽",
+    companyUrl: "https://www.brex.com",
+    sourceUrl: "https://www.brex.com",
+    snippet: "面向成长型企业的企业金融与支出管理平台。",
+    sector: "企业金融",
+    region: "美国/全球",
+    tags: [],
+  },
+  {
+    company: "Mercury",
+    companySize: "精品小厂",
+    companyUrl: "https://mercury.com",
+    sourceUrl: "https://mercury.com",
+    snippet: "面向创业公司的数字银行与财务管理平台。",
+    sector: "创业银行",
+    region: "美国/远程",
+    tags: [],
+  },
+  {
+    company: "Plaid",
+    companySize: "独角兽",
+    companyUrl: "https://plaid.com",
+    sourceUrl: "https://plaid.com",
+    snippet: "金融数据连接 API 平台，让应用安全接入银行账户与支付数据。",
+    sector: "金融数据 API",
+    region: "美国/全球",
+    tags: [],
+  },
+  {
+    company: "丁香园 DXY",
+    companySize: "精品小厂",
+    companyUrl: "https://www.dxy.cn",
+    sourceUrl: "https://www.dxy.cn",
+    snippet: "医疗专业人士社区与数字医疗平台，覆盖专业内容、服务和健康产品。",
+    sector: "医疗社区",
+    region: "中国",
+    tags: [],
+  },
+  {
+    company: "Keep",
+    companySize: "精品小厂",
+    companyUrl: "https://www.gotokeep.com",
+    sourceUrl: "https://www.gotokeep.com",
+    snippet: "运动健康与线上健身平台，覆盖内容、课程、智能硬件和会员服务。",
+    sector: "运动健康",
+    region: "中国",
+    tags: [],
+  },
+  {
+    company: "薄荷健康 Boohee",
+    companySize: "早期创业",
+    companyUrl: "https://www.boohee.com",
+    sourceUrl: "https://www.boohee.com",
+    snippet: "健康管理与营养内容平台，覆盖食物数据库、健康工具和消费产品。",
+    sector: "健康管理",
+    region: "中国",
+    tags: [],
+  },
+  {
+    company: "小鹏 XPeng",
+    companySize: "独角兽",
+    companyUrl: "https://www.xpeng.com",
+    sourceUrl: "https://www.xpeng.com",
+    snippet: "智能电动车公司，覆盖智能座舱、辅助驾驶、车联网和海外业务。",
+    sector: "智能电动车",
+    region: "中国/全球",
+    tags: [],
+  },
+  {
+    company: "理想 Li Auto",
+    companySize: "独角兽",
+    companyUrl: "https://www.lixiang.com",
+    sourceUrl: "https://www.lixiang.com",
+    snippet: "智能电动车与家庭出行产品公司，覆盖智能驾驶、座舱和整车软件。",
+    sector: "智能电动车",
+    region: "中国",
+    tags: [],
+  },
+  {
+    company: "石头科技 Roborock",
+    companySize: "独角兽",
+    companyUrl: "https://www.roborock.com",
+    sourceUrl: "https://www.roborock.com",
+    snippet: "智能清洁机器人公司，覆盖机器人算法、硬件、软件和全球渠道。",
+    sector: "智能清洁硬件",
+    region: "中国/全球",
+    tags: [],
+  },
+  {
+    company: "追觅 Dreame",
+    companySize: "独角兽",
+    companyUrl: "https://www.dreame.tech",
+    sourceUrl: "https://www.dreame.tech",
+    snippet: "智能清洁与高速数字马达硬件公司，覆盖研发、设计和海外市场。",
+    sector: "智能清洁硬件",
+    region: "中国/全球",
+    tags: [],
+  },
+  {
+    company: "云鲸 Narwal",
+    companySize: "精品小厂",
+    companyUrl: "https://www.narwal.com",
+    sourceUrl: "https://www.narwal.com",
+    snippet: "智能清洁机器人团队，强调产品设计、机器人技术和用户体验。",
+    sector: "智能清洁硬件",
+    region: "中国/全球",
+    tags: [],
+  },
+  {
+    company: "正浩 EcoFlow",
+    companySize: "独角兽",
+    companyUrl: "https://www.ecoflow.com",
+    sourceUrl: "https://www.ecoflow.com",
+    snippet: "便携储能与家庭能源硬件公司，覆盖电源产品、软件平台和海外市场。",
+    sector: "储能硬件",
+    region: "中国/全球",
+    tags: [],
+  },
+  {
+    company: "Doist",
+    companySize: "早期创业",
+    companyUrl: "https://doist.com",
+    sourceUrl: "https://doist.com",
+    snippet: "全远程生产力工具团队，产品包括 Todoist 与 Twist，异步协作为主。",
+    sector: "远程协作工具",
+    region: "全球/全远程",
+    tags: [],
+  },
+  {
+    company: "Automattic",
+    companySize: "独角兽",
+    companyUrl: "https://automattic.com",
+    sourceUrl: "https://automattic.com",
+    snippet: "WordPress.com 与开源内容生态公司，全球分布式远程团队。",
+    sector: "内容发布/远程协作",
+    region: "全球/全远程",
+    tags: [],
+  },
+  {
+    company: "Zapier",
+    companySize: "独角兽",
+    companyUrl: "https://zapier.com",
+    sourceUrl: "https://zapier.com",
+    snippet: "跨应用自动化与集成平台，全远程团队，强调产品导向与开发者生态。",
+    sector: "自动化工作流",
+    region: "全球/全远程",
+    tags: [],
+  },
+  {
+    company: "Buffer",
+    companySize: "早期创业",
+    companyUrl: "https://buffer.com",
+    sourceUrl: "https://buffer.com",
+    snippet: "社交媒体内容规划与发布工具，小团队、远程协作和内容品牌导向。",
+    sector: "社媒管理工具",
+    region: "全球/全远程",
+    tags: [],
+  },
+  {
+    company: "Ghost",
+    companySize: "早期创业",
+    companyUrl: "https://ghost.org",
+    sourceUrl: "https://ghost.org",
+    snippet: "开源独立内容发布平台与非营利组织，关注创作者出版和会员订阅。",
+    sector: "内容发布工具",
+    region: "全球/全远程",
+    tags: [],
+  },
+];
+
 function saltedShuffle<T>(items: T[], salt: string): T[] {
   const arr = [...items];
   // Mulberry32 PRNG seeded from salt + current entropy
@@ -889,26 +1852,97 @@ function saltedShuffle<T>(items: T[], salt: string): T[] {
   return arr;
 }
 
+function normalizeCompanyName(name: string): string {
+  return name
+    .normalize("NFKC")
+    .toLowerCase()
+    .replace(/\([^)]*\)|（[^）]*）/g, "")
+    .replace(/\b(?:inc|ltd|llc|corp|corporation|co|limited|technologies|technology|labs|group)\b/g, "")
+    .replace(/[^a-z0-9\u4e00-\u9fa5]/g, "");
+}
+
+function companyKeys(offer: { company: string; companyUrl?: string }): string[] {
+  const keys = new Set<string>();
+  const name = normalizeCompanyName(offer.company);
+  if (name) keys.add(`n:${name}`);
+  if (offer.companyUrl) {
+    try {
+      const host = new URL(offer.companyUrl).hostname.toLowerCase().replace(/^www\./, "");
+      if (host) keys.add(`h:${host}`);
+    } catch {
+      // ignore malformed URLs
+    }
+  }
+  return [...keys];
+}
+
 function prioritizeUnseen<T extends { company: string }>(
   items: T[],
   excludeCompanies: string[],
-  salt: string
+  salt: string,
 ): T[] {
-  const norm = (s: string) => s.toLowerCase().replace(/[^a-z0-9\u4e00-\u9fa5]/g, "");
-  const excludedSet = excludeCompanies.map(norm).filter(Boolean);
+  const excludedSet = excludeCompanies.map(normalizeCompanyName).filter(Boolean);
   const isExcluded = (company: string) => {
-    const c = norm(company);
-    return excludedSet.some((ex) => ex && (c.includes(ex) || ex.includes(c)));
+    const c = normalizeCompanyName(company);
+    if (!c) return false;
+    return excludedSet.some((ex) => ex && (c === ex || c.includes(ex) || ex.includes(c)));
   };
   const fresh = items.filter((item) => !isExcluded(item.company));
   const seen = items.filter((item) => isExcluded(item.company));
   return [...saltedShuffle(fresh, `${salt}:fresh`), ...saltedShuffle(seen, `${salt}:seen`)];
 }
 
+const DOMAIN_ROLE_LABELS: Record<RoleDomainKey, string> = {
+  content_ops: "内容运营",
+  growth_ops: "增长与社区运营",
+  ai_pm: "AI 产品",
+  pm: "产品",
+  frontend: "前端开发",
+  backend: "后端开发",
+  fullstack: "全栈开发",
+  ai_eng: "AI 应用工程",
+  data: "数据分析与工程",
+  design: "产品与视觉设计",
+  marketing: "市场与品牌",
+  qa: "测试开发",
+  mobile: "移动端开发",
+  general: "相关方向",
+};
+
+function roleLabelForPlan(plan: ExpandedSearchPlan): string {
+  const base =
+    plan.domainKey === "general"
+      ? (plan.originalQuery || "相关方向").replace(/实习|校招|应届|intern(ship)?/gi, "").trim()
+      : DOMAIN_ROLE_LABELS[plan.domainKey];
+  const role = base || "相关方向";
+  return plan.isInternship ? `${role}实习生` : `${role}方向`;
+}
+
+function mapDiverseSeedToOffer(
+  seed: DiverseCompanySeed,
+  plan: ExpandedSearchPlan,
+  sourceLabel: string,
+): RawWebOffer {
+  return {
+    company: seed.company,
+    companySize: seed.companySize,
+    role: roleLabelForPlan(plan),
+    location: "",
+    sector: seed.sector,
+    region: seed.region,
+    sourceKind: "lead",
+    source: sourceLabel,
+    sourceUrl: seed.sourceUrl,
+    companyUrl: seed.companyUrl,
+    snippet: seed.snippet,
+    tags: [...new Set([...seed.tags, seed.sector, seed.region])],
+  };
+}
+
 function mapSeedToOffer(
   seed: CuratedCompanySeed,
   plan: ExpandedSearchPlan,
-  sourceLabel: string
+  sourceLabel: string,
 ): RawWebOffer {
   const baseRole = seed.roleTemplate(plan.isInternship);
   const role =
@@ -920,6 +1954,8 @@ function mapSeedToOffer(
     companySize: seed.companySize ?? "大厂",
     role,
     location: "",
+    sector: seed.sector,
+    region: seed.region,
     sourceKind: "lead",
     source: sourceLabel,
     sourceUrl: seed.sourceUrl,
@@ -929,11 +1965,61 @@ function mapSeedToOffer(
   };
 }
 
+function dedupeOffersByCompany(offers: RawWebOffer[]): RawWebOffer[] {
+  const seen = new Set<string>();
+  const result: RawWebOffer[] = [];
+  for (const offer of offers) {
+    const keys = companyKeys(offer);
+    if (keys.some((key) => seen.has(key))) continue;
+    keys.forEach((key) => seen.add(key));
+    result.push(offer);
+  }
+  return result;
+}
+
+let knownCompanySizes: Map<string, NonNullable<RawWebOffer["companySize"]>> | null = null;
+
+function getKnownCompanySize(company: string): RawWebOffer["companySize"] | undefined {
+  if (!knownCompanySizes) {
+    knownCompanySizes = new Map();
+    for (const seeds of Object.values(CURATED_HIGH_SIGNAL_TARGETS)) {
+      for (const seed of seeds) {
+        const key = normalizeCompanyName(seed.company);
+        if (key) knownCompanySizes.set(key, seed.companySize ?? "大厂");
+      }
+    }
+    for (const seeds of Object.values(STARTUP_INDIE_TARGETS)) {
+      for (const seed of seeds ?? []) {
+        const key = normalizeCompanyName(seed.company);
+        if (key) knownCompanySizes.set(key, seed.companySize ?? "精品小厂");
+      }
+    }
+    for (const seed of [...DIVERSE_HIGH_SIGNAL_TARGETS, ...DIVERSE_STARTUP_TARGETS]) {
+      const key = normalizeCompanyName(seed.company);
+      if (key) knownCompanySizes.set(key, seed.companySize);
+    }
+  }
+  const key = normalizeCompanyName(company);
+  if (!key) return undefined;
+  const exact = knownCompanySizes.get(key);
+  if (exact) return exact;
+  for (const [known, size] of knownCompanySizes) {
+    if (known.length >= 3 && (key.includes(known) || known.includes(key))) return size;
+  }
+  return undefined;
+}
+
+function withKnownCompanySize(offer: RawWebOffer): RawWebOffer {
+  if (offer.companySize) return offer;
+  const size = getKnownCompanySize(offer.company);
+  return size ? { ...offer, companySize: size } : offer;
+}
+
 function buildStartupIndieTargets(
   plan: ExpandedSearchPlan,
   count: number,
   salt: string,
-  excludeCompanies: string[]
+  excludeCompanies: string[],
 ): RawWebOffer[] {
   const domainSeeds =
     STARTUP_INDIE_TARGETS[plan.domainKey] ??
@@ -941,46 +2027,165 @@ function buildStartupIndieTargets(
     (plan.domainKey === "fullstack" || plan.domainKey === "backend"
       ? STARTUP_INDIE_TARGETS.frontend
       : undefined) ??
-    (plan.domainKey === "pm" || plan.domainKey === "design"
-      ? STARTUP_INDIE_TARGETS.ai_pm
-      : undefined) ??
+    (plan.domainKey === "pm" || plan.domainKey === "design" ? STARTUP_INDIE_TARGETS.ai_pm : undefined) ??
     STARTUP_INDIE_TARGETS.general ??
     [];
-  const merged = [...domainSeeds, ...(STARTUP_INDIE_TARGETS.general ?? [])];
-  const seen = new Set<string>();
-  const uniqueSeeds: CuratedCompanySeed[] = [];
-  for (const s of merged) {
-    if (seen.has(s.company)) continue;
-    seen.add(s.company);
-    uniqueSeeds.push(s);
-  }
-  const ranked = prioritizeUnseen(uniqueSeeds, excludeCompanies, `${salt}:indie`);
-  return ranked.slice(0, count).map((seed) =>
-    mapSeedToOffer(seed, plan, "精品小厂与早期创业公司库（高成长/扁平团队）")
-  );
+  const label = "早期创业与精品小厂目标库（多行业轮换）";
+  const merged = dedupeOffersByCompany([
+    ...domainSeeds.map((seed) => mapSeedToOffer(seed, plan, label)),
+    ...(STARTUP_INDIE_TARGETS.general ?? []).map((seed) => mapSeedToOffer(seed, plan, label)),
+    ...DIVERSE_STARTUP_TARGETS.map((seed) => mapDiverseSeedToOffer(seed, plan, label)),
+  ]);
+  return prioritizeUnseen(merged, excludeCompanies, `${salt}:indie`).slice(0, Math.max(count * 5, 30));
 }
 
 function buildHighSignalTargets(
   plan: ExpandedSearchPlan,
   count: number,
   salt: string,
-  excludeCompanies: string[]
+  excludeCompanies: string[],
 ): RawWebOffer[] {
   const seeds = CURATED_HIGH_SIGNAL_TARGETS[plan.domainKey] ?? CURATED_HIGH_SIGNAL_TARGETS.general;
-  const ranked = prioritizeUnseen(seeds, excludeCompanies, `${salt}:big`);
-  return ranked
-    .slice(0, count)
-    .map((seed) =>
-      mapSeedToOffer(seed, plan, "高匹配中文/出海目标库（公开API无直接中文匹配时自动补全）")
-    );
+  const label = "多行业高匹配目标公司库（中文/出海/不同规模）";
+  const merged = dedupeOffersByCompany([
+    ...seeds.map((seed) => mapSeedToOffer(seed, plan, label)),
+    ...DIVERSE_HIGH_SIGNAL_TARGETS.map((seed) => mapDiverseSeedToOffer(seed, plan, label)),
+  ]);
+  return prioritizeUnseen(merged, excludeCompanies, `${salt}:big`).slice(0, Math.max(count * 5, 30));
 }
 
-async function fetchRemotiveOffers(searchTerm: string, limit: number, timeoutMs = 4500): Promise<RawWebOffer[]> {
+// Greedily pick a shortlist balancing source, sector, region and company identity.
+// One company appears at most once, and previously saved companies are only reused
+// when there are not enough fresh candidates.
+function selectDiverseOffers(
+  candidates: RawWebOffer[],
+  opts: { limit: number; excludeCompanies: string[]; salt: string },
+): RawWebOffer[] {
+  const unique = dedupeOffersByCompany(candidates.map(withKnownCompanySize));
+  const excludedKeys = [...new Set(opts.excludeCompanies.map(normalizeCompanyName).filter(Boolean))];
+  const isExcluded = (offer: RawWebOffer) => {
+    if (offer.source === "Direct Company Target") return false;
+    const name = normalizeCompanyName(offer.company);
+    return excludedKeys.some((ex) => name === ex || name.includes(ex) || ex.includes(name));
+  };
+  const picked: RawWebOffer[] = [];
+  const remaining = [...unique];
+  const sourceCount = new Map<string, number>();
+  const sectorCount = new Map<string, number>();
+  const regionCount = new Map<string, number>();
+  const postingQuota = Math.ceil(opts.limit * 0.6);
+  let postingCount = 0;
+  let lastSource = "";
+
+  while (picked.length < opts.limit && remaining.length > 0) {
+    let bestIndex = -1;
+    let bestScore = -Infinity;
+    for (let i = 0; i < remaining.length; i++) {
+      const offer = remaining[i]!;
+      const base =
+        offer.source === "Direct Company Target" ? 5 : offer.sourceKind === "posting" ? 1.6 : 0.7;
+      const sourcePenalty = (sourceCount.get(offer.source) ?? 0) * 1.15;
+      const sectorPenalty = offer.sector ? (sectorCount.get(offer.sector) ?? 0) * 0.9 : 0;
+      const regionPenalty = offer.region ? (regionCount.get(offer.region) ?? 0) * 0.5 : 0;
+      const repeatPenalty = offer.source === lastSource ? 0.25 : 0;
+      const excludedPenalty = isExcluded(offer) ? 8 : 0;
+      const overPostingPenalty =
+        offer.sourceKind === "posting" && postingCount >= postingQuota ? 2.5 : 0;
+      const relevanceBoost = Math.min(offer.relevance ?? 0, 6) * 0.35;
+      const jitter =
+        ((hashString(`${opts.salt}:${normalizeCompanyName(offer.company)}`) % 1000) / 1000) * 0.08;
+      const score =
+        base +
+        relevanceBoost +
+        jitter -
+        sourcePenalty -
+        sectorPenalty -
+        regionPenalty -
+        repeatPenalty -
+        excludedPenalty -
+        overPostingPenalty;
+      if (score > bestScore) {
+        bestScore = score;
+        bestIndex = i;
+      }
+    }
+    if (bestIndex < 0) break;
+    const chosen = remaining.splice(bestIndex, 1)[0]!;
+    picked.push(chosen);
+    if (chosen.sourceKind === "posting") postingCount++;
+    sourceCount.set(chosen.source, (sourceCount.get(chosen.source) ?? 0) + 1);
+    if (chosen.sector) sectorCount.set(chosen.sector, (sectorCount.get(chosen.sector) ?? 0) + 1);
+    if (chosen.region) regionCount.set(chosen.region, (regionCount.get(chosen.region) ?? 0) + 1);
+    lastSource = chosen.source;
+  }
+  return picked;
+}
+
+function decodeEntities(text: string): string {
+  return text
+    .replace(/&amp;/gi, "&")
+    .replace(/&lt;/gi, "<")
+    .replace(/&gt;/gi, ">")
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;|&apos;/gi, "'")
+    .replace(/&#x([0-9a-f]+);/gi, (_, hex: string) => String.fromCodePoint(parseInt(hex, 16)))
+    .replace(/&#(\d+);/g, (_, dec: string) => String.fromCodePoint(parseInt(dec, 10)));
+}
+
+function plainText(html: string, maxLength = 600): string {
+  const text = decodeEntities(
+    html
+      .replace(/<script[\s\S]*?<\/script>/gi, " ")
+      .replace(/<style[\s\S]*?<\/style>/gi, " ")
+      .replace(/<[^>]+>/g, " "),
+  )
+    .replace(/\s+/g, " ")
+    .trim();
+  return text.slice(0, maxLength);
+}
+
+function countTermHits(text: string, terms: string[]): number {
+  const hay = text.toLowerCase();
+  let hits = 0;
+  for (const raw of terms) {
+    const term = raw.trim().toLowerCase();
+    if (!term) continue;
+    if (/^[a-z0-9+#.]+$/.test(term)) {
+      const escaped = term.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      if (new RegExp(`(^|[^a-z0-9])${escaped}($|[^a-z0-9])`).test(hay)) hits++;
+    } else if (hay.includes(term)) {
+      hits++;
+    }
+  }
+  return hits;
+}
+
+// Require a title hit, or at least two distinct tag/category hits. This removes
+// jobs that only share one generic word with the query.
+function scoreOfferText(title: string, tagText: string, filterTerms: string[]): number {
+  if (filterTerms.length === 0) return 1;
+  const titleHits = countTermHits(title, filterTerms);
+  const tagHits = countTermHits(tagText, filterTerms);
+  if (titleHits === 0 && tagHits < 2) return 0;
+  return titleHits * 2 + tagHits;
+}
+
+function asStringList(value: unknown): string[] {
+  if (Array.isArray(value)) return value.filter((item): item is string => typeof item === "string");
+  return typeof value === "string" && value.trim() ? [value] : [];
+}
+
+async function fetchRemotiveOffers(
+  searchTerm: string,
+  filterTerms: string[],
+  limit: number,
+  timeoutMs = 4500,
+): Promise<RawWebOffer[]> {
+  const remotiveUrl = `https://remotive.com/api/remote-jobs?search=${encodeURIComponent(searchTerm)}&limit=${limit}`;
+  const res = await fetchTextWithTimeout(remotiveUrl, timeoutMs);
+  if (!res.ok) return [];
   try {
-    const remotiveUrl = `https://remotive.com/api/remote-jobs?search=${encodeURIComponent(searchTerm)}&limit=${limit}`;
-    const res = await fetchWithTimeout(remotiveUrl, timeoutMs);
-    if (!res.ok) return [];
-    const json = (await res.json()) as {
+    const json = JSON.parse(res.text) as {
       jobs?: Array<{
         title: string;
         company_name: string;
@@ -991,35 +2196,40 @@ async function fetchRemotiveOffers(searchTerm: string, limit: number, timeoutMs 
         tags?: string[];
       }>;
     };
-    return (json.jobs ?? []).slice(0, limit).map((job) => {
-      const plainDesc = (job.description ?? "")
-        .replace(/<[^>]+>/g, " ")
-        .replace(/\s+/g, " ")
-        .trim()
-        .slice(0, 600);
-      return {
-        company: job.company_name,
-        role: job.title,
-        location: job.candidate_required_location || "",
-        salary: job.salary || undefined,
-        sourceKind: "posting",
-        source: "Remotive Live API",
-        sourceUrl: job.url,
-        companyUrl: "",
-        snippet: plainDesc,
-        tags: (job.tags ?? []).slice(0, 6),
-      };
-    });
+    const scored = (json.jobs ?? [])
+      .map((job) => ({
+        job,
+        relevance: scoreOfferText(job.title, (job.tags ?? []).join(" "), filterTerms),
+      }))
+      .filter((entry) => entry.relevance > 0)
+      .sort((a, b) => b.relevance - a.relevance);
+    return scored.slice(0, limit).map(({ job, relevance }) => ({
+      company: job.company_name,
+      role: job.title,
+      location: job.candidate_required_location || "",
+      salary: job.salary || undefined,
+      relevance,
+      sourceKind: "posting",
+      source: "Remotive Live API",
+      sourceUrl: job.url,
+      companyUrl: "",
+      snippet: plainText(job.description ?? ""),
+      tags: (job.tags ?? []).slice(0, 6),
+    }));
   } catch {
     return [];
   }
 }
 
-async function fetchArbeitnowOffers(filterTerms: string[], limit: number, timeoutMs = 4500): Promise<RawWebOffer[]> {
+async function fetchArbeitnowOffers(
+  filterTerms: string[],
+  limit: number,
+  timeoutMs = 4500,
+): Promise<RawWebOffer[]> {
+  const res = await fetchTextWithTimeout("https://www.arbeitnow.com/api/job-board-api", timeoutMs);
+  if (!res.ok) return [];
   try {
-    const res = await fetchWithTimeout("https://www.arbeitnow.com/api/job-board-api", timeoutMs);
-    if (!res.ok) return [];
-    const json = (await res.json()) as {
+    const json = JSON.parse(res.text) as {
       data?: Array<{
         company_name: string;
         title: string;
@@ -1029,35 +2239,75 @@ async function fetchArbeitnowOffers(filterTerms: string[], limit: number, timeou
         tags?: string[];
       }>;
     };
-
     const scored = (json.data ?? [])
-      .map((item) => {
-        const hay = `${item.title} ${item.company_name} ${(item.tags ?? []).join(" ")}`.toLowerCase();
-        const hits =
-          filterTerms.length === 0
-            ? 1
-            : filterTerms.reduce((acc, term) => (hay.includes(term) ? acc + 1 : acc), 0);
-        return { item, hits };
-      })
-      .filter((x) => x.hits > 0)
-      .sort((a, b) => b.hits - a.hits);
+      .map((item) => ({
+        item,
+        relevance: scoreOfferText(item.title, (item.tags ?? []).join(" "), filterTerms),
+      }))
+      .filter((x) => x.relevance > 0)
+      .sort((a, b) => b.relevance - a.relevance);
+    return scored.slice(0, limit).map(({ item: job, relevance }) => ({
+      company: job.company_name,
+      role: job.title,
+      location: job.location || "",
+      relevance,
+      sourceKind: "posting",
+      source: "Arbeitnow Live API",
+      sourceUrl: job.url,
+      companyUrl: "",
+      snippet: plainText(job.description ?? ""),
+      tags: (job.tags ?? []).slice(0, 6),
+    }));
+  } catch {
+    return [];
+  }
+}
 
-    return scored.slice(0, limit).map(({ item: job }) => {
-      const plainDesc = (job.description ?? "")
-        .replace(/<[^>]+>/g, " ")
-        .replace(/\s+/g, " ")
-        .trim()
-        .slice(0, 600);
+async function fetchRemoteOkOffers(
+  filterTerms: string[],
+  limit: number,
+  timeoutMs = 5000,
+): Promise<RawWebOffer[]> {
+  const res = await fetchTextWithTimeout("https://remoteok.com/api", timeoutMs);
+  if (!res.ok) return [];
+  try {
+    const json = JSON.parse(res.text) as Array<{
+      company?: string;
+      position?: string;
+      location?: string;
+      tags?: string[];
+      description?: string;
+      url?: string;
+      apply_url?: string;
+      salary_min?: number;
+      salary_max?: number;
+      epoch?: number;
+    }>;
+    const scored = json
+      .filter((job) => job?.company && job?.position && (job.url || job.apply_url))
+      .map((job) => ({
+        job,
+        relevance: scoreOfferText(job.position!, (job.tags ?? []).join(" "), filterTerms),
+      }))
+      .filter((x) => x.relevance > 0)
+      .sort((a, b) => b.relevance - a.relevance || (b.job.epoch ?? 0) - (a.job.epoch ?? 0));
+    return scored.slice(0, limit).map(({ job, relevance }) => {
+      const salary =
+        typeof job.salary_min === "number" && typeof job.salary_max === "number" && job.salary_max > 0
+          ? `$${job.salary_min.toLocaleString("en-US")} - $${job.salary_max.toLocaleString("en-US")}`
+          : undefined;
       return {
-        company: job.company_name,
-        role: job.title,
-        location: job.location || "",
+        company: job.company!,
+        role: job.position!,
+        location: job.location || "Remote",
+        salary,
+        relevance,
         sourceKind: "posting",
-        source: "Arbeitnow Live API",
-        sourceUrl: job.url,
+        source: "Remote OK Live Feed",
+        sourceUrl: job.url || job.apply_url!,
         companyUrl: "",
-        snippet: plainDesc,
-        tags: (job.tags ?? []).slice(0, 6),
+        snippet: plainText(job.description ?? ""),
+        tags: [...(job.tags ?? []).slice(0, 5), "Remote OK"],
       };
     });
   } catch {
@@ -1065,18 +2315,321 @@ async function fetchArbeitnowOffers(filterTerms: string[], limit: number, timeou
   }
 }
 
+async function fetchJobicyOffers(
+  filterTerms: string[],
+  limit: number,
+  timeoutMs = 5000,
+): Promise<RawWebOffer[]> {
+  const res = await fetchTextWithTimeout("https://jobicy.com/api/v2/remote-jobs?count=50", timeoutMs);
+  if (!res.ok) return [];
+  try {
+    const json = JSON.parse(res.text) as {
+      jobs?: Array<{
+        url?: string;
+        jobTitle?: string;
+        companyName?: string;
+        jobIndustry?: unknown;
+        jobType?: unknown;
+        jobGeo?: string;
+        jobExcerpt?: string;
+        jobDescription?: string;
+      }>;
+    };
+    const scored = (json.jobs ?? [])
+      .filter((job) => job?.url && job?.jobTitle && job?.companyName)
+      .map((job) => ({
+        job,
+        relevance: scoreOfferText(
+          job.jobTitle!,
+          [...asStringList(job.jobIndustry), ...asStringList(job.jobType)].join(" "),
+          filterTerms,
+        ),
+      }))
+      .filter((x) => x.relevance > 0)
+      .sort((a, b) => b.relevance - a.relevance);
+    return scored.slice(0, limit).map(({ job, relevance }) => ({
+      company: job.companyName!,
+      role: job.jobTitle!,
+      location: job.jobGeo || "Remote",
+      relevance,
+      sourceKind: "posting",
+      source: "Jobicy Live Feed",
+      sourceUrl: job.url!,
+      companyUrl: "",
+      snippet: plainText(job.jobExcerpt || job.jobDescription || ""),
+      tags: [...asStringList(job.jobIndustry), ...asStringList(job.jobType)].slice(0, 6),
+    }));
+  } catch {
+    return [];
+  }
+}
+
+async function fetchHimalayasOffers(
+  filterTerms: string[],
+  limit: number,
+  timeoutMs = 5000,
+): Promise<RawWebOffer[]> {
+  const res = await fetchTextWithTimeout("https://himalayas.app/jobs/api?limit=100", timeoutMs);
+  if (!res.ok) return [];
+  try {
+    const json = JSON.parse(res.text) as {
+      jobs?: Array<{
+        title?: string;
+        excerpt?: string;
+        description?: string;
+        companyName?: string;
+        locationRestrictions?: string[];
+        parentCategories?: string[];
+        categories?: string[];
+        applicationLink?: string;
+        guid?: string;
+        employmentType?: string;
+      }>;
+    };
+    const scored = (json.jobs ?? [])
+      .filter((job) => job?.title && job?.companyName && (job.applicationLink || job.guid))
+      .map((job) => ({
+        job,
+        relevance: scoreOfferText(
+          job.title!,
+          [...(job.categories ?? []), ...(job.parentCategories ?? [])].join(" "),
+          filterTerms,
+        ),
+      }))
+      .filter((x) => x.relevance > 0)
+      .sort((a, b) => b.relevance - a.relevance);
+    return scored.slice(0, limit).map(({ job, relevance }) => ({
+      company: job.companyName!,
+      role: job.title!,
+      location: (job.locationRestrictions ?? []).join(" / ") || "Remote",
+      relevance,
+      sourceKind: "posting",
+      source: "Himalayas Live Feed",
+      sourceUrl: job.applicationLink || job.guid!,
+      companyUrl: "",
+      snippet: plainText(job.excerpt || job.description || ""),
+      tags: [...(job.parentCategories ?? []), ...(job.categories ?? [])].slice(0, 6),
+    }));
+  } catch {
+    return [];
+  }
+}
+
+async function fetchWwrOffers(
+  filterTerms: string[],
+  limit: number,
+  timeoutMs = 5000,
+): Promise<RawWebOffer[]> {
+  const res = await fetchTextWithTimeout("https://weworkremotely.com/remote-jobs.rss", timeoutMs);
+  if (!res.ok) return [];
+  const tag = (item: string, name: string) =>
+    decodeEntities(item.match(new RegExp(`<${name}>([\\s\\S]*?)<\\/${name}>`))?.[1] ?? "").trim();
+  const scored: Array<{
+    item: string;
+    relevance: number;
+    title: string;
+    company: string;
+    role: string;
+  }> = [];
+  for (const match of res.text.matchAll(/<item>([\s\S]*?)<\/item>/gi)) {
+    const item = match[1]!;
+    const title = tag(item, "title");
+    const splitAt = title.indexOf(":");
+    if (splitAt <= 0) continue;
+    const company = title.slice(0, splitAt).trim();
+    const role = title.slice(splitAt + 1).trim();
+    if (!company || !role) continue;
+    const relevance = scoreOfferText(
+      role,
+      `${tag(item, "skills")} ${tag(item, "category")}`,
+      filterTerms,
+    );
+    if (relevance > 0) scored.push({ item, relevance, title, company, role });
+  }
+  scored.sort((a, b) => b.relevance - a.relevance);
+  return scored.slice(0, limit).map(({ item, company, role, relevance }) => ({
+    company,
+    role,
+    location: tag(item, "region") || "Remote",
+    relevance,
+    sourceKind: "posting",
+    source: "We Work Remotely RSS",
+    sourceUrl: tag(item, "link") || tag(item, "guid"),
+    companyUrl: "",
+    snippet: plainText(tag(item, "description")),
+    tags: [tag(item, "category"), tag(item, "skills")].filter(Boolean).slice(0, 6),
+  }));
+}
+
+const GREENHOUSE_BOARDS: Array<{
+  token: string;
+  company: string;
+  companyUrl: string;
+  companySize: "大厂" | "独角兽";
+  sector: string;
+  region: string;
+}> = [
+  {
+    token: "cloudflare",
+    company: "Cloudflare",
+    companyUrl: "https://www.cloudflare.com",
+    companySize: "大厂",
+    sector: "云/网络安全",
+    region: "全球",
+  },
+  {
+    token: "vercel",
+    company: "Vercel",
+    companyUrl: "https://vercel.com",
+    companySize: "独角兽",
+    sector: "开发者工具",
+    region: "全球/远程",
+  },
+  {
+    token: "figma",
+    company: "Figma",
+    companyUrl: "https://www.figma.com",
+    companySize: "大厂",
+    sector: "设计工具",
+    region: "全球",
+  },
+  {
+    token: "gitlab",
+    company: "GitLab",
+    companyUrl: "https://about.gitlab.com",
+    companySize: "大厂",
+    sector: "DevOps",
+    region: "全球/远程",
+  },
+  {
+    token: "canonical",
+    company: "Canonical",
+    companyUrl: "https://canonical.com",
+    companySize: "大厂",
+    sector: "开源基础设施",
+    region: "全球/远程",
+  },
+  {
+    token: "stripe",
+    company: "Stripe",
+    companyUrl: "https://stripe.com",
+    companySize: "大厂",
+    sector: "金融科技",
+    region: "全球",
+  },
+  {
+    token: "duolingo",
+    company: "Duolingo",
+    companyUrl: "https://www.duolingo.com",
+    companySize: "独角兽",
+    sector: "教育科技",
+    region: "美国/全球",
+  },
+  {
+    token: "discord",
+    company: "Discord",
+    companyUrl: "https://discord.com",
+    companySize: "独角兽",
+    sector: "社区/社交",
+    region: "美国/全球",
+  },
+  {
+    token: "anthropic",
+    company: "Anthropic",
+    companyUrl: "https://www.anthropic.com",
+    companySize: "独角兽",
+    sector: "AI 大模型",
+    region: "美国/全球",
+  },
+  {
+    token: "datadog",
+    company: "Datadog",
+    companyUrl: "https://www.datadoghq.com",
+    companySize: "大厂",
+    sector: "可观测性",
+    region: "全球",
+  },
+];
+
+async function fetchGreenhouseOffers(
+  filterTerms: string[],
+  limit: number,
+  scale: CompanyScale,
+  timeoutMs = 4500,
+): Promise<RawWebOffer[]> {
+  if (scale === "startup" || filterTerms.length === 0) return [];
+  const perBoard = Math.max(2, Math.ceil(limit / 2));
+  const groups = await Promise.all(
+    GREENHOUSE_BOARDS.map(async (board) => {
+      const res = await fetchTextWithTimeout(
+        `https://boards-api.greenhouse.io/v1/boards/${board.token}/jobs`,
+        timeoutMs,
+      );
+      if (!res.ok) return [];
+      try {
+        const json = JSON.parse(res.text) as {
+          jobs?: Array<{
+            title?: string;
+            absolute_url?: string;
+            company_name?: string;
+            location?: { name?: string };
+          }>;
+        };
+        const scored = (json.jobs ?? [])
+          .filter((job) => job?.title && job?.absolute_url)
+          .map((job) => ({
+            job,
+            relevance: scoreOfferText(job.title!, "", filterTerms),
+          }))
+          .filter((x) => x.relevance > 0)
+          .sort((a, b) => b.relevance - a.relevance)
+          .slice(0, perBoard);
+        return scored.map(({ job, relevance }) => ({
+          company: job.company_name || board.company,
+          companySize: board.companySize,
+          role: job.title!,
+          location: job.location?.name || "",
+          sector: board.sector,
+          region: board.region,
+          relevance,
+          sourceKind: "posting" as const,
+          source: "Greenhouse 官方招聘板",
+          sourceUrl: job.absolute_url!,
+          companyUrl: board.companyUrl,
+          snippet: `官方招聘板岗位：${job.title}${job.location?.name ? ` · ${job.location.name}` : ""}`,
+          tags: [board.sector, board.region, "Greenhouse"],
+        }));
+      } catch {
+        return [];
+      }
+    }),
+  );
+  return groups.flat().slice(0, Math.max(limit * 2, 12));
+}
+
 // Job feeds omit employer URLs. Only accept links attributed to the hiring
 // organization itself, never the board's own profile or an inferred domain.
 export async function employerSiteFromPosting(postingUrl: string): Promise<string> {
   const posting = new URL(postingUrl);
-  if (posting.protocol !== "https:" || !/^(www\.)?(remotive|arbeitnow)\.com$/.test(posting.hostname)) return "";
+  if (posting.protocol !== "https:" || !/^(www\.)?(remotive|arbeitnow)\.com$/.test(posting.hostname))
+    return "";
   try {
-    const res = await fetch(posting, { redirect: "error", signal: AbortSignal.timeout(5500), headers: {"User-Agent": USER_AGENT} });
+    const res = await fetch(posting, {
+      redirect: "error",
+      signal: AbortSignal.timeout(5500),
+      headers: { "User-Agent": USER_AGENT },
+    });
     if (!res.ok) return "";
     const html = await res.text();
-    for (const script of html.matchAll(/<script\b[^>]*type=["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/gi)) {
+    for (const script of html.matchAll(
+      /<script\b[^>]*type=["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/gi,
+    )) {
       let data;
-      try { data = JSON.parse(script[1]); } catch { continue; }
+      try {
+        data = JSON.parse(script[1]);
+      } catch {
+        continue;
+      }
       for (const entry of [data].flat()) {
         for (const job of entry?.["@graph"] ?? [entry]) {
           if (job?.["@type"] !== "JobPosting") continue;
@@ -1084,8 +2637,16 @@ export async function employerSiteFromPosting(postingUrl: string): Promise<strin
           for (const candidate of [org?.url, org?.sameAs].flat()) {
             if (typeof candidate !== "string" || !URL.canParse(candidate)) continue;
             const site = new URL(candidate);
-            if (site.protocol !== "https:" || site.username || site.password || site.port ||
-              /(^|\.)(remotive\.com|arbeitnow\.com|linkedin\.com|facebook\.com|instagram\.com|twitter\.com|x\.com)$/i.test(site.hostname)) continue;
+            if (
+              site.protocol !== "https:" ||
+              site.username ||
+              site.password ||
+              site.port ||
+              /(^|\.)(remotive\.com|arbeitnow\.com|linkedin\.com|facebook\.com|instagram\.com|twitter\.com|x\.com)$/i.test(
+                site.hostname,
+              )
+            )
+              continue;
             return site.href;
           }
         }
@@ -1110,7 +2671,7 @@ export async function searchInternetOffers(params: {
   sourcesTried: string[];
   expandedQueries: string[];
 }> {
-  const limit = Math.min(Math.max(params.limit ?? 5, 1), 8);
+  const limit = Math.min(Math.max(params.limit ?? 8, 1), 8);
   const scale: CompanyScale = params.companyScale ?? "all";
   const salt = params.salt || `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
   const excludeCompanies = params.excludeCompanies ?? [];
@@ -1118,6 +2679,7 @@ export async function searchInternetOffers(params: {
   const sourcesTried: string[] = [];
   const expandedQueries = [...new Set([plan.originalQuery, ...plan.englishQueries])];
   const results: RawWebOffer[] = [];
+  const fetchLimit = Math.min(Math.max(limit * 2, 10), 16);
 
   if (params.targetCompanies && params.targetCompanies.length > 0) {
     sourcesTried.push("user-target-companies");
@@ -1151,48 +2713,67 @@ export async function searchInternetOffers(params: {
     }
   }
 
-  // Neither feed reports employer size. Only use them for unrestricted searches.
-  if (scale === "all" && results.length < limit) {
-    sourcesTried.push("remotive.com/api/remote-jobs", "arbeitnow.com/api/job-board-api");
-    const [primary, matches] = await Promise.all([
-      fetchRemotiveOffers(plan.englishQueries[0] ?? plan.originalQuery, limit),
-      fetchArbeitnowOffers(plan.filterTerms, limit),
-    ]);
-    const remote = primary.length || matches.length >= limit || !plan.englishQueries[1]
-      ? primary
-      : await fetchRemotiveOffers(plan.englishQueries[1], limit, 3500);
-    results.push(...prioritizeUnseen([...remote, ...matches], excludeCompanies, `${salt}:live`));
-  }
+  sourcesTried.push(
+    "remotive.com/api/remote-jobs",
+    "arbeitnow.com/api/job-board-api",
+    "remoteok.com/api",
+    "jobicy.com/api/v2/remote-jobs",
+    "himalayas.app/jobs/api",
+    "weworkremotely.com/remote-jobs.rss",
+  );
+  if (scale !== "startup") sourcesTried.push("greenhouse.io/job-boards");
 
-  const seenCompanies = new Set(results.map((item) => item.company.toLowerCase()));
-  if (seenCompanies.size < limit) {
-    const indie = scale === "bigtech" ? [] : buildStartupIndieTargets(plan, limit, salt, excludeCompanies);
-    const large = scale === "startup" ? [] : buildHighSignalTargets(plan, limit, salt, excludeCompanies);
-    if (indie.length) sourcesTried.push("curated-startup-indie-targets");
-    if (large.length) sourcesTried.push("curated-high-signal-targets");
-    for (let i = 0; i < Math.max(indie.length, large.length); i++) {
-      for (const lead of [indie[i], large[i]]) {
-        if (lead && !seenCompanies.has(lead.company.toLowerCase())) {
-          results.push(lead);
-          seenCompanies.add(lead.company.toLowerCase());
-        }
-      }
-    }
-  }
+  const [primaryRemotive, arbeitnow, remoteok, jobicy, himalayas, wwr, greenhouse] = await Promise.all([
+    fetchRemotiveOffers(plan.englishQueries[0] ?? plan.originalQuery, plan.filterTerms, fetchLimit),
+    fetchArbeitnowOffers(plan.filterTerms, fetchLimit),
+    fetchRemoteOkOffers(plan.filterTerms, fetchLimit),
+    fetchJobicyOffers(plan.filterTerms, fetchLimit),
+    fetchHimalayasOffers(plan.filterTerms, fetchLimit),
+    fetchWwrOffers(plan.filterTerms, fetchLimit),
+    fetchGreenhouseOffers(plan.filterTerms, fetchLimit, scale),
+  ]);
+  const remotive =
+    primaryRemotive.length > 0 || !plan.englishQueries[1]
+      ? primaryRemotive
+      : await fetchRemotiveOffers(plan.englishQueries[1], plan.filterTerms, fetchLimit, 3500);
 
-  const deduped: RawWebOffer[] = [];
-  const seen = new Set<string>();
-  for (const offer of results) {
-    const key = `${offer.company.toLowerCase()}::${offer.role.toLowerCase()}`;
-    if (seen.has(key)) continue;
-    seen.add(key);
-    deduped.push(offer);
-    if (deduped.length >= limit) break;
-  }
+  const allowedSizes =
+    scale === "startup" ? ["早期创业", "精品小厂"] : scale === "bigtech" ? ["独角兽", "大厂"] : null;
+  const liveOffers = [
+    ...remotive,
+    ...arbeitnow,
+    ...remoteok,
+    ...jobicy,
+    ...himalayas,
+    ...wwr,
+    ...greenhouse,
+  ]
+    .map(withKnownCompanySize)
+    .filter((offer) => !allowedSizes || !offer.companySize || allowedSizes.includes(offer.companySize));
+
+  const indie = scale === "bigtech" ? [] : buildStartupIndieTargets(plan, limit, salt, excludeCompanies);
+  const large = scale === "startup" ? [] : buildHighSignalTargets(plan, limit, salt, excludeCompanies);
+  if (indie.length) sourcesTried.push("curated-startup-indie-targets");
+  if (large.length) sourcesTried.push("curated-high-signal-targets");
+
+  const asksSenior =
+    /高级|资深|主管|总监|负责人|架构师|senior|staff|principal|lead|head|director|architect/i.test(
+      plan.originalQuery,
+    );
+  const seniorPattern =
+    /\b(?:senior|sr\.?|staff|principal|lead|head|director|architect|vp|chief|cto)\b|高级|资深|主管|总监|负责人|首席|架构师/i;
+  const candidates = [...results, ...liveOffers, ...indie, ...large].filter(
+    (offer) => offer.source === "Direct Company Target" || asksSenior || !seniorPattern.test(offer.role),
+  );
+  const offers = selectDiverseOffers(candidates, {
+    limit,
+    excludeCompanies,
+    salt,
+  });
 
   return {
-    offers: deduped,
-    liveFetchedCount: deduped.filter((offer) => offer.sourceKind === "posting").length,
+    offers,
+    liveFetchedCount: offers.filter((offer) => offer.sourceKind === "posting").length,
     sourcesTried,
     expandedQueries,
   };
@@ -1242,7 +2823,7 @@ export async function fetchGhFindProfile(rawUsername: string): Promise<GhFindSna
   try {
     const res = await fetchWithTimeout(
       `https://ghfind.com/api/score/${encodeURIComponent(username)}`,
-      6000
+      6000,
     );
     if (res.ok) {
       const ct = res.headers.get("content-type") ?? "";

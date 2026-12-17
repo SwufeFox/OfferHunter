@@ -26,7 +26,12 @@ const STAGES: Array<{ id: OfferStage; label: string }> = [
 ];
 
 function sourceLabel(offer: StoredOfferRecord) {
-  if (offer.sourceKind === "posting") return offer.source.replace(" Live API", "");
+  if (offer.sourceKind === "posting") {
+    return offer.source
+      .replace(/ Live (API|Feed)$/, "")
+      .replace(/ RSS$/, "")
+      .replace("Greenhouse 官方招聘板", "Greenhouse");
+  }
   return offer.sourceKind === "lead" ? "公司线索" : "待核实";
 }
 
@@ -212,7 +217,7 @@ export function OfferHuntWorkspace({
       </form>
       {companyScale !== "all" && (
         <p className="px-3 text-[13px] text-[var(--md-sys-color-on-surface-variant)]">
-          按规模筛选使用本地公司库，是否在招请查看官网。
+          按规模筛选会混合实时岗位与多行业公司线索，是否在招请以来源页为准。
         </p>
       )}
       {error && (
@@ -291,15 +296,27 @@ export function OfferHuntWorkspace({
               <div className="mb-4 mt-1 flex flex-wrap items-center gap-x-4 gap-y-1 text-[13px] text-[var(--md-sys-color-on-surface-variant)]">
                 {selectedOffer.sourceKind === "posting" ? (
                   <span>
-                    {[sourceLabel(selectedOffer), selectedOffer.location, selectedOffer.salary]
+                    {[
+                      sourceLabel(selectedOffer),
+                      selectedOffer.sector,
+                      selectedOffer.region,
+                      selectedOffer.location,
+                      selectedOffer.salary,
+                    ]
                       .filter(Boolean)
                       .join("　")}
                   </span>
                 ) : (
                   <span>
-                    {selectedOffer.sourceKind === "lead"
-                      ? "公司线索，尚未确认在招"
-                      : "历史记录，招聘状态待核实"}
+                    {[
+                      selectedOffer.sourceKind === "lead"
+                        ? "公司线索，尚未确认在招"
+                        : "历史记录，招聘状态待核实",
+                      selectedOffer.sector,
+                      selectedOffer.region,
+                    ]
+                      .filter(Boolean)
+                      .join("　")}
                   </span>
                 )}
                 <a

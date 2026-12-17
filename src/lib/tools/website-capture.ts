@@ -1,7 +1,6 @@
 import type { existsSync as existsSyncFn } from "node:fs";
 import type { lookup as lookupFn } from "node:dns/promises";
 import type { createServer as createServerFn } from "node:http";
-import { createRequire } from "node:module";
 import type { AddressInfo, connect as connectFn } from "node:net";
 import path from "node:path";
 import type { Browser } from "playwright-core";
@@ -22,7 +21,7 @@ export async function captureWebsite(url: string) {
   }
 
   // Load Node-only capture helpers lazily so the Cloudflare Worker bundle stays lean.
-  const load = createRequire(`${process.cwd()}/package.json`);
+  const load = process.getBuiltinModule("module").createRequire(`${process.cwd()}/package.json`);
   const fs = load("node:fs") as { existsSync: typeof existsSyncFn };
   const { lookup } = load("node:dns/promises") as { lookup: typeof lookupFn };
   const { createServer } = load("node:http") as { createServer: typeof createServerFn };
