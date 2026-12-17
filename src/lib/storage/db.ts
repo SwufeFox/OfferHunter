@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { getCloudflareContext } from "@opennextjs/cloudflare";
 import { mkdir, readFile, rename, stat, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -108,6 +109,53 @@ export interface OfferHuntDatabase {
 const DATA_DIR = path.join(process.cwd(), ".offerhunt-data");
 const DB_PATH = path.join(DATA_DIR, "store.json");
 const STORE_REVALIDATE_MS = process.env.NODE_ENV === "production" ? 10 : 0;
+const R2_STORE_KEY = "store.json";
+export const STORE_CACHE_TAG = "offerhunt-store";
+
+interface R2ObjectLike {
+  etag: string;
+  text(): Promise<string>;
+}
+
+interface R2BucketLike {
+  head(key: string): Promise<{ etag: string } | null>;
+  get(key: string): Promise<R2ObjectLike | null>;
+  put(
+    key: string,
+    value: string,
+    options?: {
+      httpMetadata?: { contentType?: string };
+      onlyIf?: { etagMatches?: string; etagDoesNotMatch?: string };
+    },
+  ): Promise<{ etag: string } | null>;
+}
+
+export function usesR2Storage(): boolean {
+  return (
+    process.env.OFFERHUNT_STORAGE === "r2" ||
+    (typeof navigator !== "undefined" && navigator.userAgent === "Cloudflare-Workers")
+  );
+}
+
+function getR2Bucket(): R2BucketLike {
+  const env = getCloudflareContext().env as unknown as { STORE_BUCKET?: R2BucketLike };
+  if (!env.STORE_BUCKET) throw new Error("Cloudflare R2 绑定 STORE_BUCKET 缺失。");
+  return env.STORE_BUCKET;
+}
+
+interface WorkersCacheControl {
+  purge(options: { tags?: string[]; pathPrefixes?: string[] }): Promise<unknown>;
+}
+
+async function purgeStoreEdgeCache(): Promise<void> {
+  if (!usesR2Storage()) return;
+  try {
+    const ctx = getCloudflareContext().ctx as unknown as { cache?: WorkersCacheControl };
+    await ctx.cache?.purge({ tags: [STORE_CACHE_TAG] });
+  } catch {
+    // Local preview lacks Workers Caching; the TTL still bounds any stale copy.
+  }
+}
 
 export interface StoreSnapshot {
   fingerprint: string;
@@ -259,6 +307,11 @@ function freezeStore<T>(value: T): T {
 }
 
 async function storeFingerprint(): Promise<string> {
+  if (usesR2Storage()) {
+    const bucket = getR2Bucket();
+    const head = await bucket.head(R2_STORE_KEY);
+    return head?.etag ?? "missing";
+  }
   try {
     const info = await stat(DB_PATH, { bigint: true });
     return `${info.dev}:${info.ino}:${info.size}:${info.mtimeNs}:${info.ctimeNs}`;
@@ -288,7 +341,23 @@ function publishSnapshot(snapshot: StoreSnapshot): void {
   cache.pending = null;
 }
 
-async function persistRaw(raw: string): Promise<string> {
+async function persistRaw(raw: string, expectedFingerprint?: string): Promise<string | null> {
+  if (usesR2Storage()) {
+    const bucket = getR2Bucket();
+    const onlyIf =
+      expectedFingerprint === undefined
+        ? undefined
+        : expectedFingerprint === "missing"
+          ? { etagDoesNotMatch: "*" }
+          : { etagMatches: expectedFingerprint };
+    const result = await bucket.put(R2_STORE_KEY, raw, {
+      httpMetadata: { contentType: "application/json; charset=utf-8" },
+      ...(onlyIf ? { onlyIf } : {}),
+    });
+    if (!result) return null;
+    await purgeStoreEdgeCache();
+    return result.etag;
+  }
   const lock = getStoreLock();
   await mkdir(DATA_DIR, { recursive: true });
   const tmpPath = `${DB_PATH}.${process.pid}.${++lock.tmpCounter}.tmp`;
@@ -358,6 +427,21 @@ function parseStore(raw: string): OfferHuntDatabase {
 
 async function loadSnapshotFromDisk(fingerprint: string): Promise<StoreSnapshot> {
   let db: OfferHuntDatabase;
+  if (usesR2Storage()) {
+    if (fingerprint === "missing") {
+      db = createEmptyDatabase();
+    } else {
+      const object = await getR2Bucket().get(R2_STORE_KEY);
+      if (object) {
+        db = parseStore(await object.text());
+        fingerprint = object.etag;
+      } else {
+        db = createEmptyDatabase();
+        fingerprint = "missing";
+      }
+    }
+    return createSnapshot(db, JSON.stringify(db), fingerprint);
+  }
   try {
     db =
       fingerprint === "missing" ? createEmptyDatabase() : parseStore(await readFile(DB_PATH, "utf-8"));
@@ -371,17 +455,27 @@ async function loadSnapshotFromDisk(fingerprint: string): Promise<StoreSnapshot>
 
 // Callers hold the store read/write lock. Stat throttling only delays external
 // file edits; writes made through updateStore publish immediately.
-async function loadLatestSnapshot(): Promise<StoreSnapshot> {
+async function loadLatestSnapshot(force = false): Promise<StoreSnapshot> {
   const cache = getStoreCache();
   const cached = cache.snapshot;
-  if (cached && STORE_REVALIDATE_MS > 0 && Date.now() - cache.lastCheckedAt < STORE_REVALIDATE_MS) {
+  if (
+    !force &&
+    cached &&
+    STORE_REVALIDATE_MS > 0 &&
+    Date.now() - cache.lastCheckedAt < STORE_REVALIDATE_MS
+  ) {
     return cached;
   }
-  if (cache.pending) return cache.pending.promise;
+  if (!force && cache.pending) return cache.pending.promise;
 
   const pending = (async () => {
-    const fingerprint = await storeFingerprint();
     const existing = getStoreCache().snapshot;
+    if (usesR2Storage() && (!existing || force)) {
+      const snapshot = await loadSnapshotFromDisk("unknown");
+      publishSnapshot(snapshot);
+      return snapshot;
+    }
+    const fingerprint = await storeFingerprint();
     if (existing?.fingerprint === fingerprint) {
       getStoreCache().lastCheckedAt = Date.now();
       return existing;
@@ -420,6 +514,7 @@ export async function writeStore(db: OfferHuntDatabase): Promise<void> {
   try {
     const raw = JSON.stringify(db);
     const fingerprint = await persistRaw(raw);
+    if (fingerprint === null) throw new Error("档案正在被其他请求更新，请重试。");
     publishSnapshot(createSnapshot(parseStore(raw), raw, fingerprint));
   } finally {
     release();
@@ -431,19 +526,24 @@ export async function updateStore(
 ): Promise<OfferHuntDatabase> {
   const release = await acquireStoreLock("write");
   try {
-    const current = await loadLatestSnapshot();
-    const draft = structuredClone(current.db) as OfferHuntDatabase;
-    const next = mutator(draft) ?? draft;
-    next.profile = sanitizeProfile(next.profile);
-    const { completeness, missingSlots } = computeProfileCompleteness(next.profile);
-    next.profile.completeness = completeness;
-    next.profile.missingSlots = missingSlots;
-    next.profile.updatedAt = Date.now();
-    const raw = JSON.stringify(next);
-    const fingerprint = await persistRaw(raw);
-    const snapshot = createSnapshot(next, raw, fingerprint);
-    publishSnapshot(snapshot);
-    return snapshot.db;
+    for (let attempt = 0; attempt < 4; attempt++) {
+      const cachedForWrite = attempt === 0 && usesR2Storage() ? getStoreCache().snapshot : null;
+      const current = cachedForWrite ?? (await loadLatestSnapshot(attempt > 0));
+      const draft = structuredClone(current.db) as OfferHuntDatabase;
+      const next = mutator(draft) ?? draft;
+      next.profile = sanitizeProfile(next.profile);
+      const { completeness, missingSlots } = computeProfileCompleteness(next.profile);
+      next.profile.completeness = completeness;
+      next.profile.missingSlots = missingSlots;
+      next.profile.updatedAt = Date.now();
+      const raw = JSON.stringify(next);
+      const fingerprint = await persistRaw(raw, current.fingerprint);
+      if (fingerprint === null) continue;
+      const snapshot = createSnapshot(next, raw, fingerprint);
+      publishSnapshot(snapshot);
+      return snapshot.db;
+    }
+    throw new Error("档案正在被其他请求更新，请重试。");
   } finally {
     release();
   }

@@ -1,0 +1,29 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "offerhunt",
+  "main": ".open-next/worker.js",
+  "compatibility_date": "2026-12-10",
+  "compatibility_flags": ["nodejs_compat", "global_fetch_strictly_public"],
+  "cache": {
+    "enabled": true,
+  },
+  "assets": {
+    "directory": ".open-next/assets",
+    "binding": "ASSETS",
+  },
+  "services": [
+    {
+      "binding": "WORKER_SELF_REFERENCE",
+      "service": "offerhunt",
+    },
+  ],
+  "r2_buckets": [
+    {
+      "binding": "STORE_BUCKET",
+      "bucket_name": "offerhunt-store",
+    },
+  ],
+  "vars": {
+    "OFFERHUNT_STORAGE": "r2",
+  },
+}

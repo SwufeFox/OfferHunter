@@ -7,7 +7,7 @@ export const runtime = "nodejs";
 
 export async function GET(request: Request) {
   try {
-    return await storeResponse({ request });
+    return await storeResponse({ request, edgeCache: true });
   } catch {
     return NextResponse.json(
       { error: "档案文件读取失败，原文件已保留。" },

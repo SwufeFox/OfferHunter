@@ -10,8 +10,6 @@ import { GeminiSpark } from "@/components/ui/GeminiSpark";
 import type { OfferHuntDatabase } from "@/lib/storage/db";
 import { applyStoreMutation, type StoreMutationResult } from "@/lib/store-mutations";
 
-const STORE_CACHE = "offerhunt-store-v1";
-
 const views = [
   { id: "mentor", label: "建档", symbol: "person_book" },
   { id: "builder", label: "简历", symbol: "description" },
@@ -28,46 +26,9 @@ export default function OfferHuntApp() {
   useEffect(() => {
     async function loadStore() {
       try {
-        const url = new URL("/api/store", window.location.href).href;
-        let cache: Cache | null = null;
-        let cachedBody: string | null = null;
-        let etag: string | null = null;
-        if (typeof caches !== "undefined") {
-          try {
-            cache = await caches.open(STORE_CACHE);
-            const cached = await cache.match(url);
-            if (cached) {
-              cachedBody = await cached.text();
-              etag = cached.headers.get("etag");
-            }
-          } catch {
-            cache = null;
-          }
-        }
-        const res = await fetch("/api/store", {
-          cache: "no-store",
-          headers: etag ? { "If-None-Match": etag } : undefined,
-        });
-        if (res.status === 304 && cachedBody !== null) {
-          setStore(JSON.parse(cachedBody));
-          return;
-        }
+        const res = await fetch("/api/store");
         if (!res.ok) throw new Error();
-        const body = await res.text();
-        const nextEtag = res.headers.get("etag");
-        if (cache && nextEtag) {
-          try {
-            await cache.put(
-              url,
-              new Response(body, {
-                headers: { "Content-Type": "application/json; charset=utf-8", ETag: nextEtag },
-              }),
-            );
-          } catch {
-            // Storage quota or private-mode failure: still render the fetched snapshot.
-          }
-        }
-        setStore(JSON.parse(body));
+        setStore(await res.json());
       } catch {
         setLoadFailed(true);
       }

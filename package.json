@@ -6,6 +6,9 @@
     "dev": "next dev",
     "build": "next build",
     "start": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON server.mjs",
+    "cf:build": "node scripts/cloudflare.mjs build",
+    "cf:preview": "node scripts/cloudflare.mjs build preview",
+    "cf:deploy": "node scripts/cloudflare.mjs build deploy",
     "lint": "next lint",
     "typecheck": "tsc --noEmit"
   },
@@ -27,11 +30,13 @@
     "unpdf": "^3.1.0"
   },
   "devDependencies": {
+    "@opennextjs/cloudflare": "^1.21.1",
     "@tailwindcss/postcss": "^4.3.5",
     "@types/node": "^22.15.29",
     "@types/react": "^19.1.6",
     "@types/react-dom": "^19.1.5",
     "tailwindcss": "^4.3.5",
-    "typescript": "^5.8.3"
+    "typescript": "^5.8.3",
+    "wrangler": "^4.175.0"
   }
 }

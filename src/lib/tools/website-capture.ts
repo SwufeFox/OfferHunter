@@ -1,68 +1,100 @@
-import { existsSync } from "node:fs";
-import { lookup } from "node:dns/promises";
-import { createServer } from "node:http";
-import { connect, type AddressInfo } from "node:net";
+import type { existsSync as existsSyncFn } from "node:fs";
+import type { lookup as lookupFn } from "node:dns/promises";
+import type { createServer as createServerFn } from "node:http";
+import { createRequire } from "node:module";
+import type { AddressInfo, connect as connectFn } from "node:net";
 import path from "node:path";
-import ipaddr from "ipaddr.js";
-import { chromium, type Browser } from "playwright-core";
-import sharp from "sharp";
+import type { Browser } from "playwright-core";
 
-function browserPath() {
-  return [
-    process.env.CHROMIUM_PATH,
-    ...[process.env.ProgramFiles, process.env["ProgramFiles(x86)"], process.env.LOCALAPPDATA]
-      .filter((root): root is string => Boolean(root))
-      .flatMap((root) => [
-        path.join(root, "Google/Chrome/Application/chrome.exe"),
-        path.join(root, "Microsoft/Edge/Application/msedge.exe"),
-      ]),
-    "/usr/bin/google-chrome",
-    "/usr/bin/chromium",
-    "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
-    chromium.executablePath(),
-  ].find((file) => file && existsSync(file));
-}
-
-// Pin each TLS tunnel to a public address, including redirects, scripts and frames.
-// The browser never uses the user's profile or has direct access to local services.
-async function publicProxy() {
-  const server = createServer((_request, response) => response.writeHead(403).end());
-  server.on("connect", async (request, socket, head) => {
-    socket.on("error", () => socket.destroy());
-    try {
-      const target = new URL(`https://${request.url}`);
-      if (target.port || target.username || target.password) return socket.destroy();
-      const host = target.hostname.replace(/^\[|\]$/g, "");
-      const addresses = await lookup(host, { all: true, order: "ipv4first" });
-      const address = addresses.find(({ address }) => ipaddr.process(address).range() === "unicast");
-      if (!address || socket.destroyed || !server.listening) return socket.destroy();
-      const upstream = connect(443, address.address);
-      upstream.setTimeout(15000, () => upstream.destroy());
-      socket.on("close", () => upstream.destroy());
-      upstream.on("error", () => socket.destroy());
-      upstream.on("close", () => socket.destroy());
-      upstream.on("connect", () => {
-        socket.write("HTTP/1.1 200 Connection Established\r\n\r\n");
-        if (head.length) upstream.write(head);
-        upstream.pipe(socket).pipe(upstream);
-      });
-    } catch {
-      socket.destroy();
-    }
-  });
-  const { promise, resolve, reject } = Promise.withResolvers<void>();
-  server.once("error", reject);
-  server.listen(0, "127.0.0.1", resolve);
-  await promise;
-  const { port } = server.address() as AddressInfo;
-  return { server, url: `http://127.0.0.1:${port}` };
+interface SharpPipeline {
+  resize(options: { width: number }): {
+    jpeg(options: { quality: number }): { toBuffer(): Promise<Buffer> };
+  };
 }
 
 export async function captureWebsite(url: string) {
+  if (typeof navigator !== "undefined" && navigator.userAgent === "Cloudflare-Workers") {
+    throw new Error("当前 Cloudflare 部署未启用浏览器截图，已使用标准排版。");
+  }
   const target = new URL(url);
   if (target.protocol !== "https:" || target.port || target.username || target.password) {
     throw new Error("请输入公开的 HTTPS 官网地址。");
   }
+
+  // Load Node-only capture helpers lazily so the Cloudflare Worker bundle stays lean.
+  const load = createRequire(`${process.cwd()}/package.json`);
+  const fs = load("node:fs") as { existsSync: typeof existsSyncFn };
+  const { lookup } = load("node:dns/promises") as { lookup: typeof lookupFn };
+  const { createServer } = load("node:http") as { createServer: typeof createServerFn };
+  const { connect } = load("node:net") as { connect: typeof connectFn };
+  const ipaddr = load("ipaddr.js") as { process(address: string): { range(): string } };
+  const { chromium } = load("playwright-core") as {
+    chromium: {
+      executablePath(): string;
+      launch(options: {
+        executablePath: string;
+        chromiumSandbox: boolean;
+        timeout: number;
+        proxy: { server: string; bypass: string };
+        args: string[];
+      }): Promise<Browser>;
+    };
+  };
+  const sharp = load("sharp") as (input: Buffer) => SharpPipeline;
+
+  function browserPath() {
+    return [
+      process.env.CHROMIUM_PATH,
+      ...[process.env.ProgramFiles, process.env["ProgramFiles(x86)"], process.env.LOCALAPPDATA]
+        .filter((root): root is string => Boolean(root))
+        .flatMap((root) => [
+          path.join(root, "Google/Chrome/Application/chrome.exe"),
+          path.join(root, "Microsoft/Edge/Application/msedge.exe"),
+        ]),
+      "/usr/bin/google-chrome",
+      "/usr/bin/chromium",
+      "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+      chromium.executablePath(),
+    ].find((file) => file && fs.existsSync(file));
+  }
+
+  // Pin each TLS tunnel to a public address, including redirects, scripts and frames.
+  // The browser never uses the user's profile or has direct access to local services.
+  async function publicProxy() {
+    const server = createServer((_request, response) => response.writeHead(403).end());
+    server.on("connect", async (request, socket, head) => {
+      socket.on("error", () => socket.destroy());
+      try {
+        const upstreamTarget = new URL(`https://${request.url}`);
+        if (upstreamTarget.port || upstreamTarget.username || upstreamTarget.password) {
+          return socket.destroy();
+        }
+        const host = upstreamTarget.hostname.replace(/^\[|\]$/g, "");
+        const addresses = await lookup(host, { all: true, order: "ipv4first" });
+        const address = addresses.find(({ address }) => ipaddr.process(address).range() === "unicast");
+        if (!address || socket.destroyed || !server.listening) return socket.destroy();
+        const upstream = connect(443, address.address);
+        upstream.setTimeout(15000, () => upstream.destroy());
+        socket.on("close", () => upstream.destroy());
+        upstream.on("error", () => socket.destroy());
+        upstream.on("close", () => socket.destroy());
+        upstream.on("connect", () => {
+          socket.write("HTTP/1.1 200 Connection Established\r\n\r\n");
+          if (head.length) upstream.write(head);
+          upstream.pipe(socket).pipe(upstream);
+        });
+      } catch {
+        socket.destroy();
+      }
+    });
+    const { promise, resolve, reject } = Promise.withResolvers<void>();
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", resolve);
+    await promise;
+    const { port } = server.address() as AddressInfo;
+    return { server, url: `http://127.0.0.1:${port}` };
+  }
+
   const executablePath = browserPath();
   if (!executablePath) throw new Error("未找到可用于截图的 Chrome 或 Edge。");
   const proxy = await publicProxy();

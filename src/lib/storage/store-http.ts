@@ -1,17 +1,12 @@
-import { promisify } from "node:util";
-import { brotliCompress, constants as zlibConstants, gzip } from "node:zlib";
 import {
   getStoreSnapshot,
   getStoreSnapshotForDb,
+  STORE_CACHE_TAG,
+  usesR2Storage,
   type OfferHuntDatabase,
   type StoreSnapshot,
 } from "./db.ts";
 
-const gzipAsync = promisify(gzip);
-const brotliAsync = promisify(brotliCompress);
-
-type StoreEncoding = "br" | "gzip";
-type EncodingCache = Partial<Record<StoreEncoding, Promise<Buffer>>>;
 type HeaderSource = { get(name: string): string | null } | Record<string, string | string[] | undefined>;
 
 export interface StorePayloadRequest {
@@ -30,15 +25,16 @@ export interface StorePayloadOptions {
   db?: OfferHuntDatabase;
   cacheControl?: string;
   allowCompression?: boolean;
+  edgeCache?: boolean;
 }
 
 interface StoreHttpCacheState {
-  encodings: WeakMap<StoreSnapshot, EncodingCache>;
+  gzip: WeakMap<StoreSnapshot, Promise<Buffer>>;
 }
 
 function getStoreHttpCache(): StoreHttpCacheState {
   const holder = globalThis as typeof globalThis & { __offerhuntStoreHttpCache?: StoreHttpCacheState };
-  return (holder.__offerhuntStoreHttpCache ??= { encodings: new WeakMap() });
+  return (holder.__offerhuntStoreHttpCache ??= { gzip: new WeakMap() });
 }
 
 function readHeader(headers: HeaderSource | undefined, name: string): string | null {
@@ -48,33 +44,33 @@ function readHeader(headers: HeaderSource | undefined, name: string): string | n
   return Array.isArray(value) ? value.join(",") : (value ?? null);
 }
 
-function encodedBody(snapshot: StoreSnapshot, encoding: StoreEncoding): Promise<Buffer> {
-  const cache = getStoreHttpCache();
-  let entry = cache.encodings.get(snapshot);
-  if (!entry) {
-    entry = {};
-    cache.encodings.set(snapshot, entry);
-  }
-  if (entry[encoding]) return entry[encoding]!;
-  const promise =
-    encoding === "br"
-      ? brotliAsync(snapshot.body, {
-          params: {
-            [zlibConstants.BROTLI_PARAM_QUALITY]: 4,
-            [zlibConstants.BROTLI_PARAM_SIZE_HINT]: snapshot.body.length,
-          },
-        })
-      : gzipAsync(snapshot.body, { level: 6 });
-  const safe = promise.catch((err) => {
-    delete entry![encoding];
-    throw err;
+async function compressGzip(body: Buffer): Promise<Buffer> {
+  const source = new ReadableStream<Uint8Array>({
+    start(controller) {
+      controller.enqueue(new Uint8Array(body.buffer, body.byteOffset, body.byteLength));
+      controller.close();
+    },
   });
-  entry[encoding] = safe;
-  return safe;
+  const compressed = source.pipeThrough(
+    new CompressionStream("gzip") as unknown as ReadableWritablePair<Uint8Array, Uint8Array>,
+  );
+  return Buffer.from(await new Response(compressed).arrayBuffer());
 }
 
-function chooseEncoding(header: string | null, bytes: Buffer): StoreEncoding | null {
-  if (!header || bytes.length < 1024) return null;
+function encodedGzip(snapshot: StoreSnapshot): Promise<Buffer> {
+  const cache = getStoreHttpCache();
+  const existing = cache.gzip.get(snapshot);
+  if (existing) return existing;
+  const pending = compressGzip(snapshot.body).catch((err) => {
+    cache.gzip.delete(snapshot);
+    throw err;
+  });
+  cache.gzip.set(snapshot, pending);
+  return pending;
+}
+
+function acceptsGzip(header: string | null, bytes: Buffer): boolean {
+  if (!header || bytes.length < 1024) return false;
   const weights = new Map<string, number>();
   for (const part of header.split(",")) {
     const [rawName, ...params] = part.trim().toLowerCase().split(";");
@@ -89,11 +85,7 @@ function chooseEncoding(header: string | null, bytes: Buffer): StoreEncoding | n
     }
     weights.set(name, quality);
   }
-  const quality = (name: StoreEncoding) => weights.get(name) ?? weights.get("*") ?? 0;
-  const br = quality("br");
-  const gz = quality("gzip");
-  if (br <= 0 && gz <= 0) return null;
-  return br >= gz ? "br" : "gzip";
+  return (weights.get("gzip") ?? weights.get("*") ?? 0) > 0;
 }
 
 function etagMatches(header: string | null, etag: string): boolean {
@@ -110,12 +102,16 @@ export async function getStorePayload(options: StorePayloadOptions = {}): Promis
   const snapshot = options.db
     ? (getStoreSnapshotForDb(options.db) ?? (await getStoreSnapshot()))
     : await getStoreSnapshot();
-  const headers: Record<string, string> = {
-    ETag: snapshot.etag,
-    "Cache-Control":
-      options.cacheControl ?? (options.request ? "private, no-cache" : "private, no-store"),
-    Vary: "Accept-Encoding",
-  };
+  const headers: Record<string, string> = { ETag: snapshot.etag };
+  if (options.edgeCache && usesR2Storage()) {
+    headers["Cache-Control"] = "public, max-age=0, must-revalidate";
+    headers["Cloudflare-CDN-Cache-Control"] = "public, max-age=3600, stale-if-error=0";
+    headers["Cache-Tag"] = STORE_CACHE_TAG;
+  } else {
+    headers["Cache-Control"] =
+      options.cacheControl ?? (options.request ? "private, no-cache" : "private, no-store");
+  }
+  if (options.allowCompression) headers.Vary = "Accept-Encoding";
   const method = options.request?.method?.toUpperCase() ?? "GET";
   const conditional =
     Boolean(options.request) &&
@@ -126,13 +122,10 @@ export async function getStorePayload(options: StorePayloadOptions = {}): Promis
 
   let body = snapshot.body;
   if (options.allowCompression) {
-    const encoding = chooseEncoding(
-      readHeader(options.request?.headers, "accept-encoding"),
-      snapshot.body,
-    );
-    if (encoding) {
-      body = await encodedBody(snapshot, encoding);
-      headers["Content-Encoding"] = encoding;
+    const header = readHeader(options.request?.headers, "accept-encoding");
+    if (acceptsGzip(header, snapshot.body)) {
+      body = await encodedGzip(snapshot);
+      headers["Content-Encoding"] = "gzip";
     }
   }
   headers["Content-Type"] = "application/json; charset=utf-8";
@@ -141,7 +134,7 @@ export async function getStorePayload(options: StorePayloadOptions = {}): Promis
 }
 
 // App Router transport strips Content-Encoding and Content-Length from streamed
-// Web Responses. Return raw bytes here and let Next's transport handle compression.
+// Web Responses. Return raw bytes here and let the transport handle compression.
 export async function storeResponse(
   options: Omit<StorePayloadOptions, "allowCompression"> = {},
 ): Promise<Response> {

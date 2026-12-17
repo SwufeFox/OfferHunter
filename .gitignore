@@ -7,3 +7,6 @@ out/
 *.tsbuildinfo
 next-env.d.ts
 .offerhunt-data/
+.dev.vars
+.wrangler/
+.open-next/
