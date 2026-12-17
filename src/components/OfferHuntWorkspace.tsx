@@ -3,11 +3,18 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import { applyMaterialDynamicSeed } from "@/components/material/MaterialProvider";
+import { ImportJdDrawer } from "@/components/app/ImportJdDrawer";
 import { ResumeEvidence } from "@/components/app/ResumeEvidence";
 import { WebsiteStyle } from "@/components/app/WebsiteStyle";
 import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
 import { AgentStageTimeline, type AgentStageItem } from "@/components/ui/AgentStageTimeline";
 import { TactileStepSlider, type StepSliderOption } from "@/components/ui/TactileStepSlider";
+import {
+  buildMailtoUrl,
+  buildPlatformSearchLinks,
+  buildStandardResumeFilename,
+  toOnlineFormPlainText,
+} from "@/lib/job-platforms";
 import { streamPostSse } from "@/lib/sse";
 import type { UserTier } from "@/lib/security/tiers";
 import type { OfferHuntDatabase, OfferStage, StoredOfferRecord } from "@/lib/storage/db";
@@ -333,6 +340,17 @@ export function OfferHuntWorkspace({
           </button>
         </div>
       </form>
+      <ImportJdDrawer
+        query={query}
+        hasData={hasData}
+        onImported={(nextStore, offerId) => {
+          onStoreUpdated(nextStore);
+          setSelectedOfferId(offerId);
+          setDetailTab("resume");
+          const found = nextStore.offers.find((o) => o.id === offerId);
+          if (found) applyMaterialDynamicSeed(found.aestheticDna.primaryColor);
+        }}
+      />
       {error && (
         <p role="alert" className="px-3 text-sm text-[var(--md-sys-color-error)]">
           {error}
@@ -711,13 +729,43 @@ export function OfferHuntWorkspace({
                             <span>{importingToBuilder ? "导入中…" : "去简历精修"}</span>
                           </button>
                         )}
+                      {selectedOffer.packageReady !== false && selectedOffer.tailoredResume.markdown && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void copyText(
+                              `plain-${selectedOffer.id}`,
+                              toOnlineFormPlainText(selectedOffer.tailoredResume.markdown),
+                            )
+                          }
+                          title="复制无 Markdown 格式的纯文本，可直接粘贴进 BOSS直聘 / 实习僧 / 官网在线简历表单"
+                          className="inline-flex h-9 items-center gap-1 rounded-full border border-[var(--md-sys-color-outline-variant)] bg-white px-3 text-xs font-medium text-[var(--md-sys-color-on-surface-variant)] transition-colors hover:bg-[var(--md-sys-color-surface-container-low)] hover:text-[var(--md-sys-color-on-surface)]"
+                        >
+                          <span>
+                            {copiedKey === `plain-${selectedOffer.id}` ? "已复制表单文本" : "表单纯文本"}
+                          </span>
+                        </button>
+                      )}
                       <ResumeEvidence
                         scope="hunt"
                         store={store}
                         snapshot={selectedOffer.evidence}
                         markdown={selectedOffer.tailoredResume.markdown}
                       />
-                      <md-filled-button onClick={() => iframeRef.current?.contentWindow?.print()}>
+                      <md-filled-button
+                        onClick={() => {
+                          const win = iframeRef.current?.contentWindow;
+                          if (win?.document) {
+                            win.document.title = buildStandardResumeFilename({
+                              name: store.profile.name,
+                              role: selectedOffer.role,
+                              company: selectedOffer.company,
+                              education: store.profile.education,
+                            });
+                          }
+                          win?.print();
+                        }}
+                      >
                         <span slot="icon" className="material-symbols-rounded text-[18px]">
                           print
                         </span>
@@ -830,6 +878,31 @@ export function OfferHuntWorkspace({
                   <div className="min-h-[200px] whitespace-pre-line rounded-[18px] bg-[var(--md-sys-color-surface-container-low)] p-6 text-sm leading-relaxed text-[var(--md-sys-color-on-surface)]">
                     {selectedOffer.outreach.bossGreeting}
                   </div>
+                  {/* One-click copy greeting & launch job platform */}
+                  <div className="flex flex-wrap items-center gap-1.5 rounded-2xl border border-[var(--md-sys-color-outline-variant)]/70 bg-white px-3.5 py-2.5 text-xs">
+                    <span className="font-medium text-[var(--md-sys-color-on-surface-variant)]">
+                      复制话术并直达：
+                    </span>
+                    {buildPlatformSearchLinks({
+                      company: selectedOffer.company,
+                      query: selectedOffer.role,
+                    })
+                      .slice(0, 5)
+                      .map((p) => (
+                        <button
+                          key={p.id}
+                          type="button"
+                          onClick={() => {
+                            void copyText(`boss-${selectedOffer.id}`, selectedOffer.outreach.bossGreeting);
+                            window.open(p.url, "_blank", "noopener,noreferrer");
+                          }}
+                          className="inline-flex items-center gap-0.5 rounded-full bg-[var(--md-sys-color-surface-container-low)] px-2.5 py-1 text-[11px] font-medium text-[var(--md-sys-color-on-surface)] transition-colors hover:bg-[var(--md-sys-color-primary-container)] hover:text-[var(--md-sys-color-on-primary-container)]"
+                        >
+                          <span>{p.name}</span>
+                          <span aria-hidden className="text-[10px] opacity-60">↗</span>
+                        </button>
+                      ))}
+                  </div>
                   {selectedOffer.outreach.greetingSteps &&
                     selectedOffer.outreach.greetingSteps.length > 0 && (
                       <div className="rounded-2xl border border-[var(--md-sys-color-outline-variant)]/70 bg-white p-4 text-xs leading-relaxed text-[var(--md-sys-color-on-surface-variant)]">
@@ -862,6 +935,29 @@ export function OfferHuntWorkspace({
                     <div className="whitespace-pre-line text-[13.5px] text-[var(--md-sys-color-on-surface-variant)]">
                       {selectedOffer.outreach.coldEmailBody}
                     </div>
+                  </div>
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-[var(--md-sys-color-outline-variant)]/70 bg-white px-4 py-2.5 text-xs">
+                    <span className="text-[var(--md-sys-color-on-surface-variant)]">
+                      建议附件命名：
+                      <strong className="font-medium text-[var(--md-sys-color-on-surface)]">
+                        {buildStandardResumeFilename({
+                          name: store.profile.name,
+                          role: selectedOffer.role,
+                          company: selectedOffer.company,
+                          education: store.profile.education,
+                        })}
+                        .pdf
+                      </strong>
+                    </span>
+                    <a
+                      href={buildMailtoUrl({
+                        subject: selectedOffer.outreach.coldEmailSubject,
+                        body: selectedOffer.outreach.coldEmailBody,
+                      })}
+                      className="inline-flex items-center gap-1 rounded-full bg-zinc-900 px-3 py-1 text-[11px] font-medium text-white transition-opacity hover:opacity-90"
+                    >
+                      唤起邮件客户端发送 ↗
+                    </a>
                   </div>
                   {selectedOffer.outreach.applySteps &&
                     selectedOffer.outreach.applySteps.length > 0 && (
