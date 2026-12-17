@@ -1,0 +1,231 @@
+import { createHash } from "node:crypto";
+import { getCloudflareContext } from "@opennextjs/cloudflare";
+import { appendFile, mkdir, readdir, readFile } from "node:fs/promises";
+import path from "node:path";
+import { usesR2Storage } from "@/lib/storage/db";
+
+export const ALLOWED_EVENT_NAMES = new Set([
+  "app_loaded",
+  "view_changed",
+  "auth_unlocked",
+  "sample_loaded",
+  "data_cleared",
+  "material_uploaded",
+  "material_note_added",
+  "mentor_started",
+  "mentor_completed",
+  "mentor_aborted",
+  "mentor_error",
+  "resume_started",
+  "resume_completed",
+  "resume_aborted",
+  "resume_error",
+  "resume_exported",
+  "hunt_started",
+  "hunt_completed",
+  "hunt_aborted",
+  "hunt_error",
+  "website_style_attempted",
+  "website_style_succeeded",
+  "website_style_failed",
+  "feedback_submitted",
+]);
+
+export interface TelemetryRecord {
+  ts: number;
+  date: string;
+  event: string;
+  widHash: string;
+  meta?: Record<string, string | number | boolean>;
+  feedback?: {
+    rating: "up" | "down" | "note";
+    context: string;
+    comment?: string;
+  };
+}
+
+interface R2TelemetryBucket {
+  put(key: string, value: string, options?: { httpMetadata?: { contentType?: string } }): Promise<unknown>;
+  list(options?: { prefix?: string; limit?: number }): Promise<{ objects: Array<{ key: string }> }>;
+  get(key: string): Promise<{ text(): Promise<string> } | null>;
+}
+
+const TELEMETRY_DIR = path.join(process.cwd(), ".offerhunt-data", "telemetry");
+
+function getR2Bucket(): R2TelemetryBucket {
+  const env = getCloudflareContext().env as unknown as { STORE_BUCKET?: R2TelemetryBucket };
+  if (!env.STORE_BUCKET) throw new Error("STORE_BUCKET 缺失");
+  return env.STORE_BUCKET;
+}
+
+export function hashWorkspaceId(workspaceId: string): string {
+  return createHash("sha256").update(`oh-tel:${workspaceId}`).digest("hex").slice(0, 12);
+}
+
+function formatDateKey(ts: number): string {
+  return new Date(ts).toISOString().slice(0, 10);
+}
+
+export function sanitizeMeta(
+  raw: unknown,
+): Record<string, string | number | boolean> | undefined {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+  const out: Record<string, string | number | boolean> = {};
+  let count = 0;
+  for (const [k, v] of Object.entries(raw)) {
+    if (count >= 10) break;
+    const key = k.trim().slice(0, 32);
+    if (!key) continue;
+    if (typeof v === "string") {
+      out[key] = v.trim().slice(0, 120);
+      count++;
+    } else if (typeof v === "number" && Number.isFinite(v)) {
+      out[key] = Math.round(v * 100) / 100;
+      count++;
+    } else if (typeof v === "boolean") {
+      out[key] = v;
+      count++;
+    }
+  }
+  return count > 0 ? out : undefined;
+}
+
+export async function recordTelemetryEvent(input: {
+  workspaceId: string;
+  event: string;
+  meta?: Record<string, string | number | boolean>;
+  feedback?: TelemetryRecord["feedback"];
+}): Promise<void> {
+  if (!ALLOWED_EVENT_NAMES.has(input.event)) return;
+  const ts = Date.now();
+  const date = formatDateKey(ts);
+  const record: TelemetryRecord = {
+    ts,
+    date,
+    event: input.event,
+    widHash: hashWorkspaceId(input.workspaceId),
+    ...(input.meta ? { meta: input.meta } : {}),
+    ...(input.feedback ? { feedback: input.feedback } : {}),
+  };
+
+  try {
+    if (usesR2Storage()) {
+      const rand = Math.random().toString(36).slice(2, 8);
+      const key = `telemetry/${date}/${ts}-${rand}.json`;
+      await getR2Bucket().put(key, JSON.stringify(record), {
+        httpMetadata: { contentType: "application/json; charset=utf-8" },
+      });
+    } else {
+      await mkdir(TELEMETRY_DIR, { recursive: true });
+      const filePath = path.join(TELEMETRY_DIR, `${date}.ndjson`);
+      await appendFile(filePath, `${JSON.stringify(record)}\n`, "utf-8");
+    }
+  } catch {
+    // Telemetry must never break user flows.
+  }
+}
+
+export async function summarizeTelemetry(days = 7): Promise<{
+  days: number;
+  totalEvents: number;
+  uniqueUsers: number;
+  eventCounts: Record<string, number>;
+  recentErrors: Array<{ ts: number; event: string; meta?: Record<string, string | number | boolean> }>;
+  feedbacks: Array<{
+    ts: number;
+    widHash: string;
+    rating: string;
+    context: string;
+    comment?: string;
+  }>;
+}> {
+  const records: TelemetryRecord[] = [];
+  const clampedDays = Math.min(30, Math.max(1, Math.floor(days)));
+  const cutoffDate = new Date(Date.now() - (clampedDays - 1) * 24 * 60 * 60 * 1000)
+    .toISOString()
+    .slice(0, 10);
+
+  if (usesR2Storage()) {
+    const bucket = getR2Bucket();
+    const dates: string[] = [];
+    for (let i = 0; i < clampedDays; i++) {
+      dates.push(formatDateKey(Date.now() - i * 24 * 60 * 60 * 1000));
+    }
+    for (const date of dates) {
+      const listed = await bucket.list({ prefix: `telemetry/${date}/`, limit: 500 });
+      for (const obj of listed.objects) {
+        const item = await bucket.get(obj.key);
+        if (!item) continue;
+        try {
+          records.push(JSON.parse(await item.text()) as TelemetryRecord);
+        } catch {
+          // ignore malformed entry
+        }
+      }
+    }
+  } else {
+    try {
+      const files = await readdir(TELEMETRY_DIR);
+      for (const file of files) {
+        if (!file.endsWith(".ndjson")) continue;
+        const datePart = file.slice(0, 10);
+        if (datePart < cutoffDate) continue;
+        const content = await readFile(path.join(TELEMETRY_DIR, file), "utf-8");
+        for (const line of content.split(/\r?\n/)) {
+          if (!line.trim()) continue;
+          try {
+            records.push(JSON.parse(line) as TelemetryRecord);
+          } catch {
+            // ignore malformed line
+          }
+        }
+      }
+    } catch {
+      // telemetry dir doesn't exist yet
+    }
+  }
+
+  const users = new Set<string>();
+  const eventCounts: Record<string, number> = {};
+  const recentErrors: Array<{
+    ts: number;
+    event: string;
+    meta?: Record<string, string | number | boolean>;
+  }> = [];
+  const feedbacks: Array<{
+    ts: number;
+    widHash: string;
+    rating: string;
+    context: string;
+    comment?: string;
+  }> = [];
+
+  for (const r of records) {
+    users.add(r.widHash);
+    eventCounts[r.event] = (eventCounts[r.event] ?? 0) + 1;
+    if (r.event.endsWith("_error") || r.event.endsWith("_failed")) {
+      recentErrors.push({ ts: r.ts, event: r.event, meta: r.meta });
+    }
+    if (r.event === "feedback_submitted" && r.feedback) {
+      feedbacks.push({
+        ts: r.ts,
+        widHash: r.widHash,
+        rating: r.feedback.rating,
+        context: r.feedback.context,
+        comment: r.feedback.comment,
+      });
+    }
+  }
+
+  recentErrors.sort((a, b) => b.ts - a.ts);
+  feedbacks.sort((a, b) => b.ts - a.ts);
+
+  return {
+    days: clampedDays,
+    totalEvents: records.length,
+    uniqueUsers: users.size,
+    eventCounts,
+    recentErrors: recentErrors.slice(0, 50),
+    feedbacks: feedbacks.slice(0, 100),
+  };
+}

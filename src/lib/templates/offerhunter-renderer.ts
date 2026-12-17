@@ -62,7 +62,9 @@ function resumeStyles(dna?: EmployerAestheticDNA) {
     @page { size:A4; margin:11mm }
     * { box-sizing:border-box }
     body { max-width:210mm; margin:0 auto; padding:11mm; color:#20242b; background:white; overflow-wrap:anywhere; font:10pt/${gap < 10 ? 1.38 : 1.5} "Segoe UI","PingFang SC","Noto Sans SC",system-ui,sans-serif; print-color-adjust:exact; -webkit-print-color-adjust:exact }
-    header { color:${ink}; background:${paper}; text-align:${design?.alignment ?? "left"}; padding:${paper.toLowerCase() === "#ffffff" ? `0 0 ${gap}px` : `${gap + 5}px ${gap + 9}px`}; border-radius:${radius}px; border-bottom:${rule} }
+    header { color:${ink}; background:${paper}; text-align:${design?.alignment ?? "left"}; padding:${paper.toLowerCase() === "#ffffff" ? `0 0 ${gap}px` : `${gap + 5}px ${gap + 9}px`}; border-radius:${radius}px; border-bottom:${rule}; display:flex; align-items:flex-start; justify-content:space-between; gap:18px }
+    header .header-main { flex:1; min-width:0 }
+    header .header-avatar { width:72px; height:88px; object-fit:cover; border-radius:${Math.min(12, Math.max(6, radius))}px; border:1px solid ${title}26; flex-shrink:0 }
     h1,h2,h4,.project-title { font-family:${family}${headingFont}; font-weight:${design?.headingWeight ?? 650}; margin:0; line-height:1.25 }
     h1 { font-size:${(design?.titleScale ?? 2) * 10}pt; letter-spacing:-.02em; margin-bottom:7px }
     header p { margin:4px 0 }
@@ -113,6 +115,11 @@ export function renderOfferHunterHtml(input: RenderResumeInput): string {
     )
     .join("\n");
 
+  const avatarHtml =
+    input.header.avatarUrl && input.header.avatarUrl.startsWith("data:image/")
+      ? `<img class="header-avatar" src="${escHtml(input.header.avatarUrl)}" alt="${escHtml(input.header.name)}" />`
+      : "";
+
   return `<!doctype html>
 <html lang="zh-CN">
 <head>
@@ -123,12 +130,15 @@ export function renderOfferHunterHtml(input: RenderResumeInput): string {
 </head>
 <body>
   <header>
-    <h1>${escHtml(input.header.name)}</h1>
-    <p class="highlight">${escHtml(input.header.highlight)}</p>
-    <p>${input.header.contact ? `${escHtml(input.header.contact)} ｜ ` : ""}<span class="profile">${escHtml(input.header.targetRole)}</span></p>
-    ${linksHtml ? `<p class="open-source">${linksHtml}</p>` : ""}
-    <p class="intro">${escHtml(input.header.oneLineIntro)}</p>
-    ${input.header.education ? `<p>${escHtml(input.header.education)}</p>` : ""}
+    <div class="header-main">
+      <h1>${escHtml(input.header.name)}</h1>
+      <p class="highlight">${escHtml(input.header.highlight)}</p>
+      <p>${input.header.contact ? `${escHtml(input.header.contact)} ｜ ` : ""}<span class="profile">${escHtml(input.header.targetRole)}</span></p>
+      ${linksHtml ? `<p class="open-source">${linksHtml}</p>` : ""}
+      <p class="intro">${escHtml(input.header.oneLineIntro)}</p>
+      ${input.header.education ? `<p>${escHtml(input.header.education)}</p>` : ""}
+    </div>
+    ${avatarHtml}
   </header>
   <main>
     <section>

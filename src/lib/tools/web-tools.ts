@@ -1,4 +1,3 @@
-import type { GhFindSnapshot } from "@/lib/storage/db";
 import type { VerifiableLinkAudit } from "@/lib/types";
 
 const USER_AGENT =
@@ -2658,6 +2657,140 @@ export async function employerSiteFromPosting(postingUrl: string): Promise<strin
   return "";
 }
 
+async function fetchTavilyOffers(query: string, limit: number): Promise<RawWebOffer[]> {
+  const apiKey = process.env.TAVILY_API_KEY?.trim();
+  if (!apiKey) return [];
+  try {
+    const res = await fetch("https://api.tavily.com/search", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      signal: AbortSignal.timeout(7000),
+      body: JSON.stringify({
+        api_key: apiKey,
+        query: `${query} hiring OR jobs OR careers OR 招聘 (site:jobs.ashbyhq.com OR site:boards.greenhouse.io OR site:jobs.lever.co OR site:ycombinator.com/companies OR careers)`,
+        search_depth: "basic",
+        max_results: Math.min(10, Math.max(4, limit)),
+      }),
+    });
+    if (!res.ok) return [];
+    const data = (await res.json()) as {
+      results?: Array<{ title?: string; url?: string; content?: string }>;
+    };
+    const out: RawWebOffer[] = [];
+    for (const item of data.results ?? []) {
+      const url = (item.url ?? "").trim();
+      const title = (item.title ?? "").trim();
+      if (!url || !title || !/^https?:\/\//i.test(url)) continue;
+      let hostname = "";
+      try {
+        hostname = new URL(url).hostname.replace(/^www\./, "");
+      } catch {
+        continue;
+      }
+      const isJobBoard = /greenhouse|lever|ashbyhq|workable|smartrecruiters|breezy|ycombinator|jobs\.|careers\./i.test(
+        url,
+      );
+      const companyGuess =
+        title.split(/[-|｜@–—:：]/).at(-1)?.trim().slice(0, 32) ||
+        hostname.split(".")[0] ||
+        "目标公司";
+      out.push({
+        company: companyGuess,
+        role: title.split(/[-|｜@–—]/)[0]?.trim().slice(0, 64) || query,
+        location: "",
+        sourceKind: isJobBoard ? "posting" : "lead",
+        source: `Tavily (${hostname})`,
+        sourceUrl: url,
+        companyUrl: isJobBoard ? "" : `https://${hostname}`,
+        snippet: (item.content ?? "").trim().slice(0, 420),
+        tags: [query, "Tavily Web Search"],
+      });
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+async function fetchSearxngOffers(query: string, limit: number): Promise<RawWebOffer[]> {
+  const base = process.env.SEARXNG_URL?.trim().replace(/\/+$/, "");
+  if (!base) return [];
+  try {
+    const searchUrl = `${base}/search?q=${encodeURIComponent(
+      `${query} jobs OR careers OR 招聘`,
+    )}&format=json&language=auto`;
+    const res = await fetchWithTimeout(searchUrl, 6500);
+    if (!res.ok) return [];
+    const data = (await res.json()) as {
+      results?: Array<{ title?: string; url?: string; content?: string }>;
+    };
+    const out: RawWebOffer[] = [];
+    for (const item of (data.results ?? []).slice(0, Math.min(10, Math.max(4, limit)))) {
+      const url = (item.url ?? "").trim();
+      const title = (item.title ?? "").trim();
+      if (!url || !title || !/^https?:\/\//i.test(url)) continue;
+      let hostname = "";
+      try {
+        hostname = new URL(url).hostname.replace(/^www\./, "");
+      } catch {
+        continue;
+      }
+      const isJobBoard = /greenhouse|lever|ashbyhq|workable|jobs\.|careers\.|zhaopin|boss|lagou/i.test(
+        url,
+      );
+      const companyGuess =
+        title.split(/[-|｜@–—:：]/).at(-1)?.trim().slice(0, 32) ||
+        hostname.split(".")[0] ||
+        "目标公司";
+      out.push({
+        company: companyGuess,
+        role: title.split(/[-|｜@–—]/)[0]?.trim().slice(0, 64) || query,
+        location: "",
+        sourceKind: isJobBoard ? "posting" : "lead",
+        source: `SearXNG (${hostname})`,
+        sourceUrl: url,
+        companyUrl: isJobBoard ? "" : `https://${hostname}`,
+        snippet: (item.content ?? "").trim().slice(0, 420),
+        tags: [query, "SearXNG Meta-Search"],
+      });
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+async function enrichShortPostingSnippets(offers: RawWebOffer[]): Promise<RawWebOffer[]> {
+  const toEnrich = offers
+    .filter(
+      (o) =>
+        o.sourceKind === "posting" &&
+        o.snippet.length < 180 &&
+        /^https:\/\//i.test(o.sourceUrl),
+    )
+    .slice(0, 3);
+  if (toEnrich.length === 0) return offers;
+
+  await Promise.allSettled(
+    toEnrich.map(async (offer) => {
+      try {
+        const res = await fetchWithTimeout(`https://r.jina.ai/${offer.sourceUrl}`, 4500);
+        if (!res.ok) return;
+        const text = (await res.text())
+          .replace(/\s+/g, " ")
+          .trim()
+          .slice(0, 600);
+        if (text.length > offer.snippet.length + 40) {
+          offer.snippet = text;
+        }
+      } catch {
+        // Keep original snippet if Jina Reader is unavailable
+      }
+    }),
+  );
+  return offers;
+}
+
 export async function searchInternetOffers(params: {
   query: string;
   targetCompanies?: string[];
@@ -2722,16 +2855,21 @@ export async function searchInternetOffers(params: {
     "weworkremotely.com/remote-jobs.rss",
   );
   if (scale !== "startup") sourcesTried.push("greenhouse.io/job-boards");
+  if (process.env.TAVILY_API_KEY?.trim()) sourcesTried.push("tavily.com/search");
+  if (process.env.SEARXNG_URL?.trim()) sourcesTried.push("searxng/meta-search");
 
-  const [primaryRemotive, arbeitnow, remoteok, jobicy, himalayas, wwr, greenhouse] = await Promise.all([
-    fetchRemotiveOffers(plan.englishQueries[0] ?? plan.originalQuery, plan.filterTerms, fetchLimit),
-    fetchArbeitnowOffers(plan.filterTerms, fetchLimit),
-    fetchRemoteOkOffers(plan.filterTerms, fetchLimit),
-    fetchJobicyOffers(plan.filterTerms, fetchLimit),
-    fetchHimalayasOffers(plan.filterTerms, fetchLimit),
-    fetchWwrOffers(plan.filterTerms, fetchLimit),
-    fetchGreenhouseOffers(plan.filterTerms, fetchLimit, scale),
-  ]);
+  const [primaryRemotive, arbeitnow, remoteok, jobicy, himalayas, wwr, greenhouse, tavily, searxng] =
+    await Promise.all([
+      fetchRemotiveOffers(plan.englishQueries[0] ?? plan.originalQuery, plan.filterTerms, fetchLimit),
+      fetchArbeitnowOffers(plan.filterTerms, fetchLimit),
+      fetchRemoteOkOffers(plan.filterTerms, fetchLimit),
+      fetchJobicyOffers(plan.filterTerms, fetchLimit),
+      fetchHimalayasOffers(plan.filterTerms, fetchLimit),
+      fetchWwrOffers(plan.filterTerms, fetchLimit),
+      fetchGreenhouseOffers(plan.filterTerms, fetchLimit, scale),
+      fetchTavilyOffers(plan.originalQuery, fetchLimit),
+      fetchSearxngOffers(plan.originalQuery, fetchLimit),
+    ]);
   const remotive =
     primaryRemotive.length > 0 || !plan.englishQueries[1]
       ? primaryRemotive
@@ -2740,6 +2878,8 @@ export async function searchInternetOffers(params: {
   const allowedSizes =
     scale === "startup" ? ["早期创业", "精品小厂"] : scale === "bigtech" ? ["独角兽", "大厂"] : null;
   const liveOffers = [
+    ...tavily,
+    ...searxng,
     ...remotive,
     ...arbeitnow,
     ...remoteok,
@@ -2765,11 +2905,13 @@ export async function searchInternetOffers(params: {
   const candidates = [...results, ...liveOffers, ...indie, ...large].filter(
     (offer) => offer.source === "Direct Company Target" || asksSenior || !seniorPattern.test(offer.role),
   );
-  const offers = selectDiverseOffers(candidates, {
-    limit,
-    excludeCompanies,
-    salt,
-  });
+  const offers = await enrichShortPostingSnippets(
+    selectDiverseOffers(candidates, {
+      limit,
+      excludeCompanies,
+      salt,
+    }),
+  );
 
   return {
     offers,
@@ -2783,110 +2925,4 @@ function hashString(s: string): number {
   let h = 0;
   for (let i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) >>> 0;
   return h;
-}
-
-function scoreToGhFindRank(score: number): string {
-  if (score >= 90) return "大乘";
-  if (score >= 80) return "合体";
-  if (score >= 70) return "炼虚";
-  if (score >= 60) return "化神";
-  if (score >= 50) return "元婴";
-  if (score >= 40) return "金丹";
-  if (score >= 30) return "筑基";
-  return "练气";
-}
-
-/**
- * Fetches deterministic developer score from FindAny/ghfind (https://ghfind.com/api/score/{username}),
- * with graceful fallback to public GitHub profile metadata if Cloudflare blocks server fetch.
- */
-export async function fetchGhFindProfile(rawUsername: string): Promise<GhFindSnapshot> {
-  const username = rawUsername
-    .trim()
-    .replace(/^https?:\/\/(www\.)?github\.com\//i, "")
-    .replace(/^@/, "")
-    .split("/")[0]
-    ?.trim();
-
-  if (!username) {
-    return {
-      username: "",
-      score: null,
-      rank: "未提供",
-      summary: "未提供有效的 GitHub 用户名",
-      profileUrl: "",
-      fetchedAt: Date.now(),
-    };
-  }
-
-  // 1. Try ghfind.com deterministic scoring REST API
-  try {
-    const res = await fetchWithTimeout(
-      `https://ghfind.com/api/score/${encodeURIComponent(username)}`,
-      6000,
-    );
-    if (res.ok) {
-      const ct = res.headers.get("content-type") ?? "";
-      if (ct.includes("application/json")) {
-        const data = (await res.json()) as {
-          score?: number;
-          totalScore?: number;
-          rank?: string;
-          tier?: string;
-          level?: number;
-          flags?: string[];
-        };
-        const numeric =
-          typeof data.score === "number"
-            ? Math.round(data.score)
-            : typeof data.totalScore === "number"
-              ? Math.round(data.totalScore)
-              : null;
-        const rank =
-          data.rank || data.tier || (numeric !== null ? scoreToGhFindRank(numeric) : "已扫描");
-        return {
-          username,
-          score: numeric,
-          rank,
-          summary:
-            numeric !== null
-              ? `ghfind 确定性评分 ${numeric}/100（${rank}）`
-              : `ghfind 已返回公开档案（${rank}）`,
-          profileUrl: `https://ghfind.com/u/${username}`,
-          fetchedAt: Date.now(),
-        };
-      }
-    }
-  } catch {
-    // Fallback to GitHub public profile
-  }
-
-  // 2. Fallback: GitHub public profile HTML/API
-  try {
-    const res = await fetchWithTimeout(`https://github.com/${encodeURIComponent(username)}`, 5500);
-    if (res.ok) {
-      const html = await res.text();
-      const repoMatch = html.match(/Repositories[\s\S]{0,160}?Counter[^>]*>(\d+)/i);
-      const repos = repoMatch ? Number(repoMatch[1]) : 0;
-      return {
-        username,
-        score: null,
-        rank: repos >= 15 ? "活跃开源" : repos > 0 ? "公开可见" : "空仓预警",
-        summary: `GitHub 主页公开可达（约 ${repos} 个公开仓库，可前往 ghfind.com/u/${username} 查看完整评分）`,
-        profileUrl: `https://ghfind.com/u/${username}`,
-        fetchedAt: Date.now(),
-      };
-    }
-  } catch {
-    // ignore
-  }
-
-  return {
-    username,
-    score: null,
-    rank: "待核验",
-    summary: `暂未能直连 ghfind/GitHub（可手动访问 ghfind.com/u/${username}）`,
-    profileUrl: `https://ghfind.com/u/${username}`,
-    fetchedAt: Date.now(),
-  };
 }

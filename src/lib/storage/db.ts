@@ -7,7 +7,18 @@ import type { EvidenceSnapshot } from "@/lib/resume-evidence";
 import type { BatchApplyPlaybook, CritiqueRedFlag, DiscoveredOfferPackage } from "@/lib/types";
 
 export type OfferStage = "saved" | "greeted" | "applied" | "interview" | "offer";
-export type MaterialFormat = "pdf" | "docx" | "md" | "txt" | "tex" | "html" | "note";
+export type MaterialFormat =
+  | "pdf"
+  | "docx"
+  | "md"
+  | "txt"
+  | "tex"
+  | "html"
+  | "rtf"
+  | "csv"
+  | "json"
+  | "image"
+  | "note";
 
 export interface MaterialItem {
   id: string;
@@ -15,6 +26,7 @@ export interface MaterialItem {
   format: MaterialFormat;
   sizeBytes: number;
   extractedText: string;
+  dataUrl?: string;
   enabled: boolean;
   addedAt: number;
 }
@@ -39,26 +51,16 @@ export interface ProfileFact {
   addedAt: number;
 }
 
-export interface GhFindSnapshot {
-  username: string;
-  score: number | null;
-  rank: string;
-  summary: string;
-  profileUrl: string;
-  fetchedAt: number;
-}
-
 export interface UserProfile {
   name: string;
   contact: string;
   education: string;
-  githubHandle: string;
+  avatarUrl?: string;
   targetRoles: string[];
   links: Array<{ label: string; url: string; reachable?: boolean }>;
   skills: string[];
   experiences: ProfileExperience[];
   facts: ProfileFact[];
-  ghfind: GhFindSnapshot | null;
   completeness: number;
   missingSlots: string[];
   updatedAt: number;
@@ -81,6 +83,9 @@ export interface GeneratedResumeRecord {
   targetRole: string;
   targetJd?: string;
   style: "offerhunter" | "minimal" | "academic";
+  visualBrief?: string;
+  customCss?: string;
+  designNote?: string;
   highlight: string;
   html: string;
   markdown: string;
@@ -90,6 +95,8 @@ export interface GeneratedResumeRecord {
 
 export interface StoredOfferRecord extends DiscoveredOfferPackage {
   evidence?: EvidenceSnapshot;
+  /** False when discovered in Free/Pro mode before user manually triggers generation. */
+  packageReady?: boolean;
   stage: OfferStage;
   notes: string;
   savedAt: number;
@@ -106,11 +113,25 @@ export interface OfferHuntDatabase {
   latestPlaybook: BatchApplyPlaybook | null;
 }
 
-const DATA_DIR = path.join(process.cwd(), ".offerhunt-data");
-const DB_PATH = path.join(DATA_DIR, "store.json");
+const DATA_DIR = path.join(process.cwd(), ".offerhunt-data", "workspaces");
 const STORE_REVALIDATE_MS = process.env.NODE_ENV === "production" ? 10 : 0;
-const R2_STORE_KEY = "store.json";
-export const STORE_CACHE_TAG = "offerhunt-store";
+const WORKSPACE_ID_RE = /^[a-z0-9]{16,64}$/;
+const MAX_CACHED_WORKSPACES = 64;
+
+function assertWorkspaceId(workspaceId: string): string {
+  if (!WORKSPACE_ID_RE.test(workspaceId)) {
+    throw new Error("无效的工作区标识。");
+  }
+  return workspaceId;
+}
+
+function getLocalDbPath(workspaceId: string): string {
+  return path.join(DATA_DIR, assertWorkspaceId(workspaceId), "store.json");
+}
+
+function getR2StoreKey(workspaceId: string): string {
+  return `workspaces/${assertWorkspaceId(workspaceId)}/store.json`;
+}
 
 interface R2ObjectLike {
   etag: string;
@@ -128,6 +149,7 @@ interface R2BucketLike {
       onlyIf?: { etagMatches?: string; etagDoesNotMatch?: string };
     },
   ): Promise<{ etag: string } | null>;
+  delete(key: string): Promise<void>;
 }
 
 export function usesR2Storage(): boolean {
@@ -143,20 +165,6 @@ function getR2Bucket(): R2BucketLike {
   return env.STORE_BUCKET;
 }
 
-interface WorkersCacheControl {
-  purge(options: { tags?: string[]; pathPrefixes?: string[] }): Promise<unknown>;
-}
-
-async function purgeStoreEdgeCache(): Promise<void> {
-  if (!usesR2Storage()) return;
-  try {
-    const ctx = getCloudflareContext().ctx as unknown as { cache?: WorkersCacheControl };
-    await ctx.cache?.purge({ tags: [STORE_CACHE_TAG] });
-  } catch {
-    // Local preview lacks Workers Caching; the TTL still bounds any stale copy.
-  }
-}
-
 export interface StoreSnapshot {
   fingerprint: string;
   db: OfferHuntDatabase;
@@ -164,21 +172,37 @@ export interface StoreSnapshot {
   etag: string;
 }
 
-interface StoreCacheState {
+interface WorkspaceCacheEntry {
   snapshot: StoreSnapshot | null;
   pending: { promise: Promise<StoreSnapshot> } | null;
   lastCheckedAt: number;
+}
+
+interface StoreCacheState {
+  byWorkspace: Map<string, WorkspaceCacheEntry>;
   snapshotsByDb: WeakMap<OfferHuntDatabase, StoreSnapshot>;
 }
 
 function getStoreCache(): StoreCacheState {
   const holder = globalThis as typeof globalThis & { __offerhuntStoreCache?: StoreCacheState };
   return (holder.__offerhuntStoreCache ??= {
-    snapshot: null,
-    pending: null,
-    lastCheckedAt: 0,
+    byWorkspace: new Map(),
     snapshotsByDb: new WeakMap(),
   });
+}
+
+function getWorkspaceCache(workspaceId: string): WorkspaceCacheEntry {
+  const cache = getStoreCache();
+  let entry = cache.byWorkspace.get(workspaceId);
+  if (!entry) {
+    if (cache.byWorkspace.size >= MAX_CACHED_WORKSPACES) {
+      const oldestKey = cache.byWorkspace.keys().next().value;
+      if (oldestKey) cache.byWorkspace.delete(oldestKey);
+    }
+    entry = { snapshot: null, pending: null, lastCheckedAt: 0 };
+    cache.byWorkspace.set(workspaceId, entry);
+  }
+  return entry;
 }
 
 export function computeProfileCompleteness(p: UserProfile): {
@@ -197,8 +221,8 @@ export function computeProfileCompleteness(p: UserProfile): {
   if (p.education.trim()) score += 8;
   else missing.push("教育背景");
 
-  if (p.links.length > 0 || p.githubHandle.trim()) score += 14;
-  else missing.push("GitHub 或公开作品链接");
+  if (p.links.length > 0) score += 14;
+  else missing.push("公开作品或主页链接");
 
   if (p.skills.length >= 3) score += 10;
   else missing.push("核心技能栈");
@@ -232,15 +256,13 @@ function createEmptyDatabase(): OfferHuntDatabase {
     name: "",
     contact: "",
     education: "",
-    githubHandle: "",
     targetRoles: [],
     links: [],
     skills: [],
     experiences: [],
     facts: [],
-    ghfind: null,
     completeness: 0,
-    missingSlots: ["上传简历/素材或直接聊天", "GitHub 或作品链接", "至少 1 段 STAR 经历"],
+    missingSlots: ["上传简历/素材或直接聊天", "公开作品或主页链接", "至少 1 段 STAR 经历"],
     updatedAt: now,
   };
   return {
@@ -260,14 +282,24 @@ interface StoreLockState {
   tmpCounter: number;
 }
 
-function getStoreLock(): StoreLockState {
-  const holder = globalThis as typeof globalThis & { __offerhuntStoreLock?: StoreLockState };
-  return (holder.__offerhuntStoreLock ??= {
-    readers: 0,
-    writer: false,
-    waiters: [],
-    tmpCounter: 0,
-  });
+function getStoreLock(workspaceId: string): StoreLockState {
+  const holder = globalThis as typeof globalThis & {
+    __offerhuntStoreLocks?: Map<string, StoreLockState>;
+  };
+  const locks = (holder.__offerhuntStoreLocks ??= new Map());
+  let lock = locks.get(workspaceId);
+  if (!lock) {
+    if (locks.size > MAX_CACHED_WORKSPACES * 2) {
+      for (const [key, item] of locks) {
+        if (!item.writer && item.readers === 0 && item.waiters.length === 0) {
+          locks.delete(key);
+        }
+      }
+    }
+    lock = { readers: 0, writer: false, waiters: [], tmpCounter: 0 };
+    locks.set(workspaceId, lock);
+  }
+  return lock;
 }
 
 function pumpStoreLock(lock: StoreLockState): void {
@@ -290,8 +322,8 @@ function pumpStoreLock(lock: StoreLockState): void {
   }
 }
 
-function acquireStoreLock(type: "read" | "write"): Promise<() => void> {
-  const lock = getStoreLock();
+function acquireStoreLock(workspaceId: string, type: "read" | "write"): Promise<() => void> {
+  const lock = getStoreLock(workspaceId);
   return new Promise((resolve) => {
     lock.waiters.push({ type, resolve });
     pumpStoreLock(lock);
@@ -306,14 +338,14 @@ function freezeStore<T>(value: T): T {
   return value;
 }
 
-async function storeFingerprint(): Promise<string> {
+async function storeFingerprint(workspaceId: string): Promise<string> {
   if (usesR2Storage()) {
     const bucket = getR2Bucket();
-    const head = await bucket.head(R2_STORE_KEY);
+    const head = await bucket.head(getR2StoreKey(workspaceId));
     return head?.etag ?? "missing";
   }
   try {
-    const info = await stat(DB_PATH, { bigint: true });
+    const info = await stat(getLocalDbPath(workspaceId), { bigint: true });
     return `${info.dev}:${info.ino}:${info.size}:${info.mtimeNs}:${info.ctimeNs}`;
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code === "ENOENT") return "missing";
@@ -334,14 +366,18 @@ function createSnapshot(db: OfferHuntDatabase, raw: string, fingerprint: string)
   return snapshot;
 }
 
-function publishSnapshot(snapshot: StoreSnapshot): void {
-  const cache = getStoreCache();
+function publishSnapshot(workspaceId: string, snapshot: StoreSnapshot): void {
+  const cache = getWorkspaceCache(workspaceId);
   cache.snapshot = snapshot;
   cache.lastCheckedAt = Date.now();
   cache.pending = null;
 }
 
-async function persistRaw(raw: string, expectedFingerprint?: string): Promise<string | null> {
+async function persistRaw(
+  workspaceId: string,
+  raw: string,
+  expectedFingerprint?: string,
+): Promise<string | null> {
   if (usesR2Storage()) {
     const bucket = getR2Bucket();
     const onlyIf =
@@ -350,22 +386,22 @@ async function persistRaw(raw: string, expectedFingerprint?: string): Promise<st
         : expectedFingerprint === "missing"
           ? { etagDoesNotMatch: "*" }
           : { etagMatches: expectedFingerprint };
-    const result = await bucket.put(R2_STORE_KEY, raw, {
+    const result = await bucket.put(getR2StoreKey(workspaceId), raw, {
       httpMetadata: { contentType: "application/json; charset=utf-8" },
       ...(onlyIf ? { onlyIf } : {}),
     });
     if (!result) return null;
-    await purgeStoreEdgeCache();
     return result.etag;
   }
-  const lock = getStoreLock();
-  await mkdir(DATA_DIR, { recursive: true });
-  const tmpPath = `${DB_PATH}.${process.pid}.${++lock.tmpCounter}.tmp`;
+  const lock = getStoreLock(workspaceId);
+  const dbPath = getLocalDbPath(workspaceId);
+  await mkdir(path.dirname(dbPath), { recursive: true });
+  const tmpPath = `${dbPath}.${process.pid}.${++lock.tmpCounter}.tmp`;
   try {
     await writeFile(tmpPath, raw, "utf-8");
     for (let attempt = 0; ; attempt++) {
       try {
-        await rename(tmpPath, DB_PATH);
+        await rename(tmpPath, dbPath);
         break;
       } catch (err) {
         const code = (err as NodeJS.ErrnoException).code;
@@ -373,7 +409,7 @@ async function persistRaw(raw: string, expectedFingerprint?: string): Promise<st
         await delay(15 * (attempt + 1));
       }
     }
-    return await storeFingerprint();
+    return await storeFingerprint(workspaceId);
   } catch (err) {
     await unlink(tmpPath).catch(() => undefined);
     throw err;
@@ -381,14 +417,6 @@ async function persistRaw(raw: string, expectedFingerprint?: string): Promise<st
 }
 
 export function sanitizeProfile(p: UserProfile): UserProfile {
-  const cleanHandle =
-    (p.githubHandle ?? "")
-      .trim()
-      .replace(/^https?:\/\/(www\.)?github\.com\//i, "")
-      .replace(/^@/, "")
-      .split(/[\s(（/]/)[0]
-      ?.replace(/[^a-zA-Z0-9-]/g, "") ?? "";
-
   const cleanSkills = [...new Set(p.skills ?? [])]
     .map((s) => s.trim())
     .filter((s) => s.length >= 2 && s.length <= 16 && !/^[(（]|待验证|待补齐|不可/.test(s))
@@ -396,7 +424,6 @@ export function sanitizeProfile(p: UserProfile): UserProfile {
 
   return {
     ...p,
-    githubHandle: cleanHandle,
     skills: cleanSkills,
   };
 }
@@ -425,13 +452,16 @@ function parseStore(raw: string): OfferHuntDatabase {
   };
 }
 
-async function loadSnapshotFromDisk(fingerprint: string): Promise<StoreSnapshot> {
+async function loadSnapshotFromDisk(
+  workspaceId: string,
+  fingerprint: string,
+): Promise<StoreSnapshot> {
   let db: OfferHuntDatabase;
   if (usesR2Storage()) {
     if (fingerprint === "missing") {
       db = createEmptyDatabase();
     } else {
-      const object = await getR2Bucket().get(R2_STORE_KEY);
+      const object = await getR2Bucket().get(getR2StoreKey(workspaceId));
       if (object) {
         db = parseStore(await object.text());
         fingerprint = object.etag;
@@ -444,7 +474,9 @@ async function loadSnapshotFromDisk(fingerprint: string): Promise<StoreSnapshot>
   }
   try {
     db =
-      fingerprint === "missing" ? createEmptyDatabase() : parseStore(await readFile(DB_PATH, "utf-8"));
+      fingerprint === "missing"
+        ? createEmptyDatabase()
+        : parseStore(await readFile(getLocalDbPath(workspaceId), "utf-8"));
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
     fingerprint = "missing";
@@ -455,8 +487,8 @@ async function loadSnapshotFromDisk(fingerprint: string): Promise<StoreSnapshot>
 
 // Callers hold the store read/write lock. Stat throttling only delays external
 // file edits; writes made through updateStore publish immediately.
-async function loadLatestSnapshot(force = false): Promise<StoreSnapshot> {
-  const cache = getStoreCache();
+async function loadLatestSnapshot(workspaceId: string, force = false): Promise<StoreSnapshot> {
+  const cache = getWorkspaceCache(workspaceId);
   const cached = cache.snapshot;
   if (
     !force &&
@@ -469,33 +501,36 @@ async function loadLatestSnapshot(force = false): Promise<StoreSnapshot> {
   if (!force && cache.pending) return cache.pending.promise;
 
   const pending = (async () => {
-    const existing = getStoreCache().snapshot;
+    const existing = getWorkspaceCache(workspaceId).snapshot;
     if (usesR2Storage() && (!existing || force)) {
-      const snapshot = await loadSnapshotFromDisk("unknown");
-      publishSnapshot(snapshot);
+      const snapshot = await loadSnapshotFromDisk(workspaceId, "unknown");
+      publishSnapshot(workspaceId, snapshot);
       return snapshot;
     }
-    const fingerprint = await storeFingerprint();
+    const fingerprint = await storeFingerprint(workspaceId);
     if (existing?.fingerprint === fingerprint) {
-      getStoreCache().lastCheckedAt = Date.now();
+      getWorkspaceCache(workspaceId).lastCheckedAt = Date.now();
       return existing;
     }
-    const snapshot = await loadSnapshotFromDisk(fingerprint);
-    publishSnapshot(snapshot);
+    const snapshot = await loadSnapshotFromDisk(workspaceId, fingerprint);
+    publishSnapshot(workspaceId, snapshot);
     return snapshot;
   })();
   cache.pending = { promise: pending };
   try {
     return await pending;
   } finally {
-    if (getStoreCache().pending?.promise === pending) getStoreCache().pending = null;
+    if (getWorkspaceCache(workspaceId).pending?.promise === pending) {
+      getWorkspaceCache(workspaceId).pending = null;
+    }
   }
 }
 
-export async function getStoreSnapshot(): Promise<StoreSnapshot> {
-  const release = await acquireStoreLock("read");
+export async function getStoreSnapshot(workspaceId: string): Promise<StoreSnapshot> {
+  const id = assertWorkspaceId(workspaceId);
+  const release = await acquireStoreLock(id, "read");
   try {
-    return await loadLatestSnapshot();
+    return await loadLatestSnapshot(id);
   } finally {
     release();
   }
@@ -505,30 +540,34 @@ export function getStoreSnapshotForDb(db: OfferHuntDatabase): StoreSnapshot | un
   return getStoreCache().snapshotsByDb.get(db);
 }
 
-export async function readStore(): Promise<OfferHuntDatabase> {
-  return (await getStoreSnapshot()).db;
+export async function readStore(workspaceId: string): Promise<OfferHuntDatabase> {
+  return (await getStoreSnapshot(workspaceId)).db;
 }
 
-export async function writeStore(db: OfferHuntDatabase): Promise<void> {
-  const release = await acquireStoreLock("write");
+export async function writeStore(workspaceId: string, db: OfferHuntDatabase): Promise<void> {
+  const id = assertWorkspaceId(workspaceId);
+  const release = await acquireStoreLock(id, "write");
   try {
     const raw = JSON.stringify(db);
-    const fingerprint = await persistRaw(raw);
+    const fingerprint = await persistRaw(id, raw);
     if (fingerprint === null) throw new Error("档案正在被其他请求更新，请重试。");
-    publishSnapshot(createSnapshot(parseStore(raw), raw, fingerprint));
+    publishSnapshot(id, createSnapshot(parseStore(raw), raw, fingerprint));
   } finally {
     release();
   }
 }
 
 export async function updateStore(
+  workspaceId: string,
   mutator: (db: OfferHuntDatabase) => OfferHuntDatabase | void,
 ): Promise<OfferHuntDatabase> {
-  const release = await acquireStoreLock("write");
+  const id = assertWorkspaceId(workspaceId);
+  const release = await acquireStoreLock(id, "write");
   try {
     for (let attempt = 0; attempt < 4; attempt++) {
-      const cachedForWrite = attempt === 0 && usesR2Storage() ? getStoreCache().snapshot : null;
-      const current = cachedForWrite ?? (await loadLatestSnapshot(attempt > 0));
+      const cachedForWrite =
+        attempt === 0 && usesR2Storage() ? getWorkspaceCache(id).snapshot : null;
+      const current = cachedForWrite ?? (await loadLatestSnapshot(id, attempt > 0));
       const draft = structuredClone(current.db) as OfferHuntDatabase;
       const next = mutator(draft) ?? draft;
       next.profile = sanitizeProfile(next.profile);
@@ -537,13 +576,33 @@ export async function updateStore(
       next.profile.missingSlots = missingSlots;
       next.profile.updatedAt = Date.now();
       const raw = JSON.stringify(next);
-      const fingerprint = await persistRaw(raw, current.fingerprint);
+      const fingerprint = await persistRaw(id, raw, current.fingerprint);
       if (fingerprint === null) continue;
       const snapshot = createSnapshot(next, raw, fingerprint);
-      publishSnapshot(snapshot);
+      publishSnapshot(id, snapshot);
       return snapshot.db;
     }
     throw new Error("档案正在被其他请求更新，请重试。");
+  } finally {
+    release();
+  }
+}
+
+export async function deleteStore(workspaceId: string): Promise<OfferHuntDatabase> {
+  const id = assertWorkspaceId(workspaceId);
+  const release = await acquireStoreLock(id, "write");
+  try {
+    if (usesR2Storage()) {
+      await getR2Bucket().delete(getR2StoreKey(id));
+    } else {
+      await unlink(getLocalDbPath(id)).catch((err) => {
+        if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
+      });
+    }
+    const empty = createEmptyDatabase();
+    const snapshot = createSnapshot(empty, JSON.stringify(empty), "missing");
+    publishSnapshot(id, snapshot);
+    return snapshot.db;
   } finally {
     release();
   }

@@ -2,19 +2,36 @@
 
 import { useEffect, useRef, useState } from "react";
 import { MaterialVaultPanel } from "@/components/app/MaterialVaultPanel";
-import { applyStoreMutation, type StoreMutationResult } from "@/lib/store-mutations";
+import { TactileStepSlider, type StepSliderOption } from "@/components/ui/TactileStepSlider";
 import {
   ChevronDown,
   CornerDownLeft,
   Plus,
   ArrowUp,
   Paperclip,
-  Trash2,
   ArrowUpRight,
+  Loader2,
+  Check,
 } from "lucide-react";
 import { streamPostSse } from "@/lib/sse";
 import type { MentorMessage, OfferHuntDatabase, ProfileExperience } from "@/lib/storage/db";
+import { trackEvent } from "@/lib/telemetry/client";
 import type { ProgressStepEvent, RunSummary } from "@/lib/types";
+
+type MentorTone = "mild" | "sharp" | "roast";
+
+const MENTOR_TONES: readonly StepSliderOption<MentorTone>[] = [
+  { id: "mild", label: "温和引导", emoji: "🍵", hint: "耐心鼓励，手把手拆解经历" },
+  { id: "sharp", label: "犀利面试官", emoji: "🎯", hint: "直击硬伤，专注挖掘高信号亮点" },
+  { id: "roast", label: "魔鬼压面", emoji: "🌶️", hint: "模拟大厂压力面，专挑最难顶的追问" },
+];
+
+function profileRankBadge(completeness: number): { emoji: string; label: string } {
+  if (completeness >= 85) return { emoji: "🏆", label: "Offer 磁铁" };
+  if (completeness >= 60) return { emoji: "⚡", label: "可以约面" };
+  if (completeness >= 25) return { emoji: "🌱", label: "初具雏形" };
+  return { emoji: "🥚", label: "空白画布" };
+}
 
 interface ProfileMentorViewProps {
   store: OfferHuntDatabase;
@@ -217,17 +234,24 @@ function Review({
 export function ProfileMentorView({ store, onStoreUpdated, onGoToBuilder }: ProfileMentorViewProps) {
   const [leftTab, setLeftTab] = useState<"profile" | "materials">("profile");
   const [showReview, setShowReview] = useState(true);
-  const [showHistory, setShowHistory] = useState(false);
   const [uploading, setUploading] = useState(false);
+  const [draggingOver, setDraggingOver] = useState(false);
+  const dragDepthRef = useRef(0);
   const [message, setMessage] = useState("");
+  const [tone, setTone] = useState<MentorTone>("sharp");
+  const [tonePopoverOpen, setTonePopoverOpen] = useState(false);
+  const tonePopoverRef = useRef<HTMLDivElement>(null);
   const [answeringQuestion, setAnsweringQuestion] = useState<string | null>(null);
-  const [githubInput, setGithubInput] = useState(store.profile.githubHandle || "");
   const [running, setRunning] = useState(false);
-  const [latestStep, setLatestStep] = useState<ProgressStepEvent>();
+  const [elapsedSec, setElapsedSec] = useState(0);
+  const [pendingUserText, setPendingUserText] = useState<string | null>(null);
+  const [traceSteps, setTraceSteps] = useState<ProgressStepEvent[]>([]);
   const [error, setError] = useState<string | null>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const quickFileRef = useRef<HTMLInputElement>(null);
   const conversation = useRef<HTMLDivElement>(null);
+  const abortRef = useRef<AbortController | null>(null);
+  const [loadingSample, setLoadingSample] = useState(false);
 
   const { profile, materials, dialog } = store;
   const enabledMatCount = materials.filter((m) => m.enabled).length;
@@ -235,14 +259,58 @@ export function ProfileMentorView({ store, onStoreUpdated, onGoToBuilder }: Prof
   const linkChips = profile.links.filter((l) => l.url?.trim()).map(formatLinkChip);
 
   useEffect(() => {
-    setGithubInput(store.profile.githubHandle || "");
-  }, [store.profile.githubHandle]);
+    if (!tonePopoverOpen) return;
+    function handleOutsideClick(e: MouseEvent) {
+      if (tonePopoverRef.current && !tonePopoverRef.current.contains(e.target as Node)) {
+        setTonePopoverOpen(false);
+      }
+    }
+    window.addEventListener("mousedown", handleOutsideClick);
+    return () => window.removeEventListener("mousedown", handleOutsideClick);
+  }, [tonePopoverOpen]);
+
+  useEffect(() => {
+    if (!running) {
+      setElapsedSec(0);
+      return;
+    }
+    const timer = setInterval(() => setElapsedSec((s) => s + 1), 1000);
+    return () => clearInterval(timer);
+  }, [running]);
 
   const lastMessage = dialog.at(-1);
   useEffect(() => {
     const pane = conversation.current;
-    if (pane) pane.scrollTop = running || error ? pane.scrollHeight : 0;
-  }, [lastMessage?.id, running, error]);
+    if (pane) pane.scrollTop = pane.scrollHeight;
+  }, [lastMessage?.id, running, pendingUserText, traceSteps.length, error]);
+
+  const quickUploadRef = useRef<(files: FileList | File[]) => Promise<void>>(async () => {});
+
+  useEffect(() => {
+    function handleWindowPaste(e: ClipboardEvent) {
+      const items = Array.from(e.clipboardData?.items ?? []);
+      const pastedFiles = items
+        .filter((item) => item.kind === "file")
+        .map((item, idx) => {
+          const file = item.getAsFile();
+          if (!file) return null;
+          if (file.type.startsWith("image/") && (!file.name || file.name === "image.png")) {
+            const ext = file.type.split("/")[1] || "png";
+            return new File([file], `粘贴截图-${Date.now()}-${idx + 1}.${ext}`, {
+              type: file.type,
+            });
+          }
+          return file;
+        })
+        .filter((f): f is File => Boolean(f));
+      if (pastedFiles.length > 0) {
+        e.preventDefault();
+        void quickUploadRef.current(pastedFiles);
+      }
+    }
+    window.addEventListener("paste", handleWindowPaste);
+    return () => window.removeEventListener("paste", handleWindowPaste);
+  }, []);
 
   function answer(question: string) {
     if (running) return;
@@ -251,11 +319,12 @@ export function ProfileMentorView({ store, onStoreUpdated, onGoToBuilder }: Prof
     requestAnimationFrame(() => inputRef.current?.focus());
   }
 
-  async function quickUploadFiles(files: FileList) {
-    if (files.length === 0) return;
+  async function quickUploadFiles(files: FileList | File[]) {
+    const list = Array.from(files);
+    if (list.length === 0) return;
     setError(null);
     const form = new FormData();
-    Array.from(files).forEach((f) => form.append("files", f));
+    list.forEach((f) => form.append("files", f));
     setUploading(true);
     try {
       const res = await fetch("/api/materials", { method: "POST", body: form });
@@ -274,67 +343,94 @@ export function ProfileMentorView({ store, onStoreUpdated, onGoToBuilder }: Prof
       if (quickFileRef.current) quickFileRef.current.value = "";
     }
   }
+  quickUploadRef.current = quickUploadFiles;
 
-  async function runMentor(opts?: { customMessage?: string; gh?: string }) {
+  async function loadSampleProfile() {
+    if (running || uploading || loadingSample) return;
+    setError(null);
+    setLoadingSample(true);
+    try {
+      const res = await fetch("/api/store", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "load_sample" }),
+      });
+      if (!res.ok) {
+        const data = (await res.json().catch(() => ({}))) as { error?: string };
+        setError(data.error || "示例加载失败");
+        return;
+      }
+      onStoreUpdated((await res.json()) as OfferHuntDatabase);
+      setLeftTab("profile");
+      setShowReview(false);
+    } catch {
+      setError("示例加载失败，请稍后重试。");
+    } finally {
+      setLoadingSample(false);
+    }
+  }
+
+  function stopMentor() {
+    abortRef.current?.abort();
+    abortRef.current = null;
+    trackEvent("mentor_aborted");
+  }
+
+  async function runMentor(opts?: { customMessage?: string }) {
     const text = (opts?.customMessage ?? message).trim();
-    const gh = (opts?.gh ?? githubInput).trim();
     const isReply = opts?.customMessage === undefined;
     if (running || uploading || (!text && (isReply || !enabledMatCount))) return;
 
+    const controller = new AbortController();
+    abortRef.current = controller;
+    const activeQuestion = isReply ? answeringQuestion : null;
+    if (isReply && text) {
+      setPendingUserText(activeQuestion ? `「${activeQuestion}」\n${text}` : text);
+      setMessage("");
+      setAnsweringQuestion(null);
+    } else {
+      setPendingUserText(null);
+    }
     setShowReview(true);
     setError(null);
     setRunning(true);
-    setLatestStep(undefined);
+    setTraceSteps([]);
 
     try {
       await streamPostSse<{ store: OfferHuntDatabase; summary: RunSummary }>(
         "/api/mentor",
         {
           userMessage: text,
-          answeringQuestion: isReply ? (answeringQuestion ?? undefined) : undefined,
-          githubHandle: gh || undefined,
+          answeringQuestion: activeQuestion ?? undefined,
+          tone,
         },
         {
           onTrace(ev) {
-            setLatestStep(ev as ProgressStepEvent);
+            setTraceSteps((prev) => [...prev, ev as ProgressStepEvent]);
           },
           onResult(data) {
+            setPendingUserText(null);
             onStoreUpdated(data.store);
-            setShowHistory(false);
-            if (isReply) {
-              setMessage("");
-              setAnsweringQuestion(null);
-            }
             setLeftTab("profile");
           },
           onError(msg) {
             setError(msg);
           },
         },
+        controller.signal,
       );
     } catch (e) {
-      setError(e instanceof Error ? e.message : "请求失败");
+      if (!(e instanceof DOMException && e.name === "AbortError")) {
+        setError(e instanceof Error ? e.message : "请求失败");
+      }
     } finally {
+      if (abortRef.current === controller) abortRef.current = null;
+      setPendingUserText(null);
       setRunning(false);
     }
   }
 
-  async function clearDialog() {
-    if (!window.confirm("清空对话记录？已保存的档案和素材会保留。")) return;
-    const res = await fetch("/api/store", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ action: "clear_dialog" }),
-    });
-    if (res.ok) {
-      const result = (await res.json()) as StoreMutationResult;
-      setAnsweringQuestion(null);
-      onStoreUpdated(applyStoreMutation(store, result));
-    }
-  }
-
-  const latest = lastMessage?.role === "mentor" ? lastMessage : null;
-  const history = latest ? dialog.slice(0, -1) : dialog;
+  const recentChat = dialog.slice(-8);
   const busy = running || uploading;
   const tabs = [
     { id: "profile", label: "个人档案" },
@@ -396,20 +492,34 @@ export function ProfileMentorView({ store, onStoreUpdated, onGoToBuilder }: Prof
           {leftTab === "materials" ? (
             <>
               <div className="mb-3 lg:hidden">{analyze}</div>
-              <MaterialVaultPanel materials={materials} onStoreUpdated={onStoreUpdated} />
+              <MaterialVaultPanel
+                materials={materials}
+                avatarUrl={profile.avatarUrl}
+                onStoreUpdated={onStoreUpdated}
+              />
             </>
           ) : (
             <div className="space-y-6 text-[13px] leading-relaxed">
-              <div className="space-y-2">
-                <h2 className="text-xl font-semibold leading-snug">{profile.name || "个人档案"}</h2>
-                {profile.targetRoles.length > 0 && (
-                  <p className="font-medium text-[var(--md-sys-color-primary)]">
-                    {profile.targetRoles.join("、")}
-                  </p>
+              <div className="flex items-start justify-between gap-3">
+                <div className="min-w-0 flex-1 space-y-2">
+                  <h2 className="text-xl font-semibold leading-snug">{profile.name || "个人档案"}</h2>
+                  {profile.targetRoles.length > 0 && (
+                    <p className="font-medium text-[var(--md-sys-color-primary)]">
+                      {profile.targetRoles.join("、")}
+                    </p>
+                  )}
+                  {profile.education && <p>{profile.education}</p>}
+                  {tidyContact && <p>{tidyContact}</p>}
+                </div>
+                {profile.avatarUrl && (
+                  <img
+                    src={profile.avatarUrl}
+                    alt={profile.name || "个人头像"}
+                    className="h-16 w-14 shrink-0 rounded-xl border border-[var(--md-sys-color-outline-variant)] object-cover shadow-xs"
+                  />
                 )}
-                {profile.education && <p>{profile.education}</p>}
-                {tidyContact && <p>{tidyContact}</p>}
-                {linkChips.length > 0 && (
+              </div>
+              {linkChips.length > 0 && (
                   <div className="flex flex-wrap gap-x-4 gap-y-2">
                     {linkChips.map((chip) => (
                       <a
@@ -425,18 +535,20 @@ export function ProfileMentorView({ store, onStoreUpdated, onGoToBuilder }: Prof
                         <ArrowUpRight size={14} aria-hidden className="shrink-0" />
                       </a>
                     ))}
-                  </div>
-                )}
-              </div>
+                </div>
+              )}
               <details className="group/progress">
-                <summary className="flex cursor-pointer list-none items-center gap-3 text-xs text-[var(--md-sys-color-on-surface-variant)]">
-                  档案完整度{" "}
+                <summary className="flex cursor-pointer list-none items-center gap-2.5 text-xs text-[var(--md-sys-color-on-surface-variant)]">
+                  <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-white px-2 py-0.5 text-[11px] font-medium text-[var(--md-sys-color-on-surface)] shadow-2xs">
+                    <span aria-hidden>{profileRankBadge(profile.completeness).emoji}</span>
+                    {profileRankBadge(profile.completeness).label}
+                  </span>
                   <md-linear-progress
                     aria-label="档案完整度"
                     value={profile.completeness / 100}
                     className="flex-1"
                   />
-                  <span className="tabular-nums">{profile.completeness}%</span>
+                  <span className="tabular-nums font-medium">{profile.completeness}%</span>
                   <ChevronDown aria-hidden className="size-4 group-open/progress:rotate-180" />
                 </summary>
                 <p className="mt-2">
@@ -454,7 +566,9 @@ export function ProfileMentorView({ store, onStoreUpdated, onGoToBuilder }: Prof
                   <ExperienceRow key={exp.id} exp={exp} onAnswer={answer} />
                 ))}
                 {!profile.experiences.length && (
-                  <p className="mt-2">在「简历点评」里写下你做过的事，整理后的经历会保存在这里。</p>
+                  <p className="mt-2 text-[var(--md-sys-color-on-surface-variant)]">
+                    上传素材或聊几句，经历会自动整理在这里。
+                  </p>
                 )}
               </section>
               {profile.skills.length > 0 && (
@@ -463,125 +577,190 @@ export function ProfileMentorView({ store, onStoreUpdated, onGoToBuilder }: Prof
                   {profile.skills.join("、")}
                 </section>
               )}
-              <form
-                className="flex items-center gap-2 rounded-xl bg-white px-3 py-1 focus-within:ring-2 focus-within:ring-[var(--md-sys-color-primary)]"
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  if (githubInput.trim())
-                    runMentor({
-                      customMessage: `扫描我的 GitHub @${githubInput.trim()}`,
-                      gh: githubInput.trim(),
-                    });
-                }}
-              >
-                <input
-                  value={githubInput}
-                  name="github"
-                  autoComplete="off"
-                  aria-label="GitHub 用户名"
-                  placeholder="GitHub 用户名…"
-                  onChange={(e) => setGithubInput(e.target.value)}
-                  className="min-w-0 flex-1 bg-transparent py-2 focus:outline-none"
-                />
-                {profile.ghfind && (
-                  <a
-                    href={profile.ghfind.profileUrl}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="text-xs hover:underline"
-                  >
-                    {profile.ghfind.rank} {profile.ghfind.score}
-                  </a>
-                )}
-                <button
-                  type="submit"
-                  disabled={busy || !githubInput.trim()}
-                  className="py-2 font-medium text-[var(--md-sys-color-primary)] hover:underline disabled:opacity-50"
-                >
-                  扫描
-                </button>
-              </form>
             </div>
           )}
         </div>
       </section>
       <section
         aria-label="简历点评"
-        className={`${showReview ? "flex" : "hidden"} min-h-0 min-w-0 flex-1 flex-col lg:flex lg:h-full`}
+        onDragEnter={(e) => {
+          if (!e.dataTransfer.types.includes("Files")) return;
+          e.preventDefault();
+          dragDepthRef.current += 1;
+          setDraggingOver(true);
+        }}
+        onDragOver={(e) => {
+          if (!e.dataTransfer.types.includes("Files")) return;
+          e.preventDefault();
+        }}
+        onDragLeave={(e) => {
+          if (!e.dataTransfer.types.includes("Files")) return;
+          dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
+          if (dragDepthRef.current === 0) setDraggingOver(false);
+        }}
+        onDrop={(e) => {
+          e.preventDefault();
+          dragDepthRef.current = 0;
+          setDraggingOver(false);
+          if (e.dataTransfer.files.length > 0) {
+            void quickUploadFiles(e.dataTransfer.files);
+          }
+        }}
+        className={`${showReview ? "flex" : "hidden"} relative min-h-0 min-w-0 flex-1 flex-col lg:flex lg:h-full`}
       >
+        {draggingOver && (
+          <div className="pointer-events-none absolute inset-3 z-20 flex flex-col items-center justify-center gap-2 rounded-[22px] border-2 border-dashed border-[var(--md-sys-color-primary)] bg-[var(--md-sys-color-primary-container)]/85 text-[var(--md-sys-color-on-primary-container)] backdrop-blur-[2px]">
+            <span className="material-symbols-rounded" style={{ fontSize: 32 }}>
+              cloud_upload
+            </span>
+            <p className="text-sm font-semibold">松手上传文件或截图</p>
+          </div>
+        )}
         <header className="flex shrink-0 items-center justify-between gap-2 px-5 py-2 sm:px-8 lg:min-h-14">
           <h2 className="hidden text-base font-semibold lg:block">简历点评</h2>
-          {history.length > 0 && (
-            <button
-              type="button"
-              aria-expanded={showHistory}
-              className="text-[13px] text-[var(--md-sys-color-primary)] hover:underline"
-              onClick={() => {
-                setShowHistory(!showHistory);
-                if (conversation.current) conversation.current.scrollTop = 0;
-              }}
-            >
-              {showHistory ? "返回最新点评" : "历史对话"}
-            </button>
-          )}
           <div className="ml-auto flex items-center gap-2">
             {analyze}
-            {dialog.length > 0 && (
-              <button
-                type="button"
-                aria-label="清空对话"
-                title="清空对话"
-                disabled={busy}
-                onClick={clearDialog}
-                className="rounded-full p-2 text-[var(--md-sys-color-on-surface-variant)] hover:bg-[var(--md-sys-color-error-container)]"
-              >
-                <Trash2 size={17} aria-hidden />
-              </button>
-            )}
           </div>
         </header>
         <div ref={conversation} className="min-h-0 flex-1 overflow-y-auto px-5 sm:px-8">
-          <div className="mx-auto flex min-h-full max-w-[44rem] flex-col gap-6 py-5">
-            {showHistory && history.length > 0 && (
-              <div className="space-y-7 border-b border-[var(--md-sys-color-outline-variant)] pb-6">
-                {history.map((msg) =>
-                  msg.role === "user" ? (
-                    <p
-                      key={msg.id}
-                      className="ml-auto max-h-48 w-fit max-w-[90%] overflow-auto whitespace-pre-wrap rounded-2xl bg-[var(--md-sys-color-surface-container-low)] px-4 py-3 text-sm leading-relaxed"
-                    >
-                      {msg.content}
-                    </p>
-                  ) : (
-                    <Review key={msg.id} msg={msg} question={answeringQuestion} onAnswer={answer} />
-                  ),
-                )}
-              </div>
-            )}
-            {latest ? (
-              <Review key={latest.id} msg={latest} question={answeringQuestion} onAnswer={answer} />
-            ) : (
-              !busy && (
-                <div className="my-auto max-w-md space-y-4 self-center">
-                  <h2 className="text-2xl font-semibold leading-snug">最近做过什么项目？</h2>
-                  <p className="text-sm leading-relaxed text-[var(--md-sys-color-on-surface-variant)]">
-                    先写你负责的部分和最后交付的东西。课程作业、社团活动和实习都可以。
-                  </p>
+          <div className="mx-auto flex min-h-full max-w-[44rem] flex-col gap-5 py-5">
+            {recentChat.length === 0 && !pendingUserText && !busy ? (
+              <div className="my-auto max-w-md space-y-4 self-center">
+                <h2 className="text-2xl font-semibold leading-snug">最近做过什么项目？</h2>
+                <p className="text-sm leading-relaxed text-[var(--md-sys-color-on-surface-variant)]">
+                  写一段经历，或直接拖入 / Ctrl+V 粘贴简历与截图。
+                </p>
+                <div className="flex flex-wrap items-center gap-2.5">
                   <md-outlined-button onClick={() => quickFileRef.current?.click()}>
                     上传已有简历
                   </md-outlined-button>
+                  {!profile.name && profile.experiences.length === 0 && materials.length === 0 && (
+                    <md-filled-tonal-button
+                      disabled={loadingSample}
+                      onClick={() => void loadSampleProfile()}
+                    >
+                      {loadingSample ? "正在加载…" : "一键体验示例档案"}
+                    </md-filled-tonal-button>
+                  )}
                 </div>
-              )
+              </div>
+            ) : (
+              <>
+                {recentChat.map((msg, idx) =>
+                  msg.role === "user" ? (
+                    <div key={msg.id} className="flex justify-end">
+                      <div className="max-w-[85%] whitespace-pre-wrap rounded-2xl rounded-tr-md bg-[var(--md-sys-color-primary-container)]/75 px-4 py-2.5 text-sm leading-relaxed text-[var(--md-sys-color-on-primary-container)]">
+                        {msg.content}
+                      </div>
+                    </div>
+                  ) : (
+                    <div
+                      key={msg.id}
+                      className="rounded-2xl rounded-tl-md bg-[var(--md-sys-color-surface-container-low)]/60 px-5 py-4"
+                    >
+                      <Review
+                        msg={msg}
+                        question={idx === recentChat.length - 1 ? answeringQuestion : null}
+                        onAnswer={answer}
+                      />
+                    </div>
+                  ),
+                )}
+
+                {pendingUserText && (
+                  <div className="flex justify-end">
+                    <div className="max-w-[85%] whitespace-pre-wrap rounded-2xl rounded-tr-md bg-[var(--md-sys-color-primary-container)]/75 px-4 py-2.5 text-sm leading-relaxed text-[var(--md-sys-color-on-primary-container)]">
+                      {pendingUserText}
+                    </div>
+                  </div>
+                )}
+              </>
             )}
-            {busy && (
+
+            {uploading && (
               <div
                 role="status"
-                className="flex items-center gap-3 py-2 text-sm text-[var(--md-sys-color-primary)]"
+                className="flex items-center gap-2.5 text-xs text-[var(--md-sys-color-primary)]"
               >
-                <md-circular-progress indeterminate style={{ width: 18, height: 18 }} />
-                {uploading ? "正在读取文件…" : latestStep?.label || "正在整理经历…"}
+                <Loader2 className="size-3.5 animate-spin" />
+                <span>正在读取并识别文件…</span>
               </div>
             )}
+
+            {running && (() => {
+              const linkDone = traceSteps.find((s) => s.badge === "链接");
+              const commitDone = traceSteps.find((s) => s.badge === "已入库" || s.badge === "完成");
+              const notes = [
+                {
+                  who: "📂 档案整理",
+                  done: elapsedSec >= 2 || Boolean(linkDone) || Boolean(commitDone),
+                  text:
+                    elapsedSec >= 2 || linkDone || commitDone
+                      ? "已消化你的新输入与素材上下文"
+                      : "正在把你刚说的内容对齐到已有经历…",
+                },
+                {
+                  who: "🔗 证据核验",
+                  done: Boolean(linkDone) || Boolean(commitDone),
+                  active: elapsedSec >= 2 && !linkDone && !commitDone,
+                  text: linkDone?.label || "正在检查公开链接与职责边界…",
+                },
+                {
+                  who: "🎯 面试官",
+                  done: Boolean(commitDone),
+                  active: Boolean(linkDone) || (elapsedSec >= 4 && !commitDone),
+                  text: commitDone?.label || "正在评估硬伤并构思下一轮追问…",
+                },
+              ];
+
+              return (
+                <div
+                  role="status"
+                  className="max-w-[90%] rounded-2xl rounded-tl-md bg-[var(--md-sys-color-surface-container-low)]/75 px-4 py-3 text-xs"
+                >
+                  <div className="mb-2 flex items-center justify-between gap-3">
+                    <span className="inline-flex items-center gap-2 font-medium text-[var(--md-sys-color-on-surface)]">
+                      <span className="size-2 animate-pulse rounded-full bg-[#5b4ce6]" />
+                      专家小组内部讨论中…
+                      <span className="tabular-nums text-[var(--md-sys-color-on-surface-variant)]">
+                        {elapsedSec}s
+                      </span>
+                    </span>
+                    <button
+                      type="button"
+                      onClick={stopMentor}
+                      className="text-[11px] font-medium text-[var(--md-sys-color-on-surface-variant)] hover:text-[var(--md-sys-color-error)]"
+                    >
+                      停止
+                    </button>
+                  </div>
+                  <div className="space-y-1.5 border-l-2 border-[#5b4ce6]/25 pl-3">
+                    {notes.map((n) => (
+                      <div
+                        key={n.who}
+                        className={`flex items-center gap-2 transition-opacity ${
+                          n.done || n.active ? "opacity-100" : "opacity-45"
+                        }`}
+                      >
+                        {n.done ? (
+                          <Check className="size-3 shrink-0 text-emerald-600" />
+                        ) : n.active ? (
+                          <Loader2 className="size-3 shrink-0 animate-spin text-[#5b4ce6]" />
+                        ) : (
+                          <span className="size-1.5 shrink-0 rounded-full bg-[var(--md-sys-color-outline-variant)]" />
+                        )}
+                        <span className="shrink-0 font-medium text-[var(--md-sys-color-on-surface)]">
+                          {n.who}
+                        </span>
+                        <span className="truncate text-[var(--md-sys-color-on-surface-variant)]">
+                          {n.text}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              );
+            })()}
             {error && (
               <p role="alert" className="text-sm text-[var(--md-sys-color-error)]">
                 {error}
@@ -592,14 +771,14 @@ export function ProfileMentorView({ store, onStoreUpdated, onGoToBuilder }: Prof
         <div className="shrink-0 px-3 pb-[max(12px,env(safe-area-inset-bottom))] pt-2 sm:px-8 sm:pb-6">
           <div className="gemini-spark-box mx-auto max-w-[44rem]" data-active={busy}>
             <form
-              className="rounded-[inherit] bg-white px-3 py-2"
+              className="rounded-[23px] bg-white px-4 pb-2.5 pt-3"
               onSubmit={(e) => {
                 e.preventDefault();
                 void runMentor();
               }}
             >
               {answeringQuestion && (
-                <div className="mb-1 flex items-start gap-2 rounded-xl bg-[var(--md-sys-color-surface-container-low)] p-2 text-xs leading-relaxed">
+                <div className="mb-2 flex items-start gap-2 rounded-xl bg-[var(--md-sys-color-surface-container-low)] px-3 py-2 text-xs leading-relaxed">
                   <span className="max-h-16 flex-1 overflow-auto">{answeringQuestion}</span>
                   <button
                     type="button"
@@ -614,10 +793,10 @@ export function ProfileMentorView({ store, onStoreUpdated, onGoToBuilder }: Prof
                 ref={inputRef}
                 name="experience"
                 aria-label="补充经历"
-                rows={2}
+                rows={1}
                 value={message}
                 disabled={running}
-                placeholder={answeringQuestion ? "写下你的回答…" : "粘贴简历，或写一段经历…"}
+                placeholder={answeringQuestion ? "写下你的回答…" : "写一段经历，或 Ctrl+V 粘贴截图 / 拖入文件…"}
                 onChange={(e) => setMessage(e.target.value)}
                 onKeyDown={(e) => {
                   if (
@@ -630,44 +809,76 @@ export function ProfileMentorView({ store, onStoreUpdated, onGoToBuilder }: Prof
                     if (message.trim()) e.currentTarget.form?.requestSubmit();
                   }
                 }}
-                className="block max-h-[20dvh] min-h-12 w-full resize-none px-2 py-1 text-base leading-relaxed [field-sizing:content] focus:outline-none sm:text-sm"
+                className="block max-h-[20dvh] min-h-9 w-full resize-none bg-transparent px-1 py-0.5 text-base leading-relaxed [field-sizing:content] focus:outline-none focus-visible:outline-none sm:text-sm"
               />
-              <div className="flex items-center gap-2">
+              <div className="mt-2 flex items-center gap-2">
                 <input
                   ref={quickFileRef}
                   type="file"
                   multiple
-                  accept=".pdf,.docx,.md,.txt,.tex,.html,.htm"
+                  accept=".pdf,.docx,.png,.jpg,.jpeg,.webp,.gif,.md,.markdown,.txt,.rtf,.csv,.tsv,.json,.yaml,.yml,.tex,.html,.htm,.xml,.rst,.org,.log,.adoc,image/*"
                   className="hidden"
                   onChange={(e) => e.target.files && quickUploadFiles(e.target.files)}
                 />
                 <button
                   type="button"
                   aria-label="上传素材"
-                  title="上传素材"
+                  title="上传简历或项目素材"
                   disabled={busy}
                   onClick={() => quickFileRef.current?.click()}
-                  className="rounded-full p-2.5 hover:bg-[var(--md-sys-color-surface-container-low)]"
+                  className="inline-flex items-center gap-1.5 rounded-full px-2.5 py-1.5 text-xs font-medium text-[var(--md-sys-color-on-surface-variant)] transition-colors hover:bg-[var(--md-sys-color-surface-container-low)] hover:text-[var(--md-sys-color-on-surface)] disabled:opacity-50"
                 >
-                  <Paperclip size={18} aria-hidden />
+                  <Paperclip size={15} aria-hidden />
+                  <span>上传素材</span>
                 </button>
-                {profile.experiences.length > 0 && (
+                {profile.experiences.length > 0 && !busy && (
                   <button
                     type="button"
                     onClick={onGoToBuilder}
-                    className="py-2 text-[13px] font-medium text-[var(--md-sys-color-primary)] hover:underline"
+                    className="rounded-full px-2.5 py-1.5 text-xs font-medium text-[var(--md-sys-color-primary)] transition-colors hover:bg-[var(--md-sys-color-primary-container)]/50"
                   >
                     去写简历
                   </button>
                 )}
+                <div ref={tonePopoverRef} className="relative ml-auto">
+                  {tonePopoverOpen && (
+                    <div className="absolute bottom-full right-0 z-30 mb-2 w-60 rounded-2xl border border-[var(--md-sys-color-outline-variant)]/80 bg-white p-3.5 shadow-lg">
+                      <TactileStepSlider
+                        label="面试官风格"
+                        options={MENTOR_TONES}
+                        value={tone}
+                        disabled={busy}
+                        onChange={setTone}
+                        compact
+                      />
+                    </div>
+                  )}
+                  <button
+                    type="button"
+                    disabled={busy}
+                    aria-expanded={tonePopoverOpen}
+                    onClick={() => setTonePopoverOpen((v) => !v)}
+                    className="inline-flex items-center gap-1 rounded-full px-2.5 py-1.5 text-xs font-medium text-[var(--md-sys-color-on-surface-variant)] transition-colors hover:bg-[var(--md-sys-color-surface-container-low)] hover:text-[var(--md-sys-color-on-surface)] disabled:opacity-50"
+                  >
+                    <span aria-hidden>
+                      {MENTOR_TONES.find((t) => t.id === tone)?.emoji}
+                    </span>
+                    <span>{MENTOR_TONES.find((t) => t.id === tone)?.label}</span>
+                    <ChevronDown
+                      size={13}
+                      aria-hidden
+                      className={`transition-transform ${tonePopoverOpen ? "rotate-180" : ""}`}
+                    />
+                  </button>
+                </div>
                 <button
                   type="submit"
                   aria-label="发送"
                   title="发送，Shift + Enter 换行"
                   disabled={busy || !message.trim()}
-                  className="ml-auto rounded-full bg-[var(--md-sys-color-primary)] p-2.5 text-white hover:opacity-90 disabled:bg-[var(--md-sys-color-surface-container)] disabled:text-[var(--md-sys-color-on-surface-variant)]"
+                  className="rounded-full bg-[var(--md-sys-color-primary)] p-2 text-white transition-all hover:opacity-90 disabled:bg-[var(--md-sys-color-surface-container)] disabled:text-[var(--md-sys-color-on-surface-variant)]"
                 >
-                  <ArrowUp size={19} aria-hidden />
+                  <ArrowUp size={17} aria-hidden />
                 </button>
               </div>
             </form>

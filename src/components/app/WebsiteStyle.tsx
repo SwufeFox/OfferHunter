@@ -7,9 +7,11 @@ import { applyMaterialDynamicSeed } from "@/components/material/MaterialProvider
 
 export function WebsiteStyle({
   offer,
+  websiteCaptureSupported = true,
   onStoreUpdated,
 }: {
   offer: StoredOfferRecord;
+  websiteCaptureSupported?: boolean;
   onStoreUpdated: (store: OfferHuntDatabase) => void;
 }) {
   const dna = offer.aestheticDna;
@@ -25,7 +27,13 @@ export function WebsiteStyle({
         <PanelsTopLeft size={17} aria-hidden />
         <span className="shrink-0 font-semibold">官网风格</span>
         <span className="truncate text-[var(--md-sys-color-on-surface-variant)]">
-          {busy ? "正在分析网页截图…" : design ? dna.vibe : "未分析截图"}
+          {busy
+            ? "正在分析网页截图…"
+            : design
+              ? dna.vibe
+              : !websiteCaptureSupported
+                ? "标准排版（云端暂未启用网页截图）"
+                : "未分析截图"}
         </span>
         <span className="ml-auto flex shrink-0 items-center gap-1.5">
           {design &&
@@ -76,6 +84,11 @@ export function WebsiteStyle({
               : "读取公开网页截图，按页面字体、配色和布局调整下方简历。正文不变。"}
           </p>
         )}
+        {!websiteCaptureSupported ? (
+          <p className="text-xs text-[var(--md-sys-color-on-surface-variant)]">
+            当前云端部署环境暂未启用无头浏览器截图，简历将保持清晰标准排版（本地运行版本支持自动提取官网视觉风格）。
+          </p>
+        ) : (
         <form
           className="flex flex-wrap items-center gap-2"
           onSubmit={async (event) => {
@@ -129,6 +142,7 @@ export function WebsiteStyle({
             {busy ? "分析中…" : "读取并应用版式"}
           </button>
         </form>
+        )}
         {error && (
           <p role="alert" className="text-[var(--md-sys-color-error)]">
             {error} 原版式已保留。

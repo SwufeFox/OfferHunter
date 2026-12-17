@@ -14,6 +14,7 @@ import type {
   World,
 } from "@/lib/agent-loop-dsl/dsl";
 import { textOf } from "@/lib/agent-loop-dsl/dsl";
+import type { BasePrefixMessage } from "@/lib/llm-session";
 
 export type ToolHandler = (
   args: Record<string, unknown>,
@@ -33,6 +34,9 @@ export interface OpenAIWorldOptions {
   contextWindow?: number;
   maxTokens?: number;
   tools: RegisteredTool[];
+  /** Shared root system + candidate context prefix for cross-task KV cache reuse. */
+  baseSystem?: string;
+  basePrefix?: BasePrefixMessage[];
 }
 
 interface OpenAIChatMessage {
@@ -46,10 +50,21 @@ interface OpenAIChatMessage {
   tool_call_id?: string;
 }
 
-function toOpenAIMessages(system: string | undefined, messages: DslMessage[]): OpenAIChatMessage[] {
+function toOpenAIMessages(
+  system: string | undefined,
+  messages: DslMessage[],
+  baseSystem?: string,
+  basePrefix?: BasePrefixMessage[],
+): OpenAIChatMessage[] {
   const out: OpenAIChatMessage[] = [];
-  if (system) {
-    out.push({ role: "system", content: system });
+  const effectiveSystem = baseSystem ?? system;
+  if (effectiveSystem) {
+    out.push({ role: "system", content: effectiveSystem });
+  }
+  if (basePrefix && basePrefix.length > 0) {
+    for (const p of basePrefix) {
+      out.push({ role: p.role, content: p.content });
+    }
   }
   for (const m of messages) {
     if (m.role === "user") {
@@ -126,7 +141,7 @@ export function createOpenAIWorld(opts: OpenAIWorldOptions): World {
       const endpoint = `${opts.baseUrl.replace(/\/+$/, "")}/chat/completions`;
       const body: Record<string, unknown> = {
         model: opts.modelId,
-        messages: toOpenAIMessages(req.system, req.messages),
+        messages: toOpenAIMessages(req.system, req.messages, opts.baseSystem, opts.basePrefix),
         max_tokens: req.options?.maxTokens ?? maxTokens,
         temperature: req.options?.temperature ?? 0.3,
       };

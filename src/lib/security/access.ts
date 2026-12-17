@@ -1,0 +1,259 @@
+import { createHmac, timingSafeEqual } from "node:crypto";
+import {
+  buildCookieString,
+  buildWorkspaceCookieHeader,
+  getClientIp,
+  isSecureRequest,
+  parseCookieHeader,
+  readHeaderValue,
+  resolveWorkspaceSession,
+  type HeaderLike,
+  type WorkspaceSession,
+} from "./session";
+import { readAccountCookie, readEffectiveTier } from "./accounts";
+import { checkRateLimit } from "./rate-limit";
+import { getTierConfig, type TierConfig, type UserTier } from "./tiers";
+
+export const AUTH_COOKIE_NAME = "oh_auth";
+const AUTH_MAX_AGE_SECONDS = 60 * 60 * 24 * 30; // 30 days
+
+export function getConfiguredInviteCodes(): string[] {
+  const raw = process.env.OFFERHUNT_INVITE_CODES?.trim();
+  if (!raw) return [];
+  return raw
+    .split(/[,，\n\s]+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+}
+
+export function isInviteGateEnabled(): boolean {
+  return getConfiguredInviteCodes().length > 0;
+}
+
+function getSigningSecret(): string {
+  return (
+    process.env.OFFERHUNT_AUTH_SECRET?.trim() ||
+    process.env.OPENAI_API_KEY?.trim() ||
+    getConfiguredInviteCodes().join("|") ||
+    "offerhunt-local-dev"
+  );
+}
+
+function signInviteCode(code: string): string {
+  return createHmac("sha256", getSigningSecret()).update(`invite:${code}`).digest("base64url");
+}
+
+function safeEqual(a: string, b: string): boolean {
+  const bufA = Buffer.from(a);
+  const bufB = Buffer.from(b);
+  if (bufA.length !== bufB.length) return false;
+  return timingSafeEqual(bufA, bufB);
+}
+
+export function verifyInviteCode(input: string): string | null {
+  const candidate = input.trim();
+  if (!candidate) return null;
+  for (const code of getConfiguredInviteCodes()) {
+    if (safeEqual(candidate, code)) return code;
+  }
+  return null;
+}
+
+export function isRequestAuthenticated(headers: HeaderLike | undefined): boolean {
+  if (!isInviteGateEnabled()) return true;
+  const cookies = parseCookieHeader(readHeaderValue(headers, "cookie"));
+  const token = cookies[AUTH_COOKIE_NAME];
+  if (!token) return false;
+  return getConfiguredInviteCodes().some((code) => safeEqual(token, signInviteCode(code)));
+}
+
+export function buildAuthCookieHeader(code: string, headers?: HeaderLike): string {
+  return buildCookieString(AUTH_COOKIE_NAME, signInviteCode(code), {
+    maxAge: AUTH_MAX_AGE_SECONDS,
+    secure: isSecureRequest(headers),
+    httpOnly: true,
+  });
+}
+
+export function buildClearAuthCookieHeader(headers?: HeaderLike): string {
+  return buildCookieString(AUTH_COOKIE_NAME, "", {
+    maxAge: 0,
+    secure: isSecureRequest(headers),
+    httpOnly: true,
+  });
+}
+
+export function isWebsiteCaptureSupported(): boolean {
+  return !(typeof navigator !== "undefined" && navigator.userAgent === "Cloudflare-Workers");
+}
+
+export function isAdminAuthorized(req: Request): boolean {
+  const adminToken = process.env.OFFERHUNT_ADMIN_TOKEN?.trim();
+  if (!adminToken) return false;
+  const authHeader = req.headers.get("authorization") ?? "";
+  if (authHeader.startsWith("Bearer ")) {
+    const provided = authHeader.slice(7).trim();
+    if (safeEqual(provided, adminToken)) return true;
+  }
+  const url = new URL(req.url);
+  const queryToken = url.searchParams.get("token")?.trim() ?? "";
+  return Boolean(queryToken && safeEqual(queryToken, adminToken));
+}
+
+export type RateLimitProfile = "ai" | "upload" | "telemetry" | "store";
+
+export interface GuardResult {
+  ok: true;
+  session: WorkspaceSession;
+  workspaceId: string;
+  accountId: string | null;
+  tier: UserTier;
+  tierConfig: TierConfig;
+  ip: string;
+  workspaceCookie: string | null;
+}
+
+export interface GuardError {
+  ok: false;
+  response: Response;
+}
+
+function getRateLimits(
+  profile: RateLimitProfile,
+  tierConfig: TierConfig,
+): {
+  shortLimit: number;
+  shortWindowMs: number;
+  dailyLimit?: number;
+} {
+  if (profile === "ai") {
+    return {
+      shortLimit: tierConfig.aiPer10m,
+      shortWindowMs: 10 * 60 * 1000,
+      dailyLimit: tierConfig.aiPerDay,
+    };
+  }
+  if (profile === "upload") {
+    return {
+      shortLimit: tierConfig.id === "ultra" ? 60 : tierConfig.id === "pro" ? 25 : 10,
+      shortWindowMs: 10 * 60 * 1000,
+    };
+  }
+  if (profile === "telemetry") {
+    return {
+      shortLimit: 90,
+      shortWindowMs: 60 * 1000,
+    };
+  }
+  return {
+    shortLimit: 120,
+    shortWindowMs: 60 * 1000,
+  };
+}
+
+export function guardApiRequest(
+  req: Request,
+  options: { rateLimit?: RateLimitProfile; requireAuth?: boolean } = {},
+): GuardResult | GuardError {
+  const acct = readAccountCookie(req.headers);
+  const guestSession = resolveWorkspaceSession(req.headers);
+  const workspaceId = acct?.workspaceId ?? guestSession.workspaceId;
+  const session: WorkspaceSession = acct
+    ? { workspaceId: acct.workspaceId, isNew: false }
+    : guestSession;
+  const tier = readEffectiveTier(req.headers);
+  const tierConfig = getTierConfig(tier);
+  const ip = getClientIp(req.headers);
+  const workspaceCookie = buildWorkspaceCookieHeader(session, req.headers);
+
+  if (options.requireAuth !== false && !isRequestAuthenticated(req.headers)) {
+    const headers = new Headers({
+      "Content-Type": "application/json; charset=utf-8",
+      "Cache-Control": "private, no-store",
+    });
+    if (workspaceCookie) headers.append("Set-Cookie", workspaceCookie);
+    return {
+      ok: false,
+      response: new Response(
+        JSON.stringify({ error: "当前处于内测阶段，请先输入邀请码解锁。", code: "AUTH_REQUIRED" }),
+        { status: 401, headers },
+      ),
+    };
+  }
+
+  if (options.rateLimit) {
+    const cfg = getRateLimits(options.rateLimit, tierConfig);
+    const shortCheck = checkRateLimit(
+      `${options.rateLimit}:short:${ip}:${workspaceId}`,
+      cfg.shortLimit,
+      cfg.shortWindowMs,
+    );
+    if (!shortCheck.allowed) {
+      const upgradeHint =
+        tier === "free"
+          ? "升级 Pro 或 Ultra 可大幅提高额度。"
+          : tier === "pro"
+            ? "升级 Ultra 可享 60 次/10分钟极速配额。"
+            : "";
+      return {
+        ok: false,
+        response: new Response(
+          JSON.stringify({
+            error: `当前 ${tierConfig.name} 档位操作过于频繁，请 ${shortCheck.retryAfterSec} 秒后重试。${upgradeHint}`,
+            code: "RATE_LIMITED",
+            tier,
+          }),
+          {
+            status: 429,
+            headers: {
+              "Content-Type": "application/json; charset=utf-8",
+              "Cache-Control": "private, no-store",
+              "Retry-After": String(shortCheck.retryAfterSec),
+            },
+          },
+        ),
+      };
+    }
+
+    if (cfg.dailyLimit) {
+      const dailyCheck = checkRateLimit(
+        `${options.rateLimit}:day:${workspaceId}`,
+        cfg.dailyLimit,
+        24 * 60 * 60 * 1000,
+      );
+      if (!dailyCheck.allowed) {
+        const upgradeHint =
+          tier !== "ultra" ? `升级 ${tier === "free" ? "Pro / Ultra" : "Ultra"} 即可解锁更高每日配额。` : "";
+        return {
+          ok: false,
+          response: new Response(
+            JSON.stringify({
+              error: `今日 ${tierConfig.name} 档位 AI 调用已达上限（${cfg.dailyLimit} 次/天）。${upgradeHint}`,
+              code: "DAILY_LIMIT_REACHED",
+              tier,
+            }),
+            {
+              status: 429,
+              headers: {
+                "Content-Type": "application/json; charset=utf-8",
+                "Cache-Control": "private, no-store",
+                "Retry-After": String(dailyCheck.retryAfterSec),
+              },
+            },
+          ),
+        };
+      }
+    }
+  }
+
+  return {
+    ok: true,
+    session,
+    workspaceId,
+    accountId: acct?.accountId ?? null,
+    tier,
+    tierConfig,
+    ip,
+    workspaceCookie,
+  };
+}

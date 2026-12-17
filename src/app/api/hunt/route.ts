@@ -1,12 +1,17 @@
 import { guard, type Event } from "@/lib/agent-loop-dsl/dsl";
+import { buildCandidateBasePrefix, UNIFIED_BASE_SYSTEM } from "@/lib/llm-session";
 import {
   createOfferHuntTools,
+  OFFER_HUNTER_SYSTEM,
   offerHunterProgram,
   type OfferHuntState,
 } from "@/lib/programs/offer-hunter";
+import { guardApiRequest } from "@/lib/security/access";
 import { readStore, updateStore } from "@/lib/storage/db";
 import { indexResumeSources, materialLimits } from "@/lib/resume-evidence";
-import type { CompanyScale } from "@/lib/tools/web-tools";
+import { recordTelemetryEvent } from "@/lib/telemetry/events";
+import { neutralAesthetic } from "@/lib/tools/employer-vision";
+import { searchInternetOffers, type CompanyScale } from "@/lib/tools/web-tools";
 import type { EmployerAestheticDNA, ProgressStepEvent, RunSummary } from "@/lib/types";
 import { createOpenAIWorld } from "@/lib/world/openai-world";
 
@@ -19,11 +24,15 @@ function toFriendlyStep(e: Event, state: OfferHuntState): ProgressStepEvent | nu
 
   if (e.type === "tool") {
     if (e.call.name === "search_internet_offers") {
+      const q = String(e.call.arguments?.query ?? "").trim();
       return {
         id,
         timestamp,
         status: e.res.isError ? "error" : "done",
-        label: e.res.isError ? "检索失败" : `找到 ${state.rawOffers.filter((o) => o.sourceKind === "posting").length} 条招聘信息和 ${state.rawOffers.filter((o) => o.sourceKind === "lead").length} 条公司线索`,
+        label: e.res.isError
+          ? "检索失败"
+          : `找到 ${state.rawOffers.filter((o) => o.sourceKind === "posting").length} 条招聘、${state.rawOffers.filter((o) => o.sourceKind === "lead").length} 条线索`,
+        detail: q || undefined,
         badge: "抓岗",
       };
     }
@@ -54,6 +63,10 @@ function toFriendlyStep(e: Event, state: OfferHuntState): ProgressStepEvent | nu
 }
 
 export async function POST(req: Request) {
+  const access = guardApiRequest(req, { rateLimit: "ai" });
+  if (!access.ok) return access.response;
+  const wid = access.workspaceId;
+
   const body = (await req.json()) as {
     searchQuery?: string;
     targetCompanies?: string[];
@@ -70,7 +83,7 @@ export async function POST(req: Request) {
         ? "大型公司或独角兽"
         : "不限规模，优先有招聘原文的相关岗位";
 
-  const currentDb = await readStore();
+  const currentDb = await readStore(wid);
   const enabledMaterials = currentDb.materials.filter((m) => m.enabled);
   const hasProfile =
     Boolean(currentDb.profile.name) ||
@@ -85,14 +98,25 @@ export async function POST(req: Request) {
     );
   }
 
-  const derivedQuery =
-    (body.searchQuery ?? "").trim() ||
+  const explicitQuery = (body.searchQuery ?? "").trim();
+  const autoExplore = !explicitQuery;
+  const fallbackQuery =
     currentDb.profile.targetRoles[0] ||
     currentDb.profile.experiences[0]?.role ||
     currentDb.profile.skills.slice(0, 2).join(" ") ||
-    "Software Engineer";
-  const searchQuery = derivedQuery;
+    "AI Software Intern";
+  const searchQuery = explicitQuery || fallbackQuery;
   const targetCompanies = (body.targetCompanies ?? []).map((c) => c.trim()).filter(Boolean);
+
+  const DIVERSITY_TRACKS = [
+    "AI 应用与 Agent 创业团队",
+    "开发者工具与开源基础架构",
+    "出海消费产品与效率工具",
+    "金融科技 / 量化 / 数据智能",
+    "智能硬件 / 机器人 / 多模态",
+    "垂直行业 SaaS 与企业服务",
+  ];
+  const shuffledTracks = [...DIVERSITY_TRACKS].sort(() => Math.random() - 0.5).slice(0, 2);
 
   const apiKey = process.env.OPENAI_API_KEY?.trim() || "";
   const baseUrl = process.env.OPENAI_BASE_URL?.trim() || "http://127.0.0.1:3425/v1";
@@ -109,22 +133,159 @@ export async function POST(req: Request) {
   const stream = new ReadableStream({
     async start(controller) {
       const send = (event: string, data: unknown) => {
-        controller.enqueue(encoder.encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`));
+        try {
+          controller.enqueue(encoder.encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`));
+        } catch {
+          // client disconnected
+        }
       };
 
       const startedAt = Date.now();
+      void recordTelemetryEvent({
+        workspaceId: wid,
+        event: "hunt_started",
+        meta: { companyScale },
+      });
       const huntSalt = `${startedAt.toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
       const existingCompanies = currentDb.offers.map((o) => o.company);
       const state: OfferHuntState = { rawOffers: [], aesthetics: {}, report: null };
       const tools = createOfferHuntTools(state, {
         defaultScale: companyScale,
-        searchQuery,
+        searchQuery: explicitQuery || undefined,
         targetCompanies,
         salt: huntSalt,
         excludeCompanies: existingCompanies,
       });
 
       try {
+        // Free & Pro: Discovery-only fast scout (user manually clicks to generate one by one, no concurrency)
+        if (access.tier !== "ultra") {
+          send("trace", {
+            id: "start",
+            timestamp: Date.now(),
+            status: "running",
+            label: autoExplore ? "正在按你的素材发现匹配岗位…" : `正在检索「${searchQuery}」…`,
+            badge: "启动",
+          } satisfies ProgressStepEvent);
+
+          const primaryRes = await searchInternetOffers({
+            query: searchQuery,
+            companyScale,
+            salt: huntSalt,
+            excludeCompanies: existingCompanies,
+            targetCompanies,
+            limit: 4,
+          });
+
+          send("trace", {
+            id: "scout-1",
+            timestamp: Date.now(),
+            status: "done",
+            label: `找到 ${primaryRes.offers.filter((o) => o.sourceKind === "posting").length} 条招聘、${primaryRes.offers.filter((o) => o.sourceKind === "lead").length} 条线索`,
+            detail: searchQuery,
+            badge: "抓岗",
+          } satisfies ProgressStepEvent);
+
+          if (!primaryRes.offers.length) {
+            send("error", { message: "这次没有找到匹配机会，换个关键词或公司体量试试。" });
+            return;
+          }
+
+          const now = Date.now();
+          const discovered = primaryRes.offers.slice(0, 4).map((raw, idx) => ({
+            id: `off-${now}-${idx}-${Math.random().toString(36).slice(2, 5)}`,
+            company: raw.company,
+            role: raw.role,
+            location: raw.location,
+            source: raw.source,
+            sourceKind: raw.sourceKind,
+            sourceUrl: raw.sourceUrl,
+            companyUrl: raw.companyUrl,
+            companySize: raw.companySize,
+            matchScore: raw.sourceKind === "posting" ? 78 : 70,
+            tier: (raw.sourceKind === "posting" ? "A" : "B") as "S" | "A" | "B",
+            jdHighlights: raw.snippet ? [raw.snippet.slice(0, 220)] : (raw.tags ?? []),
+            missingGaps: [],
+            aestheticDna: neutralAesthetic(raw.companyUrl || raw.sourceUrl, "点击下方按钮生成专属定制投递包"),
+            tailoredResume: {
+              adaptationNotes: [],
+              highlight: "",
+              oneLineIntro: "",
+              projects: [],
+              markdown: "",
+              html: "",
+            },
+            outreach: {
+              bossGreeting: "",
+              coldEmailSubject: "",
+              coldEmailBody: "",
+              applyChannel: raw.sourceUrl || raw.companyUrl || "官网直投",
+            },
+          }));
+
+          const updatedDb = await updateStore(wid, (draft) => {
+            for (const offer of discovered) {
+              const stableKey = `${offer.company.toLowerCase()}::${offer.role.toLowerCase()}`;
+              const exists = draft.offers.some(
+                (o) => `${o.company.toLowerCase()}::${o.role.toLowerCase()}` === stableKey,
+              );
+              if (!exists) {
+                draft.offers.unshift({
+                  ...offer,
+                  packageReady: false,
+                  stage: "saved",
+                  notes: "",
+                  savedAt: now,
+                  updatedAt: now,
+                  huntQuery: searchQuery,
+                });
+              }
+            }
+          });
+
+          const summary: RunSummary = { turns: 1, durationMs: Date.now() - startedAt };
+          send("trace", {
+            id: "done",
+            timestamp: Date.now(),
+            status: "done",
+            label: `已发现 ${discovered.length} 个机会，点选公司逐家生成`,
+            badge: "完成",
+          } satisfies ProgressStepEvent);
+
+          send("result", {
+            report: {
+              candidateSummary: {
+                coreStrengths: currentDb.profile.skills.slice(0, 5),
+                targetRoles: currentDb.profile.targetRoles,
+                searchQueriesUsed: [searchQuery],
+              },
+              discoveredOffers: discovered,
+              batchPlaybook: currentDb.latestPlaybook ?? {
+                strategySummary: "已发现匹配机会，请从左侧逐家点选并生成定制简历与打招呼话术。",
+                dailyCadence: [],
+                channelTactics: [],
+                followUpRules: [],
+                csvHeaders: [],
+                csvRows: [],
+              },
+            },
+            summary,
+            store: updatedDb,
+          });
+          void recordTelemetryEvent({
+            workspaceId: wid,
+            event: "hunt_completed",
+            meta: {
+              tier: access.tier,
+              companyScale,
+              offersCount: discovered.length,
+              durationMs: summary.durationMs,
+            },
+          });
+          return;
+        }
+
+        // Ultra: Full autonomous multi-angle hunting + parallel tailored package generation
         const world = createOpenAIWorld({
           apiKey,
           baseUrl,
@@ -132,6 +293,8 @@ export async function POST(req: Request) {
           contextWindow,
           maxTokens,
           tools,
+          baseSystem: UNIFIED_BASE_SYSTEM,
+          basePrefix: buildCandidateBasePrefix(currentDb),
         });
 
         const io = guard(world, {
@@ -146,26 +309,25 @@ export async function POST(req: Request) {
           id: "start",
           timestamp: Date.now(),
           status: "running",
-          label: `正在检索「${searchQuery}」…`,
+          label: autoExplore ? "正在按你的素材多角度开猎…" : `正在检索「${searchQuery}」…`,
           badge: "启动",
         } satisfies ProgressStepEvent);
 
-        const materialsBlock = enabledMaterials
-          .map((m, i) => `[素材 ${i + 1} · ${m.name}]\n${m.extractedText.slice(0, materialLimits.hunt)}`)
-          .join("\n\n");
-
+        // Forked child branch from shared candidate root session (materials + profile already in basePrefix)
         const taskPrompt = [
-          `求职搜索关键词：${searchQuery}`,
+          `【当前分支任务：多角度猎寻与定制投递】\n${OFFER_HUNTER_SYSTEM}`,
+          autoExplore
+            ? `用户未指定具体关键词：请直接从根会话的素材与档案中提炼 2 个不同角度的搜索关键词（例如：角度1贴合核心技术/项目方向，角度2拓展交叉赛道或英文/远程岗位），分别调用 search_internet_offers 以最大化公司与赛道多样性。`
+            : `用户指定主搜索方向：${searchQuery}（第 1 次按此方向检索，第 2 次可用相邻/英文变体关键词补充不同来源与行业）。`,
           `目标公司规模偏好：${scaleLabel}（companyScale="${companyScale}"）`,
-          `本轮随机探索盐值：${huntSalt}（请尽量探索不同风格与方向的新公司，避免与历史公司重复）`,
-          existingCompanies.length > 0
-            ? `优先避开已保存的公司：${existingCompanies.slice(0, 12).join("、")}`
-            : "",
+          `本轮多样性探索倾向赛道：${shuffledTracks.join("、")}（优先挑选来源、行业、地区互不相同的公司）`,
           targetCompanies.length > 0
             ? `重点目标公司官网：${targetCompanies.join(", ")}`
             : "",
-          `求职档案：\n${JSON.stringify(currentDb.profile, null, 2)}`,
-          materialsBlock ? `已上传原始素材：\n${materialsBlock}` : "",
+          existingCompanies.length > 0
+            ? `必须避开已保存的公司：${existingCompanies.slice(0, 16).join("、")}`
+            : "",
+          `本轮随机探索盐值：${huntSalt}`,
         ]
           .filter(Boolean)
           .join("\n\n");
@@ -187,7 +349,7 @@ export async function POST(req: Request) {
         const packages = report.discoveredOffers.map((offer) => ({
           ...offer, evidence: sources.snapshot(offer.tailoredResume.markdown),
         }));
-        const updatedDb = await updateStore((draft) => {
+        const updatedDb = await updateStore(wid, (draft) => {
           for (const offer of packages) {
             const stableKey = `${offer.company.toLowerCase()}::${offer.role.toLowerCase()}`;
             const existingIdx = draft.offers.findIndex(
@@ -199,6 +361,7 @@ export async function POST(req: Request) {
               draft.offers[existingIdx] = {
                 ...offer,
                 id: prev.id,
+                packageReady: true,
                 stage: prev.stage,
                 notes: prev.notes,
                 savedAt: prev.savedAt,
@@ -209,6 +372,7 @@ export async function POST(req: Request) {
               draft.offers.unshift({
                 ...offer,
                 id: `off-${now}-${Math.random().toString(36).slice(2, 6)}`,
+                packageReady: true,
                 stage: "saved",
                 notes: "",
                 savedAt: now,
@@ -234,20 +398,39 @@ export async function POST(req: Request) {
         } satisfies ProgressStepEvent);
 
         send("result", { report, summary, store: updatedDb });
+        void recordTelemetryEvent({
+          workspaceId: wid,
+          event: "hunt_completed",
+          meta: {
+            companyScale,
+            offersCount: report.discoveredOffers.length,
+            durationMs: summary.durationMs,
+            turns: summary.turns,
+          },
+        });
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
+        void recordTelemetryEvent({
+          workspaceId: wid,
+          event: "hunt_error",
+          meta: { companyScale, durationMs: Date.now() - startedAt, message: message.slice(0, 100) },
+        });
         send("error", { message });
       } finally {
-        controller.close();
+        try {
+          controller.close();
+        } catch {
+          // already closed
+        }
       }
     },
   });
 
-  return new Response(stream, {
-    headers: {
-      "Content-Type": "text/event-stream; charset=utf-8",
-      "Cache-Control": "no-cache, no-transform",
-      Connection: "keep-alive",
-    },
+  const headers = new Headers({
+    "Content-Type": "text/event-stream; charset=utf-8",
+    "Cache-Control": "private, no-cache, no-transform",
+    Connection: "keep-alive",
   });
+  if (access.workspaceCookie) headers.append("Set-Cookie", access.workspaceCookie);
+  return new Response(stream, { headers });
 }

@@ -46,6 +46,7 @@ export interface ResumeHeaderProposal {
   highlight: string;
   contact: string;
   targetRole: string;
+  avatarUrl?: string;
   links: { label: string; url: string }[];
   oneLineIntro: string;
   education: string;
@@ -141,6 +142,8 @@ export interface DiscoveredOfferPackage {
     coldEmailSubject: string;
     coldEmailBody: string;
     applyChannel: string;
+    greetingSteps?: string[];
+    applySteps?: string[];
   };
 }
 

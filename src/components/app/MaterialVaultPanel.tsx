@@ -1,10 +1,12 @@
 "use client";
 
 import { useRef, useState } from "react";
+import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
 import type { MaterialFormat, MaterialItem, OfferHuntDatabase } from "@/lib/storage/db";
 
 interface MaterialVaultPanelProps {
   materials: MaterialItem[];
+  avatarUrl?: string;
   onStoreUpdated: (nextStore: OfferHuntDatabase) => void;
 }
 
@@ -14,6 +16,12 @@ function formatIcon(format: MaterialFormat): string {
       return "sticky_note_2";
     case "pdf":
       return "picture_as_pdf";
+    case "image":
+      return "image";
+    case "csv":
+      return "table_chart";
+    case "json":
+      return "data_object";
     case "tex":
     case "html":
       return "code";
@@ -35,7 +43,11 @@ function formatMeta(item: MaterialItem): string {
   return `${(item.sizeBytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
-export function MaterialVaultPanel({ materials, onStoreUpdated }: MaterialVaultPanelProps) {
+export function MaterialVaultPanel({
+  materials,
+  avatarUrl,
+  onStoreUpdated,
+}: MaterialVaultPanelProps) {
   const inputRef = useRef<HTMLInputElement>(null);
   const [uploading, setUploading] = useState(false);
   const [dragging, setDragging] = useState(false);
@@ -43,12 +55,24 @@ export function MaterialVaultPanel({ materials, onStoreUpdated }: MaterialVaultP
   const [noteTitle, setNoteTitle] = useState("");
   const [noteText, setNoteText] = useState("");
   const [error, setError] = useState<string | null>(null);
+  const [pendingDeleteId, setPendingDeleteId] = useState<string | null>(null);
 
   const enabledCount = materials.filter((m) => m.enabled).length;
 
   async function uploadFiles(fileList: FileList | File[]) {
     const files = Array.from(fileList);
     if (files.length === 0) return;
+    if (files.length > 5) {
+      setError("单次最多上传 5 个文件，请分批上传。");
+      if (inputRef.current) inputRef.current.value = "";
+      return;
+    }
+    const oversized = files.find((f) => f.size > 5 * 1024 * 1024);
+    if (oversized) {
+      setError(`${oversized.name} 超过单文件 5 MB 限制。`);
+      if (inputRef.current) inputRef.current.value = "";
+      return;
+    }
     setUploading(true);
     setError(null);
     try {
@@ -107,14 +131,27 @@ export function MaterialVaultPanel({ materials, onStoreUpdated }: MaterialVaultP
     if (res.ok) onStoreUpdated((await res.json()) as OfferHuntDatabase);
   }
 
-  async function deleteMaterial(id: string) {
-    if (!window.confirm("从素材库删除这份素材？")) return;
+  async function confirmDeleteMaterial(id: string) {
     const res = await fetch("/api/materials", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ action: "delete", id }),
     });
     if (res.ok) onStoreUpdated((await res.json()) as OfferHuntDatabase);
+    setPendingDeleteId(null);
+  }
+
+  async function setAsAvatar(nextUrl: string | null) {
+    const res = await fetch("/api/store", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action: "set_avatar", avatarUrl: nextUrl }),
+    });
+    if (res.ok) onStoreUpdated((await res.json()) as OfferHuntDatabase);
+  }
+
+  function deleteMaterial(id: string) {
+    setPendingDeleteId(id);
   }
 
   return (
@@ -156,7 +193,7 @@ export function MaterialVaultPanel({ materials, onStoreUpdated }: MaterialVaultP
             ref={inputRef}
             type="file"
             multiple
-            accept=".pdf,.docx,.md,.txt,.tex,.html,.htm"
+            accept=".pdf,.docx,.png,.jpg,.jpeg,.webp,.gif,.md,.markdown,.txt,.rtf,.csv,.tsv,.json,.yaml,.yml,.tex,.html,.htm,.xml,.rst,.org,.log,.adoc,image/*"
             className="hidden"
             onChange={(e) => e.target.files && uploadFiles(e.target.files)}
           />
@@ -208,10 +245,10 @@ export function MaterialVaultPanel({ materials, onStoreUpdated }: MaterialVaultP
         </div>
         <div className="relative z-10 space-y-0.5">
           <div className="text-[13px] font-medium text-[var(--md-sys-color-on-surface)]">
-            {uploading ? "正在解析文件…" : dragging ? "松手即可导入素材" : "拖入或点击上传多个文件"}
+            {uploading ? "正在解析…" : dragging ? "松手导入" : "拖入、粘贴或点击上传"}
           </div>
           <div className="text-[11px] text-[var(--md-sys-color-on-surface-variant)]">
-            支持 PDF · DOCX · MD · TEX · TXT · HTML
+            PDF / Word / 图片截图 / Markdown / TXT（≤ 5MB）
           </div>
         </div>
       </div>
@@ -274,8 +311,8 @@ export function MaterialVaultPanel({ materials, onStoreUpdated }: MaterialVaultP
         <div className="space-y-3">
           <md-divider />
           <div className="flex items-center justify-between text-[11px] font-medium text-[var(--md-sys-color-on-surface-variant)]">
-            <span>只分析勾选的素材</span>
-            <span>已启用 {enabledCount} 份</span>
+            <span>已勾选参与分析</span>
+            <span>{enabledCount} 份</span>
           </div>
           <ul className="space-y-2">
             {materials.map((m) => (
@@ -294,17 +331,25 @@ export function MaterialVaultPanel({ materials, onStoreUpdated }: MaterialVaultP
                     onChange={() => toggleMaterial(m.id, !m.enabled)}
                     className="h-4 w-4 shrink-0 cursor-pointer rounded accent-[var(--md-sys-color-primary)]"
                   />
-                  <span
-                    className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-full ${
-                      m.format === "note"
-                        ? "bg-[var(--md-sys-color-secondary-container)] text-[var(--md-sys-color-on-secondary-container)]"
-                        : "bg-[var(--md-sys-color-primary-container)]/75 text-[var(--md-sys-color-on-primary-container)]"
-                    }`}
-                  >
-                    <span className="material-symbols-rounded" style={{ fontSize: "17px" }}>
-                      {formatIcon(m.format)}
+                  {m.format === "image" && m.dataUrl ? (
+                    <img
+                      src={m.dataUrl}
+                      alt={m.name}
+                      className="h-8 w-8 shrink-0 rounded-lg border border-[var(--md-sys-color-outline-variant)] object-cover"
+                    />
+                  ) : (
+                    <span
+                      className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-full ${
+                        m.format === "note"
+                          ? "bg-[var(--md-sys-color-secondary-container)] text-[var(--md-sys-color-on-secondary-container)]"
+                          : "bg-[var(--md-sys-color-primary-container)]/75 text-[var(--md-sys-color-on-primary-container)]"
+                      }`}
+                    >
+                      <span className="material-symbols-rounded" style={{ fontSize: "17px" }}>
+                        {formatIcon(m.format)}
+                      </span>
                     </span>
-                  </span>
+                  )}
                   <div className="min-w-0 flex-1">
                     <div
                       className={`truncate text-xs font-medium ${
@@ -322,6 +367,20 @@ export function MaterialVaultPanel({ materials, onStoreUpdated }: MaterialVaultP
                     </div>
                   </div>
                 </label>
+
+                {m.format === "image" && m.dataUrl && (
+                  <button
+                    type="button"
+                    onClick={() => void setAsAvatar(avatarUrl === m.dataUrl ? null : m.dataUrl!)}
+                    className={`shrink-0 rounded-full px-2.5 py-1 text-[11px] font-medium transition-colors ${
+                      avatarUrl === m.dataUrl
+                        ? "bg-[var(--md-sys-color-primary)] text-white"
+                        : "bg-white text-[var(--md-sys-color-primary)] ring-1 ring-[var(--md-sys-color-outline-variant)] hover:bg-[var(--md-sys-color-primary-container)]/50"
+                    }`}
+                  >
+                    {avatarUrl === m.dataUrl ? "简历头像" : "设为头像"}
+                  </button>
+                )}
 
                 <md-icon-button
                   type="button"
@@ -346,6 +405,16 @@ export function MaterialVaultPanel({ materials, onStoreUpdated }: MaterialVaultP
           </div>
         )
       )}
+      <ConfirmDialog
+        open={Boolean(pendingDeleteId)}
+        title="从素材库删除这份素材？"
+        description="删除后将不再参与后续的简历点评和生成。"
+        confirmLabel="删除"
+        onCancel={() => setPendingDeleteId(null)}
+        onConfirm={() => {
+          if (pendingDeleteId) void confirmDeleteMaterial(pendingDeleteId);
+        }}
+      />
     </div>
   );
 }

@@ -4,6 +4,14 @@
 @source "../../node_modules/@appica/ui-react/dist";
 
 :root {
+  /* Restore crisp Tailwind radius scale (avoid @appica/ui-react's oversized 18px --radius-xl clipping text) */
+  --radius-sm: 0.375rem;
+  --radius-md: 0.5rem;
+  --radius-lg: 0.625rem;
+  --radius-xl: 0.75rem;
+  --radius-2xl: 1rem;
+  --radius-3xl: 1.5rem;
+
   /* Material 3 baseline tokens (dynamically hydrated by @material/material-color-utilities on mount) */
   --md-sys-color-primary: #0b57d0;
   --md-sys-color-on-primary: #ffffff;
@@ -105,18 +113,15 @@ button:not(:disabled), summary {
   touch-action: manipulation;
 }
 
-:focus-visible {
-  outline: 2px solid var(--md-sys-color-primary);
-  outline-offset: 2px;
+@layer base {
+  :focus-visible {
+    outline: 2px solid var(--md-sys-color-primary);
+    outline-offset: 2px;
+  }
 }
 
 nav[aria-label="求职工作台"] button {
   white-space: nowrap;
-}
-
-nav[aria-label="求职工作台"] [aria-current="page"] {
-  background-color: var(--md-sys-color-primary-container);
-  color: var(--md-sys-color-on-primary-container);
 }
 
 @media (max-width: 639px) {
@@ -142,18 +147,37 @@ nav[aria-label="求职工作台"] [aria-current="page"] {
 }
 
 .gemini-spark-box {
-  border-radius: 20px;
-  padding: 1.5px;
+  border-radius: 24px;
+  padding: 1px;
   background: var(--md-sys-color-outline-variant);
+  box-shadow: 0 2px 10px rgba(15, 23, 42, 0.04);
+  transition: background-color 180ms ease, box-shadow 180ms ease;
 }
 
 .gemini-spark-box:focus-within {
-  background: var(--md-sys-color-primary);
+  background: color-mix(in srgb, var(--md-sys-color-primary) 55%, var(--md-sys-color-outline-variant));
+  box-shadow:
+    0 4px 18px rgba(11, 87, 208, 0.08),
+    0 0 0 3px color-mix(in srgb, var(--md-sys-color-primary) 12%, transparent);
 }
 
 .gemini-spark-box[data-active="true"] {
+  padding: 2px;
   background: conic-gradient(from var(--spark-angle), #4285f4, #9b72cb, #d96570, #4285f4);
   animation: gemini-spark-spin 4s linear infinite;
+}
+
+.tier-ultra-ring {
+  padding: 1.5px;
+  background: conic-gradient(
+    from var(--spark-angle),
+    #f59e0b,
+    #ec4899,
+    #8b5cf6,
+    #38bdf8,
+    #f59e0b
+  );
+  animation: gemini-spark-spin 5s linear infinite;
 }
 
 @media (prefers-reduced-motion: reduce) {

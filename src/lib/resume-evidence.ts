@@ -154,7 +154,6 @@ export function indexResumeSources(store: OfferHuntDatabase, materialLimit: numb
       profile.name,
       profile.contact,
       profile.education,
-      profile.githubHandle,
       ...profile.targetRoles,
       ...profile.skills,
       ...profile.links.map((l) => l.url),

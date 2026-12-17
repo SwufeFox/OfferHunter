@@ -1,40 +1,93 @@
 "use client";
 
-import { useEffect, useState } from "react";
-import { MotionConfig } from "framer-motion";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { AnimatePresence, MotionConfig, motion } from "framer-motion";
 import { OfferHuntWorkspace } from "@/components/OfferHuntWorkspace";
+import {
+  AccountTierModal,
+  TierBadgeButton,
+  type AccountSnapshot,
+} from "@/components/app/AccountTierModal";
+import { FeedbackAndPrivacyBar } from "@/components/app/FeedbackAndPrivacyBar";
+import { InviteGateModal } from "@/components/app/InviteGateModal";
 import { ProfileMentorView } from "@/components/app/ProfileMentorView";
 import { ResumeBuilderView } from "@/components/app/ResumeBuilderView";
 import { applyMaterialDynamicSeed } from "@/components/material/MaterialProvider";
+import { BriefcaseIcon, ProfileBookIcon, ResumeDocIcon } from "@/components/ui/DynamicNavIcons";
 import { GeminiSpark } from "@/components/ui/GeminiSpark";
 import type { OfferHuntDatabase } from "@/lib/storage/db";
 import { applyStoreMutation, type StoreMutationResult } from "@/lib/store-mutations";
+import { trackEvent } from "@/lib/telemetry/client";
 
 const views = [
-  { id: "mentor", label: "建档", symbol: "person_book" },
-  { id: "builder", label: "简历", symbol: "description" },
-  { id: "radar", label: "投递", symbol: "work_outline" },
+  { id: "mentor", label: "建档", Icon: ProfileBookIcon },
+  { id: "builder", label: "简历", Icon: ResumeDocIcon },
+  { id: "radar", label: "投递", Icon: BriefcaseIcon },
 ] as const;
 
 type AppView = (typeof views)[number]["id"];
 
+const LUCKY_CHARMS = [
+  "Offer +1 ✨",
+  "简历直通二面 🚀",
+  "HR 秒回你 🎯",
+  "面试官频频点头 💡",
+  "薪资超预期 🎉",
+] as const;
+
 export default function OfferHuntApp() {
   const [view, setView] = useState<AppView>("mentor");
+  const [hoveredView, setHoveredView] = useState<AppView | null>(null);
+  const [luckyCharm, setLuckyCharm] = useState<{ id: number; text: string } | null>(null);
+  const [sparkSpin, setSparkSpin] = useState(0);
+  const charmTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [store, setStore] = useState<OfferHuntDatabase | null>(null);
   const [loadFailed, setLoadFailed] = useState(false);
+  const [authRequired, setAuthRequired] = useState(false);
+  const [websiteCaptureSupported, setWebsiteCaptureSupported] = useState(true);
+  const [accountSnapshot, setAccountSnapshot] = useState<AccountSnapshot | null>(null);
+  const [accountModalOpen, setAccountModalOpen] = useState(false);
+
+  const bootstrap = useCallback(async () => {
+    setLoadFailed(false);
+    try {
+      const authRes = await fetch("/api/auth");
+      if (authRes.ok) {
+        const authData = (await authRes.json()) as {
+          gateEnabled?: boolean;
+          authenticated?: boolean;
+          features?: { websiteCapture?: boolean };
+        };
+        if (typeof authData.features?.websiteCapture === "boolean") {
+          setWebsiteCaptureSupported(authData.features.websiteCapture);
+        }
+        if (authData.gateEnabled && !authData.authenticated) {
+          setAuthRequired(true);
+          return;
+        }
+      }
+      setAuthRequired(false);
+
+      const res = await fetch("/api/store");
+      if (res.status === 401) {
+        setAuthRequired(true);
+        return;
+      }
+      if (!res.ok) throw new Error();
+      setStore(await res.json());
+      const acctRes = await fetch("/api/account");
+      if (acctRes.ok) {
+        setAccountSnapshot((await acctRes.json()) as AccountSnapshot);
+      }
+      trackEvent("app_loaded");
+    } catch {
+      setLoadFailed(true);
+    }
+  }, []);
 
   useEffect(() => {
-    async function loadStore() {
-      try {
-        const res = await fetch("/api/store");
-        if (!res.ok) throw new Error();
-        setStore(await res.json());
-      } catch {
-        setLoadFailed(true);
-      }
-    }
-    void loadStore();
-  }, []);
+    void bootstrap();
+  }, [bootstrap]);
 
   async function mutateStore(payload: Record<string, unknown>) {
     const res = await fetch("/api/store", {
@@ -42,14 +95,45 @@ export default function OfferHuntApp() {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload),
     });
+    if (res.status === 401) {
+      setAuthRequired(true);
+      return;
+    }
     if (!res.ok) return;
     const result = (await res.json()) as StoreMutationResult;
     setStore((current) => (current ? applyStoreMutation(current, result) : current));
   }
 
+  async function handleResetAllData() {
+    const res = await fetch("/api/store", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action: "reset_all" }),
+    });
+    if (res.ok) {
+      setStore((await res.json()) as OfferHuntDatabase);
+      applyMaterialDynamicSeed();
+      setView("mentor");
+    }
+  }
+
   function navigate(next: AppView) {
     if (view === "radar") applyMaterialDynamicSeed();
+    if (next !== view) {
+      trackEvent("view_changed", { from: view, to: next });
+    }
     setView(next);
+  }
+
+  if (authRequired) {
+    return (
+      <InviteGateModal
+        onUnlocked={() => {
+          setAuthRequired(false);
+          void bootstrap();
+        }}
+      />
+    );
   }
 
   if (!store) {
@@ -58,7 +142,7 @@ export default function OfferHuntApp() {
         {loadFailed ? (
           <>
             档案加载失败。
-            <md-outlined-button onClick={() => location.reload()}>重新加载</md-outlined-button>
+            <md-outlined-button onClick={() => void bootstrap()}>重新加载</md-outlined-button>
           </>
         ) : (
           <md-circular-progress indeterminate four-color aria-label="正在读取档案" />
@@ -72,32 +156,100 @@ export default function OfferHuntApp() {
       <div className="flex h-dvh flex-col overflow-hidden">
         <header className="shrink-0">
           <div className="mx-auto flex h-14 max-w-[1440px] items-center justify-between px-3 sm:h-16 sm:px-6">
-            <h1
-              translate="no"
-              className="flex items-center gap-1.5 text-base font-semibold tracking-tight sm:text-lg"
-            >
-              <GeminiSpark className="size-5 sm:size-6" />
-              OfferHunt
-            </h1>
-            <nav aria-label="求职工作台" className="flex gap-0.5 sm:gap-1">
-              {views.map((item) => (
-                <button
-                  key={item.id}
-                  type="button"
-                  aria-current={view === item.id ? "page" : undefined}
-                  onClick={() => navigate(item.id)}
-                  className="flex h-10 items-center gap-2 rounded-full px-3 text-sm font-medium text-[var(--md-sys-color-on-surface-variant)] transition-colors hover:bg-[var(--md-sys-color-surface-container)] sm:px-5"
+            <div className="relative flex items-center">
+              <button
+                type="button"
+                onClick={() => {
+                  setSparkSpin((n) => n + 180);
+                  const text = LUCKY_CHARMS[Math.floor(Math.random() * LUCKY_CHARMS.length)]!;
+                  const id = Date.now();
+                  setLuckyCharm({ id, text });
+                  if (charmTimerRef.current) clearTimeout(charmTimerRef.current);
+                  charmTimerRef.current = setTimeout(() => {
+                    setLuckyCharm(null);
+                  }, 1800);
+                }}
+                title="点一下抽求职好运签"
+                className="group flex items-center gap-1.5 rounded-full px-1.5 py-1 text-base font-semibold tracking-tight transition-colors hover:bg-[var(--md-sys-color-surface-container)]/60 sm:text-lg"
+              >
+                <motion.span
+                  animate={{ rotate: sparkSpin }}
+                  whileHover={{ scale: 1.12, rotate: sparkSpin + 12 }}
+                  whileTap={{ scale: 0.92 }}
+                  transition={{ type: "spring", stiffness: 360, damping: 18 }}
+                  className="inline-flex drop-shadow-[0_2px_6px_rgba(79,70,229,0.28)]"
                 >
-                  <span aria-hidden="true" className="material-symbols-rounded hidden sm:inline">
-                    {item.symbol}
+                  <GeminiSpark className="size-7 sm:size-8" />
+                </motion.span>
+                <span translate="no" className="ml-0.5 text-[17px] font-bold tracking-[-0.03em] text-[#0f172a] sm:text-[19px]">
+                  Offer
+                  <span className="bg-gradient-to-r from-[#2563eb] via-[#5b4ce6] to-[#9333ea] bg-clip-text text-transparent">
+                    Hunt
                   </span>
-                  {item.label}
-                  {item.id === "radar" && store.offers.length > 0 && (
-                    <span className="hidden text-xs tabular-nums sm:inline">{store.offers.length}</span>
-                  )}
-                </button>
-              ))}
-            </nav>
+                </span>
+              </button>
+              <AnimatePresence mode="popLayout">
+                {luckyCharm && (
+                  <motion.span
+                    key={luckyCharm.id}
+                    initial={{ opacity: 0, y: 6, scale: 0.92 }}
+                    animate={{ opacity: 1, y: 0, scale: 1 }}
+                    exit={{ opacity: 0, y: -8, scale: 0.92 }}
+                    transition={{ type: "spring", stiffness: 460, damping: 28 }}
+                    className="pointer-events-none absolute left-full top-1/2 ml-2 hidden -translate-y-1/2 whitespace-nowrap rounded-full bg-[var(--md-sys-color-primary-container)] px-2.5 py-0.5 text-xs font-medium text-[var(--md-sys-color-on-primary-container)] shadow-xs sm:inline-block"
+                  >
+                    {luckyCharm.text}
+                  </motion.span>
+                )}
+              </AnimatePresence>
+            </div>
+            <div className="flex items-center gap-2 sm:gap-3">
+              <nav aria-label="求职工作台" className="flex gap-0.5 sm:gap-1">
+                {views.map((item) => {
+                  const isActive = view === item.id;
+                  const isHovered = hoveredView === item.id;
+                  const Icon = item.Icon;
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      aria-current={isActive ? "page" : undefined}
+                      onClick={() => navigate(item.id)}
+                      onMouseEnter={() => setHoveredView(item.id)}
+                      onMouseLeave={() => setHoveredView((cur) => (cur === item.id ? null : cur))}
+                      className={`relative flex h-10 items-center gap-2 rounded-full px-3 text-sm font-medium transition-colors sm:px-5 ${
+                        isActive
+                          ? "text-[var(--md-sys-color-on-primary-container)]"
+                          : "text-[var(--md-sys-color-on-surface-variant)] hover:bg-[var(--md-sys-color-surface-container)]/70"
+                      }`}
+                    >
+                      {isActive && (
+                        <motion.span
+                          layoutId="offerhunt-nav-pill"
+                          transition={{ type: "spring", stiffness: 420, damping: 32 }}
+                          className="absolute inset-0 rounded-full bg-[var(--md-sys-color-primary-container)]"
+                        />
+                      )}
+                      <span className="relative z-10 flex items-center gap-2">
+                        <Icon active={isActive} hovered={isHovered} className="hidden size-[18px] sm:inline-block" />
+                        {item.label}
+                        {item.id === "radar" && store.offers.length > 0 && (
+                          <span className="hidden text-xs tabular-nums sm:inline">{store.offers.length}</span>
+                        )}
+                      </span>
+                    </button>
+                  );
+                })}
+              </nav>
+              <TierBadgeButton
+                snapshot={accountSnapshot}
+                onClick={async () => {
+                  setAccountModalOpen(true);
+                  const res = await fetch("/api/account");
+                  if (res.ok) setAccountSnapshot((await res.json()) as AccountSnapshot);
+                }}
+              />
+            </div>
           </div>
         </header>
         <main className="min-h-0 flex-1">
@@ -123,6 +275,8 @@ export default function OfferHuntApp() {
                 <OfferHuntWorkspace
                   store={store}
                   onStoreUpdated={setStore}
+                  userTier={accountSnapshot?.tier ?? "pro"}
+                  websiteCaptureSupported={websiteCaptureSupported}
                   onUpdateOffer={(id, patch) => mutateStore({ action: "update_offer", id, ...patch })}
                   onDeleteOffer={(id) => mutateStore({ action: "delete_offer", id })}
                 />
@@ -130,6 +284,14 @@ export default function OfferHuntApp() {
             </div>
           )}
         </main>
+        <FeedbackAndPrivacyBar currentView={view} onResetAllData={handleResetAllData} />
+        <AccountTierModal
+          open={accountModalOpen}
+          snapshot={accountSnapshot}
+          onClose={() => setAccountModalOpen(false)}
+          onUpdated={setAccountSnapshot}
+          onWorkspaceReload={bootstrap}
+        />
       </div>
     </MotionConfig>
   );

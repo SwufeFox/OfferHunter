@@ -1,0 +1,613 @@
+"use client";
+
+import { useEffect, useState } from "react";
+import { AnimatePresence, motion } from "framer-motion";
+import { Check, Crown, KeyRound, LogOut, Sparkles, User, X, Zap } from "lucide-react";
+import type { PublicAccount } from "@/lib/security/accounts";
+import type { TierConfig, UserTier } from "@/lib/security/tiers";
+
+export interface AccountSnapshot {
+  account: PublicAccount | null;
+  tier: UserTier;
+  tierConfig: TierConfig;
+  usage: {
+    usedToday: number;
+    dailyLimit: number;
+    used10m: number;
+    limit10m: number;
+  };
+  canSwitchTier: boolean;
+  allTiers: Record<UserTier, TierConfig>;
+}
+
+export function TierBadgeButton({
+  snapshot,
+  onClick,
+}: {
+  snapshot: AccountSnapshot | null;
+  onClick: () => void;
+}) {
+  const tier: UserTier = snapshot?.tier ?? "pro";
+  const userLabel = snapshot?.account?.name;
+
+  if (tier === "ultra") {
+    return (
+      <button
+        type="button"
+        onClick={onClick}
+        className="tier-ultra-ring group relative inline-flex rounded-full shadow-[0_2px_14px_rgba(139,92,246,0.35)] transition-transform hover:scale-[1.03] active:scale-[0.98]"
+      >
+        <span className="inline-flex h-8 items-center gap-1.5 rounded-full bg-[#0b0d17] px-3 text-xs font-bold tracking-wide text-white">
+          <Crown className="size-3.5 text-amber-300" aria-hidden />
+          <span className="bg-gradient-to-r from-amber-200 via-fuchsia-200 to-cyan-200 bg-clip-text text-transparent">
+            ULTRA
+          </span>
+          {userLabel && (
+            <span className="hidden max-w-[72px] truncate border-l border-white/15 pl-1.5 font-normal text-white/75 sm:inline">
+              {userLabel}
+            </span>
+          )}
+        </span>
+      </button>
+    );
+  }
+
+  if (tier === "pro") {
+    return (
+      <button
+        type="button"
+        onClick={onClick}
+        className="inline-flex h-8.5 items-center gap-1.5 rounded-full bg-gradient-to-r from-[#1d4ed8] via-[#4f46e5] to-[#7c3aed] px-3.5 text-xs font-semibold tracking-wide text-white shadow-[0_2px_10px_rgba(79,70,229,0.28)] transition-all hover:opacity-95 hover:shadow-[0_4px_14px_rgba(79,70,229,0.36)] active:scale-[0.98]"
+      >
+        <Zap className="size-3.5 fill-current text-blue-100" aria-hidden />
+        <span>PRO</span>
+        {userLabel && (
+          <span className="hidden max-w-[72px] truncate border-l border-white/25 pl-1.5 font-normal text-white/90 sm:inline">
+            {userLabel}
+          </span>
+        )}
+      </button>
+    );
+  }
+
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      className="inline-flex h-8.5 items-center gap-1.5 rounded-full border border-[var(--md-sys-color-outline-variant)] bg-white px-3 text-xs font-semibold text-[var(--md-sys-color-on-surface-variant)] transition-colors hover:bg-[var(--md-sys-color-surface-container-low)] hover:text-[var(--md-sys-color-on-surface)]"
+    >
+      <User className="size-3.5" aria-hidden />
+      <span>FREE</span>
+      {userLabel && (
+        <span className="hidden max-w-[72px] truncate border-l border-[var(--md-sys-color-outline-variant)] pl-1.5 font-normal sm:inline">
+          {userLabel}
+        </span>
+      )}
+    </button>
+  );
+}
+
+export function AccountTierModal({
+  open,
+  snapshot,
+  onClose,
+  onUpdated,
+  onWorkspaceReload,
+}: {
+  open: boolean;
+  snapshot: AccountSnapshot | null;
+  onClose: () => void;
+  onUpdated: (next: AccountSnapshot) => void;
+  onWorkspaceReload: () => Promise<void>;
+}) {
+  const [authMode, setAuthMode] = useState<"none" | "login" | "register">("none");
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
+  const [name, setName] = useState("");
+  const [redeemCode, setRedeemCode] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    function onKeyDown(e: KeyboardEvent) {
+      if (e.key === "Escape") onClose();
+    }
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [open, onClose]);
+
+  async function refreshAccount() {
+    const res = await fetch("/api/account");
+    if (res.ok) onUpdated((await res.json()) as AccountSnapshot);
+  }
+
+  async function handleAuthSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    if (busy || authMode === "none") return;
+    setBusy(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const res = await fetch("/api/account", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: authMode,
+          email: email.trim(),
+          password,
+          ...(authMode === "register" ? { name: name.trim() } : {}),
+        }),
+      });
+      const data = (await res.json().catch(() => ({}))) as AccountSnapshot & {
+        error?: string;
+        workspaceChanged?: boolean;
+      };
+      if (!res.ok) {
+        setError(data.error || "操作失败，请重试。");
+        return;
+      }
+      onUpdated(data);
+      setAuthMode("none");
+      setPassword("");
+      setNotice(authMode === "register" ? "账号已创建，当前档案已自动绑定。" : "登录成功！");
+      if (data.workspaceChanged) {
+        await onWorkspaceReload();
+      }
+    } catch {
+      setError("网络请求失败，请重试。");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleLogout() {
+    if (busy) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await fetch("/api/account", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "logout" }),
+      });
+      await refreshAccount();
+      await onWorkspaceReload();
+      setNotice("已退出登录，切换回本地访客空间。");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleSwitchTier(tier: UserTier) {
+    if (busy || !snapshot || snapshot.tier === tier) return;
+    setBusy(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const res = await fetch("/api/account", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "switch_tier", tier }),
+      });
+      const data = (await res.json().catch(() => ({}))) as AccountSnapshot & { error?: string };
+      if (!res.ok) {
+        setError(data.error || "切换失败");
+        return;
+      }
+      onUpdated(data);
+      setNotice(`已切换至 ${data.tierConfig.name}`);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleRedeem(e: React.FormEvent) {
+    e.preventDefault();
+    if (busy || !redeemCode.trim()) return;
+    setBusy(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const res = await fetch("/api/account", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "redeem_code", code: redeemCode.trim() }),
+      });
+      const data = (await res.json().catch(() => ({}))) as AccountSnapshot & { error?: string };
+      if (!res.ok) {
+        setError(data.error || "兑换失败");
+        return;
+      }
+      onUpdated(data);
+      setRedeemCode("");
+      setNotice(`恭喜解锁 ${data.tierConfig.name} 档位！`);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const tier = snapshot?.tier ?? "pro";
+  const usage = snapshot?.usage ?? { usedToday: 0, dailyLimit: 50, used10m: 0, limit10m: 15 };
+  const usagePct = Math.min(100, Math.round((usage.usedToday / Math.max(1, usage.dailyLimit)) * 100));
+  const tiers: UserTier[] = ["free", "pro", "ultra"];
+
+  return (
+    <AnimatePresence>
+      {open && snapshot && (
+        <motion.div
+          role="dialog"
+          aria-modal="true"
+          aria-label="账户与会员分级"
+          initial={{ opacity: 0 }}
+          animate={{ opacity: 1 }}
+          exit={{ opacity: 0 }}
+          transition={{ duration: 0.16 }}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-3 backdrop-blur-[3px] sm:p-5"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) onClose();
+          }}
+        >
+          <motion.div
+            initial={{ opacity: 0, scale: 0.96, y: 10 }}
+            animate={{ opacity: 1, scale: 1, y: 0 }}
+            exit={{ opacity: 0, scale: 0.96, y: 8 }}
+            transition={{ type: "spring", stiffness: 420, damping: 30 }}
+            className="max-h-[90dvh] w-full max-w-3xl overflow-y-auto rounded-[28px] border border-[var(--md-sys-color-outline-variant)]/80 bg-[var(--md-sys-color-surface)] p-5 shadow-2xl sm:p-7"
+          >
+            {/* Header */}
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h2 className="text-lg font-bold tracking-tight text-slate-900">
+                  账户与会员
+                </h2>
+                <p className="mt-0.5 text-xs text-slate-500">
+                  今日额度 {usage.usedToday} / {usage.dailyLimit} 次
+                </p>
+              </div>
+              <button
+                type="button"
+                aria-label="关闭"
+                onClick={onClose}
+                className="rounded-full p-1.5 text-slate-400 transition-colors hover:bg-slate-100 hover:text-slate-700"
+              >
+                <X className="size-4" />
+              </button>
+            </div>
+
+            {/* Quota progress bar + account strip */}
+            <div className="mt-4 rounded-2xl border border-[var(--md-sys-color-outline-variant)]/70 bg-white p-4">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-center gap-3">
+                  <div
+                    className={`flex size-10 items-center justify-center rounded-full text-sm font-bold ${
+                      tier === "ultra"
+                        ? "bg-[#0b0d17] text-amber-300 ring-2 ring-violet-400"
+                        : tier === "pro"
+                          ? "bg-gradient-to-tr from-[#2563eb] to-[#7c3aed] text-white"
+                          : "bg-[var(--md-sys-color-surface-container)] text-[var(--md-sys-color-on-surface-variant)]"
+                    }`}
+                  >
+                    {snapshot.account ? snapshot.account.name.slice(0, 1).toUpperCase() : "访"}
+                  </div>
+                  <div>
+                    <div className="flex items-center gap-2 text-sm font-semibold">
+                      <span>{snapshot.account ? snapshot.account.name : "访客工作区"}</span>
+                      <span
+                        className={`rounded-full px-2 py-0.5 text-[10px] font-bold uppercase ${
+                          tier === "ultra"
+                            ? "bg-[#0b0d17] text-amber-300"
+                            : tier === "pro"
+                              ? "bg-indigo-100 text-indigo-700"
+                              : "bg-slate-100 text-slate-600"
+                        }`}
+                      >
+                        {snapshot.tierConfig.name}
+                      </span>
+                    </div>
+                    <p className="text-xs text-[var(--md-sys-color-on-surface-variant)]">
+                      {snapshot.account
+                        ? snapshot.account.email
+                        : "注册账号后可跨设备同步简历与投递记录"}
+                    </p>
+                  </div>
+                </div>
+
+                {snapshot.account ? (
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => void handleLogout()}
+                    className="inline-flex items-center gap-1.5 rounded-full border border-[var(--md-sys-color-outline-variant)] px-3.5 py-1.5 text-xs font-medium text-[var(--md-sys-color-on-surface-variant)] hover:bg-[var(--md-sys-color-surface-container-low)]"
+                  >
+                    <LogOut className="size-3.5" />
+                    退出登录
+                  </button>
+                ) : (
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setAuthMode(authMode === "login" ? "none" : "login");
+                        setError(null);
+                      }}
+                      className="rounded-full border border-slate-200 px-3.5 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50"
+                    >
+                      登录
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setAuthMode(authMode === "register" ? "none" : "register");
+                        setError(null);
+                      }}
+                      className="rounded-full bg-slate-900 px-3.5 py-1.5 text-xs font-medium text-white transition-opacity hover:opacity-90"
+                    >
+                      注册账号
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              {/* Daily quota bar */}
+              <div className="mt-3.5">
+                <div className="h-1.5 w-full overflow-hidden rounded-full bg-[var(--md-sys-color-surface-container)]">
+                  <div
+                    className="h-full rounded-full transition-all duration-500"
+                    style={{
+                      width: `${Math.max(4, usagePct)}%`,
+                      background:
+                        tier === "ultra"
+                          ? "linear-gradient(90deg, #f59e0b, #ec4899, #8b5cf6)"
+                          : tier === "pro"
+                            ? "linear-gradient(90deg, #2563eb, #7c3aed)"
+                            : "#64748b",
+                    }}
+                  />
+                </div>
+              </div>
+
+              {/* Inline Login / Register form */}
+              <AnimatePresence initial={false}>
+                {authMode !== "none" && !snapshot.account && (
+                  <motion.form
+                    initial={{ opacity: 0, height: 0 }}
+                    animate={{ opacity: 1, height: "auto" }}
+                    exit={{ opacity: 0, height: 0 }}
+                    onSubmit={handleAuthSubmit}
+                    className="mt-4 overflow-hidden border-t border-[var(--md-sys-color-outline-variant)]/60 pt-4"
+                  >
+                    <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+                      {authMode === "register" && (
+                        <input
+                          type="text"
+                          placeholder="昵称（选填）"
+                          value={name}
+                          onChange={(e) => setName(e.target.value)}
+                          className="rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 text-xs text-slate-900 outline-none transition-colors focus:border-indigo-500 focus:bg-white"
+                        />
+                      )}
+                      <input
+                        type="email"
+                        required
+                        placeholder="邮箱地址"
+                        value={email}
+                        onChange={(e) => setEmail(e.target.value)}
+                        className="rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 text-xs text-slate-900 outline-none transition-colors focus:border-indigo-500 focus:bg-white"
+                      />
+                      <input
+                        type="password"
+                        required
+                        minLength={6}
+                        placeholder="密码（至少 6 位）"
+                        value={password}
+                        onChange={(e) => setPassword(e.target.value)}
+                        className="rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 text-xs text-slate-900 outline-none transition-colors focus:border-indigo-500 focus:bg-white"
+                      />
+                    </div>
+                    <div className="mt-3 flex justify-end gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setAuthMode("none")}
+                        className="rounded-full px-3.5 py-1.5 text-xs text-slate-500 hover:bg-slate-100"
+                      >
+                        取消
+                      </button>
+                      <button
+                        type="submit"
+                        disabled={busy}
+                        className="rounded-full bg-slate-900 px-4 py-1.5 text-xs font-medium text-white hover:opacity-90 disabled:opacity-50"
+                      >
+                        {busy ? "提交中…" : authMode === "register" ? "完成注册" : "立即登录"}
+                      </button>
+                    </div>
+                  </motion.form>
+                )}
+              </AnimatePresence>
+            </div>
+
+            {error && (
+              <p role="alert" className="mt-3 text-xs text-[var(--md-sys-color-error)]">
+                {error}
+              </p>
+            )}
+            {notice && (
+              <p role="status" className="mt-3 text-xs font-medium text-indigo-600">
+                {notice}
+              </p>
+            )}
+
+            {/* Free / Pro / Ultra 3-column showcase */}
+            <div className="mt-5 grid grid-cols-1 gap-3.5 md:grid-cols-3">
+              {tiers.map((tId) => {
+                const cfg = snapshot.allTiers[tId];
+                const isCurrent = tier === tId;
+                const isUltra = tId === "ultra";
+                const isPro = tId === "pro";
+
+                const cardInner = (
+                  <div
+                    className={`relative flex h-full flex-col justify-between rounded-[22px] p-5 ${
+                      isUltra
+                        ? "bg-gradient-to-b from-[#0d1021] via-[#13112b] to-[#0b0d17] text-white"
+                        : isPro
+                          ? "border border-indigo-200 bg-gradient-to-b from-white to-indigo-50/45 text-[var(--md-sys-color-on-surface)]"
+                          : "border border-[var(--md-sys-color-outline-variant)] bg-white text-[var(--md-sys-color-on-surface)]"
+                    }`}
+                  >
+                    <div>
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-1.5">
+                          {isUltra ? (
+                            <Crown className="size-4 text-amber-300" />
+                          ) : isPro ? (
+                            <Zap className="size-4 fill-indigo-600 text-indigo-600" />
+                          ) : (
+                            <Sparkles className="size-4 text-slate-400" />
+                          )}
+                          <span
+                            className={`text-base font-extrabold tracking-tight ${
+                              isUltra
+                                ? "bg-gradient-to-r from-amber-200 via-fuchsia-200 to-cyan-200 bg-clip-text text-transparent"
+                                : isPro
+                                  ? "bg-gradient-to-r from-blue-600 to-violet-600 bg-clip-text text-transparent"
+                                  : "text-slate-700"
+                            }`}
+                          >
+                            {cfg.name}
+                          </span>
+                        </div>
+                        {isCurrent && (
+                          <span
+                            className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                              isUltra
+                                ? "bg-amber-300/20 text-amber-200"
+                                : isPro
+                                  ? "bg-indigo-600 text-white"
+                                  : "bg-slate-200 text-slate-700"
+                            }`}
+                          >
+                            当前档位
+                          </span>
+                        )}
+                      </div>
+                      <p
+                        className={`mt-1.5 text-[11px] ${
+                          isUltra ? "text-white/70" : "text-[var(--md-sys-color-on-surface-variant)]"
+                        }`}
+                      >
+                        {cfg.tagline}
+                      </p>
+
+                      <div className="mt-4 flex items-baseline gap-1.5">
+                        <span className="text-2xl font-bold tabular-nums">{cfg.aiPerDay}</span>
+                        <span
+                          className={`text-xs ${
+                            isUltra ? "text-white/65" : "text-slate-500"
+                          }`}
+                        >
+                          次 / 天
+                        </span>
+                      </div>
+
+                      <ul className="mt-4 space-y-2 text-xs">
+                        {cfg.perks.map((perk) => (
+                          <li key={perk} className="flex items-start gap-2">
+                            <Check
+                              className={`mt-0.5 size-3.5 shrink-0 ${
+                                isUltra
+                                  ? "text-amber-300"
+                                  : isPro
+                                    ? "text-indigo-600"
+                                    : "text-slate-400"
+                              }`}
+                            />
+                            <span className={isUltra ? "text-white/85" : ""}>{perk}</span>
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+
+                    <div className="mt-5">
+                      {isCurrent ? (
+                        <div
+                          className={`w-full rounded-full py-2 text-center text-xs font-semibold ${
+                            isUltra
+                              ? "bg-white/10 text-amber-200"
+                              : isPro
+                                ? "bg-indigo-100 text-indigo-700"
+                                : "bg-slate-100 text-slate-600"
+                          }`}
+                        >
+                          正在使用
+                        </div>
+                      ) : snapshot.canSwitchTier ? (
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => void handleSwitchTier(tId)}
+                          className={`w-full rounded-full py-2 text-xs font-semibold transition-all hover:opacity-90 disabled:opacity-50 ${
+                            isUltra
+                              ? "bg-gradient-to-r from-amber-300 via-fuchsia-300 to-cyan-300 text-[#0b0d17]"
+                              : isPro
+                                ? "bg-gradient-to-r from-blue-600 to-violet-600 text-white"
+                                : "border border-[var(--md-sys-color-outline-variant)] bg-white text-slate-700"
+                          }`}
+                        >
+                          切换到 {cfg.name}
+                        </button>
+                      ) : (
+                        <div
+                          className={`w-full rounded-full py-2 text-center text-xs ${
+                            isUltra ? "bg-white/5 text-white/55" : "bg-slate-50 text-slate-400"
+                          }`}
+                        >
+                          使用下方兑换码升级
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                );
+
+                return isUltra ? (
+                  <div
+                    key={tId}
+                    className="tier-ultra-ring rounded-[23.5px] shadow-[0_8px_28px_rgba(124,58,237,0.28)]"
+                  >
+                    {cardInner}
+                  </div>
+                ) : (
+                  <div key={tId}>{cardInner}</div>
+                );
+              })}
+            </div>
+
+            {/* Optional redemption code bar */}
+            {!snapshot.canSwitchTier && (
+              <form onSubmit={handleRedeem} className="mt-4 flex items-center gap-2">
+                <div className="relative flex-1">
+                  <KeyRound className="pointer-events-none absolute left-3 top-1/2 size-3.5 -translate-y-1/2 text-[var(--md-sys-color-on-surface-variant)]" />
+                  <input
+                    type="text"
+                    value={redeemCode}
+                    onChange={(e) => setRedeemCode(e.target.value)}
+                    placeholder="输入 Pro / Ultra 升级兑换码…"
+                    className="w-full rounded-xl border border-[var(--md-sys-color-outline-variant)] bg-white py-2 pl-9 pr-3 text-xs outline-none focus:border-[var(--md-sys-color-primary)]"
+                  />
+                </div>
+                <button
+                  type="submit"
+                  disabled={busy || !redeemCode.trim()}
+                  className="rounded-xl bg-[#0b0d17] px-4 py-2 text-xs font-semibold text-amber-200 hover:opacity-90 disabled:opacity-45"
+                >
+                  兑换升级
+                </button>
+              </form>
+            )}
+          </motion.div>
+        </motion.div>
+      )}
+    </AnimatePresence>
+  );
+}

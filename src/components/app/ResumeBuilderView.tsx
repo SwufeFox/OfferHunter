@@ -1,9 +1,32 @@
 "use client";
 
-import { type ReactNode, useRef, useState } from "react";
+import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
+import { motion, AnimatePresence } from "framer-motion";
+import { Palette, RotateCcw, Square, Sparkles, Trash2 } from "lucide-react";
 import { ResumeEvidence } from "@/components/app/ResumeEvidence";
+import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
+import { TactileStepSlider, type StepSliderOption } from "@/components/ui/TactileStepSlider";
+import { buildResumeDocumentHtml } from "@/lib/resume-html";
+import { streamPostSse } from "@/lib/sse";
 import { applyStoreMutation, type StoreMutationResult } from "@/lib/store-mutations";
 import type { GeneratedResumeRecord, OfferHuntDatabase } from "@/lib/storage/db";
+import { trackEvent } from "@/lib/telemetry/client";
+
+type DesignBoldness = "restrained" | "balanced" | "bold" | "editorial";
+
+const BOLDNESS_OPTIONS: readonly StepSliderOption<DesignBoldness>[] = [
+  { id: "restrained", label: "克制", emoji: "🧊", hint: "极简安全，优先 ATS 稳妥" },
+  { id: "balanced", label: "讲究", emoji: "✨", hint: "精致留白与清晰层次" },
+  { id: "bold", label: "有态度", emoji: "⚡", hint: "鲜明品牌感、大胆分栏或深色页首" },
+  { id: "editorial", label: "放飞", emoji: "🎨", hint: "杂志/海报级实验排版张力" },
+];
+
+const STYLE_INSPIRATIONS = [
+  { label: "瑞士网格分栏", prompt: "瑞士国际主义网格排版，左侧 28% 放公司与时间，右侧放项目与行动，极细灰线分割，冷静克制" },
+  { label: "Linear 深色页首", prompt: "参考 Linear 视觉语言：深炭黑页首配浅灰白文字、克制的靛蓝点缀、极细分割线与现代无衬线排版" },
+  { label: "杂志衬线编辑风", prompt: "高端杂志编辑风：温暖米白极淡底色页首、优雅衬线标题、舒展行距与克制墨绿色强调" },
+  { label: "极简高密度黑白", prompt: "极简工程风黑白单栏，紧凑高密度，等宽字体做标题与时间标签，纯黑白灰无彩色" },
+] as const;
 
 type VisualTheme = "offerhunter" | "minimal" | "academic";
 
@@ -121,44 +144,64 @@ function renderInlineRichText(text: string, accent: string): ReactNode[] {
  * user's live/edited Markdown outline so PDF export always reflects the active
  * theme and every live edit.
  */
-function buildPrintableResumeHtml(markdown: string, theme: VisualTheme, title: string): string {
+function buildPrintableResumeHtml(
+  markdown: string,
+  theme: VisualTheme,
+  title: string,
+  avatarUrl?: string,
+): string {
   const t = THEMES[theme];
   const lines = markdown.split(/\r?\n/);
 
-  const bodyParts = lines.map((raw) => {
-    const line = raw.trim();
-    if (!line) return `<div class="spacer"></div>`;
+  const firstSectionIdx = lines.findIndex((raw) => raw.trim().startsWith("## "));
+  const headerLines = firstSectionIdx > 0 ? lines.slice(0, firstSectionIdx) : lines.slice(0, 7);
+  const restLines = firstSectionIdx > 0 ? lines.slice(firstSectionIdx) : lines.slice(7);
 
-    if (line.startsWith("# ") && !line.startsWith("##")) {
-      return `<h1>${escapeHtml(line.slice(2))}</h1>`;
-    }
-    if (line.startsWith("## ")) {
-      return `<h2>${escapeHtml(line.slice(3))}</h2>`;
-    }
-    if (line.startsWith("### ")) {
-      return `<h3>${escapeHtml(line.slice(4))}</h3>`;
-    }
-    if (line.startsWith("#### ")) {
-      return `<h4>${escapeHtml(line.slice(5))}</h4>`;
-    }
-    if (line.startsWith("> ")) {
-      return `<blockquote style="margin:6px 0;padding:4px 10px;border-left:2px solid ${t.accent};color:#444746;">${formatInlineHtml(line.slice(2), t.accent)}</blockquote>`;
-    }
-    if (/^(?:-\s+|\*\s+)亮点[:：]/.test(line)) {
-      return `<p class="highlight">${formatInlineHtml(line.replace(/^(?:-\s+|\*\s+)/, ""), t.accent)}</p>`;
-    }
-    if (/^(?:-\s+|\*\s+)/.test(line)) {
-      const content = line.replace(/^(?:-\s+|\*\s+)/, "");
-      const boldMatch = content.match(/^\*\*(.+?)\*\*[:：]?\s*(.*)$/);
-      if (boldMatch) {
-        return `<div class="bullet"><span class="dot"></span><p><strong class="key">${escapeHtml(
-          boldMatch[1],
-        )}</strong>${boldMatch[2] ? ` · ${formatInlineHtml(boldMatch[2], t.accent)}` : ""}</p></div>`;
+  const renderLines = (slice: string[]) =>
+    slice.map((raw) => {
+      const line = raw.trim();
+      if (!line) return `<div class="spacer"></div>`;
+
+      if (line.startsWith("# ") && !line.startsWith("##")) {
+        return `<h1>${escapeHtml(line.slice(2))}</h1>`;
       }
-      return `<div class="bullet"><span class="dot"></span><p>${formatInlineHtml(content, t.accent)}</p></div>`;
-    }
-    return `<p class="para">${formatInlineHtml(line, t.accent)}</p>`;
-  });
+      if (line.startsWith("## ")) {
+        return `<h2>${escapeHtml(line.slice(3))}</h2>`;
+      }
+      if (line.startsWith("### ")) {
+        return `<h3>${escapeHtml(line.slice(4))}</h3>`;
+      }
+      if (line.startsWith("#### ")) {
+        return `<h4>${escapeHtml(line.slice(5))}</h4>`;
+      }
+      if (line.startsWith("> ")) {
+        return `<blockquote style="margin:6px 0;padding:4px 10px;border-left:2px solid ${t.accent};color:#444746;">${formatInlineHtml(line.slice(2), t.accent)}</blockquote>`;
+      }
+      if (/^(?:-\s+|\*\s+)亮点[:：]/.test(line)) {
+        return `<p class="highlight">${formatInlineHtml(line.replace(/^(?:-\s+|\*\s+)/, ""), t.accent)}</p>`;
+      }
+      if (/^(?:-\s+|\*\s+)/.test(line)) {
+        const content = line.replace(/^(?:-\s+|\*\s+)/, "");
+        const boldMatch = content.match(/^\*\*(.+?)\*\*[:：]?\s*(.*)$/);
+        if (boldMatch) {
+          return `<div class="bullet"><span class="dot"></span><p><strong class="key">${escapeHtml(
+            boldMatch[1],
+          )}</strong>${boldMatch[2] ? ` · ${formatInlineHtml(boldMatch[2], t.accent)}` : ""}</p></div>`;
+        }
+        return `<div class="bullet"><span class="dot"></span><p>${formatInlineHtml(content, t.accent)}</p></div>`;
+      }
+      return `<p class="para">${formatInlineHtml(line, t.accent)}</p>`;
+    });
+
+  const safeAvatar =
+    avatarUrl && avatarUrl.startsWith("data:image/")
+      ? `<img class="avatar" src="${escapeHtml(avatarUrl)}" alt="头像" />`
+      : "";
+
+  const bodyParts = [
+    `<div class="resume-header"><div class="resume-header-main">${renderLines(headerLines).join("\n")}</div>${safeAvatar}</div>`,
+    ...renderLines(restLines),
+  ];
 
   return `<!DOCTYPE html>
 <html lang="zh-CN">
@@ -188,6 +231,21 @@ function buildPrintableResumeHtml(markdown: string, theme: VisualTheme, title: s
       .sheet { max-width: none; padding: 0; }
     }
     .spacer { height: 6px; }
+    .resume-header {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 20px;
+    }
+    .resume-header-main { flex: 1; min-width: 0; }
+    .avatar {
+      width: 74px;
+      height: 92px;
+      object-fit: cover;
+      border-radius: 8px;
+      border: 1px solid #e2e8f0;
+      flex-shrink: 0;
+    }
     h1 {
       margin: 0 0 6px 0;
       font-family: ${t.printFontHeading};
@@ -267,21 +325,30 @@ function LiveHtmlOutline({
   theme,
   streaming,
   compact = false,
+  avatarUrl,
 }: {
   markdown: string;
   theme: VisualTheme;
   streaming: boolean;
   compact?: boolean;
+  avatarUrl?: string;
 }) {
   const t = THEMES[theme];
   const lines = markdown.split(/\r?\n/);
 
   return (
     <article
-      className={`mx-auto min-h-[600px] w-full rounded-[24px] border border-[var(--md-sys-color-outline-variant)] bg-[var(--md-sys-color-surface-container-lowest)] text-[var(--md-sys-color-on-surface)] shadow-xs ${
+      className={`relative mx-auto min-h-[600px] w-full rounded-[24px] border border-[var(--md-sys-color-outline-variant)] bg-[var(--md-sys-color-surface-container-lowest)] text-[var(--md-sys-color-on-surface)] shadow-xs ${
         compact ? "px-6 py-7" : "max-w-[780px] px-5 py-8 sm:px-10"
       } ${t.bodyClass}`}
     >
+      {avatarUrl && (
+        <img
+          src={avatarUrl}
+          alt="简历头像"
+          className="float-right mb-2 ml-4 h-[92px] w-[74px] rounded-xl border border-[var(--md-sys-color-outline-variant)] object-cover shadow-xs"
+        />
+      )}
       <div className="space-y-1.5 text-[13.5px] leading-relaxed [overflow-wrap:anywhere]">
         {lines.map((raw, idx) => {
           const line = raw.trim();
@@ -393,6 +460,288 @@ function LiveHtmlOutline({
   );
 }
 
+const GENERATION_STAGES = [
+  { minSec: 0, title: "筛选经历", desc: "挑选与目标岗位最相关的项目…" },
+  { minSec: 3, title: "拆解 STAR", desc: "厘清个人职责与工程取舍…" },
+  { minSec: 6, title: "核对事实", desc: "剔除空话，保留可验证交付…" },
+  { minSec: 10, title: "单页排版", desc: "提炼亮点，收束为一页 A4…" },
+] as const;
+
+function M3WavyProgress({
+  progress,
+  color,
+}: {
+  progress: number;
+  color: string;
+}) {
+  const pct = Math.max(8, Math.min(96, progress));
+  // Build a seamless repeating sine wave path spanning 0..1200 (wavelength = 28px, amplitude = 3.2px)
+  const wavelength = 28;
+  const amp = 3.2;
+  const midY = 7;
+  let waveD = `M 0 ${midY}`;
+  for (let x = 0; x < 1200; x += wavelength) {
+    const q1 = x + wavelength * 0.25;
+    const h = x + wavelength * 0.5;
+    const q3 = x + wavelength * 0.75;
+    const end = x + wavelength;
+    waveD += ` Q ${q1} ${midY - amp} ${h} ${midY} Q ${q3} ${midY + amp} ${end} ${midY}`;
+  }
+
+  return (
+    <div className="relative flex h-4 w-full items-center" role="progressbar" aria-valuenow={Math.round(pct)} aria-valuemin={0} aria-valuemax={100}>
+      {/* Active wavy portion */}
+      <div
+        className="relative h-4 shrink-0 overflow-hidden transition-[width] duration-500 ease-out"
+        style={{ width: `${pct}%` }}
+      >
+        <motion.svg
+          viewBox="0 0 1200 14"
+          preserveAspectRatio="none"
+          className="h-4 w-[1200px] max-w-none"
+          animate={{ x: [0, -wavelength] }}
+          transition={{ duration: 0.9, repeat: Infinity, ease: "linear" }}
+        >
+          <path
+            d={waveD}
+            fill="none"
+            stroke={color}
+            strokeWidth="3.5"
+            strokeLinecap="round"
+          />
+        </motion.svg>
+      </div>
+
+      {/* M3 Expressive gap + flat inactive track + end stop dot */}
+      <div className="ml-2 flex min-w-0 flex-1 items-center gap-1.5">
+        <div
+          className="h-[4px] flex-1 rounded-full"
+          style={{ backgroundColor: `${color}24` }}
+        />
+        <span
+          className="size-[4px] shrink-0 rounded-full"
+          style={{ backgroundColor: color }}
+        />
+      </div>
+    </div>
+  );
+}
+
+function GeneratingResumeCanvas({
+  targetRole,
+  elapsedSec,
+  theme,
+  experienceTitles,
+}: {
+  targetRole: string;
+  elapsedSec: number;
+  theme: VisualTheme;
+  experienceTitles: string[];
+}) {
+  const t = THEMES[theme];
+  const stageIdx = GENERATION_STAGES.reduce(
+    (acc, stage, idx) => (elapsedSec >= stage.minSec ? idx : acc),
+    0,
+  );
+  const current = GENERATION_STAGES[stageIdx]!;
+  // Smoothly approach 92% as elapsedSec increases
+  const progressPct = Math.min(92, 18 + elapsedSec * 6.5);
+
+  return (
+    <div className="mx-auto min-h-[560px] w-full max-w-[780px] rounded-[20px] border border-[var(--md-sys-color-outline-variant)]/70 bg-white px-6 py-8 shadow-xs sm:px-10">
+      {/* Live stage header */}
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl bg-[var(--md-sys-color-surface-container-low)] px-4 py-3.5">
+        <div className="flex items-center gap-3">
+          <motion.span
+            className="relative flex size-9 shrink-0 items-center justify-center rounded-full text-white"
+            style={{ backgroundColor: t.accent }}
+            animate={{ scale: [1, 1.07, 1] }}
+            transition={{ duration: 1.8, repeat: Infinity, ease: "easeInOut" }}
+          >
+            <Sparkles className="size-4" />
+          </motion.span>
+          <div className="min-w-0">
+            <AnimatePresence mode="wait" initial={false}>
+              <motion.div
+                key={current.title}
+                initial={{ opacity: 0, y: 3 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0, y: -3 }}
+                transition={{ duration: 0.16 }}
+              >
+                <div className="text-sm font-semibold text-[#1f1f1f]">
+                  {current.title}
+                </div>
+                <div className="text-xs text-[#444746]">
+                  {current.desc}
+                </div>
+              </motion.div>
+            </AnimatePresence>
+          </div>
+        </div>
+        <div className="rounded-full bg-white px-2.5 py-1 text-xs font-medium tabular-nums text-[#444746]">
+          {elapsedSec}s
+        </div>
+      </div>
+
+      {/* Material 3 Expressive Wavy Progress Bar */}
+      <div className="mt-5 space-y-2">
+        <M3WavyProgress progress={progressPct} color={t.accent} />
+        <div className="flex items-center justify-between gap-2 text-[11px]">
+          {GENERATION_STAGES.map((s, idx) => {
+            const active = idx === stageIdx;
+            const done = idx < stageIdx;
+            return (
+              <span
+                key={s.title}
+                className={`transition-colors ${
+                  active
+                    ? "font-semibold text-[#1f1f1f]"
+                    : done
+                      ? "text-[#444746]"
+                      : "text-[#444746]/55"
+                }`}
+              >
+                {s.title}
+              </span>
+            );
+          })}
+        </div>
+      </div>
+
+      {/* A4 paper skeleton preview */}
+      <div className="mt-8 space-y-6">
+        <div className="space-y-2.5 border-b border-[var(--md-sys-color-outline-variant)]/50 pb-5">
+          <div className="flex items-center gap-3">
+            <div className="h-6 w-32 animate-pulse rounded-md bg-[var(--md-sys-color-surface-container)]" />
+            <span
+              className="rounded-full px-2.5 py-0.5 text-[11px] font-medium"
+              style={{
+                backgroundColor: `${t.accent}14`,
+                color: t.accent,
+              }}
+            >
+              {targetRole}
+            </span>
+          </div>
+          <div className="h-3.5 w-3/4 animate-pulse rounded bg-[var(--md-sys-color-surface-container-low)]" />
+          <div className="h-3 w-1/2 animate-pulse rounded bg-[var(--md-sys-color-surface-container-low)]" />
+        </div>
+
+        <div className="space-y-5">
+          {(experienceTitles.length > 0
+            ? experienceTitles.slice(0, 3)
+            : ["核心项目经历一", "核心项目经历二"]
+          ).map((title, idx) => (
+            <div key={`${title}-${idx}`} className="space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-medium text-[var(--md-sys-color-on-surface-variant)]">
+                  {title}
+                </span>
+                <div className="h-3 w-20 animate-pulse rounded bg-[var(--md-sys-color-surface-container-low)]" />
+              </div>
+              <div className="space-y-1.5 pl-2">
+                <div className="h-3 w-11/12 animate-pulse rounded bg-[var(--md-sys-color-surface-container-low)]" />
+                <div className="h-3 w-4/5 animate-pulse rounded bg-[var(--md-sys-color-surface-container-low)]" />
+                <div className="h-3 w-2/3 animate-pulse rounded bg-[var(--md-sys-color-surface-container-low)]" />
+              </div>
+            </div>
+          ))}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function DesigningOverlay({
+  elapsedSec,
+  prompt,
+  aiStages,
+}: {
+  elapsedSec: number;
+  prompt: string;
+  aiStages: string[];
+}) {
+  const activeStage = aiStages.at(-1) || `正在构思「${prompt || "定制"}」视觉方案…`;
+  const progressPct = Math.min(94, 18 + aiStages.length * 18 + elapsedSec * 3.5);
+
+  return (
+    <motion.div
+      initial={{ opacity: 0 }}
+      animate={{ opacity: 1 }}
+      exit={{ opacity: 0 }}
+      transition={{ duration: 0.2 }}
+      className="absolute inset-0 z-20 flex items-center justify-center overflow-hidden rounded-[20px] bg-white/65 backdrop-blur-[4px]"
+    >
+      {/* Subtle sweeping shimmer light across the resume sheet */}
+      <motion.div
+        aria-hidden
+        className="pointer-events-none absolute inset-y-0 w-1/2 -skew-x-12 bg-gradient-to-r from-transparent via-[#6366f1]/12 to-transparent"
+        animate={{ x: ["-120%", "260%"] }}
+        transition={{ duration: 2.1, repeat: Infinity, ease: "easeInOut" }}
+      />
+
+      <motion.div
+        initial={{ scale: 0.96, y: 8 }}
+        animate={{ scale: 1, y: 0 }}
+        exit={{ scale: 0.96, y: -6 }}
+        transition={{ type: "spring", stiffness: 380, damping: 28 }}
+        className="relative w-full max-w-sm rounded-[24px] border border-[var(--md-sys-color-outline-variant)]/80 bg-white/95 p-5 shadow-xl"
+      >
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex min-w-0 items-center gap-2.5">
+            <motion.span
+              className="flex size-8 shrink-0 items-center justify-center rounded-full bg-gradient-to-tr from-[#2563eb] via-[#6366f1] to-[#a855f7] text-white shadow-xs"
+              animate={{ rotate: [0, 12, -10, 0], scale: [1, 1.08, 1] }}
+              transition={{ duration: 2, repeat: Infinity, ease: "easeInOut" }}
+            >
+              <Palette className="size-4" />
+            </motion.span>
+            <AnimatePresence mode="wait" initial={false}>
+              <motion.div
+                key={activeStage}
+                initial={{ opacity: 0, y: 3 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0, y: -3 }}
+                transition={{ duration: 0.16 }}
+                className="min-w-0"
+              >
+                <div className="truncate text-sm font-semibold text-[#1f1f1f]">{activeStage}</div>
+                <div className="truncate text-xs text-[#444746]">
+                  {aiStages.length > 0 ? `第 ${aiStages.length} 步 · AI 实时构图` : "AI 设计师就绪"}
+                </div>
+              </motion.div>
+            </AnimatePresence>
+          </div>
+          <span className="shrink-0 rounded-full bg-[var(--md-sys-color-surface-container-low)] px-2.5 py-0.5 text-xs font-medium tabular-nums text-[#444746]">
+            {elapsedSec}s
+          </span>
+        </div>
+
+        <div className="mt-4">
+          <M3WavyProgress progress={progressPct} color="#5b4ce6" />
+        </div>
+
+        {aiStages.length > 1 && (
+          <ul className="mt-3 space-y-1 text-[11px] text-[#444746]">
+            {aiStages.slice(-3).map((st, i, arr) => (
+              <li
+                key={`${st}-${i}`}
+                className={`flex items-center gap-1.5 truncate ${
+                  i === arr.length - 1 ? "font-medium text-[#1f1f1f]" : "opacity-65"
+                }`}
+              >
+                <span className="size-1.5 shrink-0 rounded-full bg-[#5b4ce6]" />
+                <span className="truncate">{st}</span>
+              </li>
+            ))}
+          </ul>
+        )}
+      </motion.div>
+    </motion.div>
+  );
+}
+
 interface ResumeBuilderViewProps {
   store: OfferHuntDatabase;
   onStoreUpdated: (next: OfferHuntDatabase) => void;
@@ -403,16 +752,38 @@ export function ResumeBuilderView({ store, onStoreUpdated, onGoToProfile }: Resu
   const [roleInput, setRoleInput] = useState<string>();
   const targetRole = roleInput ?? store.profile.targetRoles[0] ?? "";
   const [targetJd, setTargetJd] = useState("");
-  const [theme, setTheme] = useState<VisualTheme>("offerhunter");
+  const [theme] = useState<VisualTheme>("offerhunter");
   const [streaming, setStreaming] = useState(false);
+  const [elapsedSec, setElapsedSec] = useState(0);
   const [liveMarkdown, setLiveMarkdown] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(store.generatedResumes[0]?.id ?? null);
   const [viewMode, setViewMode] = useState<"outline" | "latex">("outline");
   const [isEditing, setIsEditing] = useState(false);
   const editor = useRef<HTMLTextAreaElement>(null);
+  const iframeRef = useRef<HTMLIFrameElement>(null);
+  const abortRef = useRef<AbortController | null>(null);
   const [editedById, setEditedById] = useState<Record<string, string>>({});
   const [copied, setCopied] = useState(false);
+  const [pendingDeleteId, setPendingDeleteId] = useState<string | null>(null);
+  const [showAvatar, setShowAvatar] = useState(true);
+  const [visualPrompt, setVisualPrompt] = useState("");
+  const [boldness, setBoldness] = useState<DesignBoldness>("balanced");
+  const [showVisualPanel, setShowVisualPanel] = useState(false);
+  const [designing, setDesigning] = useState(false);
+  const [designElapsedSec, setDesignElapsedSec] = useState(0);
+  const [designStages, setDesignStages] = useState<string[]>([]);
+  const [designError, setDesignError] = useState<string | null>(null);
+
+  const effectiveAvatarUrl =
+    showAvatar
+      ? (store.profile.avatarUrl ??
+          store.materials.find((m) => m.enabled && m.format === "image" && m.dataUrl)?.dataUrl)
+      : undefined;
+  const hasAnyAvatar = Boolean(
+    store.profile.avatarUrl ||
+      store.materials.some((m) => m.enabled && m.format === "image" && m.dataUrl),
+  );
 
   const selected: GeneratedResumeRecord | null =
     store.generatedResumes.find((r) => r.id === selectedId) ?? store.generatedResumes[0] ?? null;
@@ -434,7 +805,24 @@ export function ResumeBuilderView({ store, onStoreUpdated, onGoToProfile }: Resu
       store.materials.some((m) => m.enabled),
   );
 
+  useEffect(() => {
+    if (!streaming) {
+      setElapsedSec(0);
+      return;
+    }
+    const timer = setInterval(() => setElapsedSec((s) => s + 1), 1000);
+    return () => clearInterval(timer);
+  }, [streaming]);
+
+  function handleStopBuild() {
+    abortRef.current?.abort();
+    abortRef.current = null;
+    trackEvent("resume_aborted");
+  }
+
   async function handleBuild() {
+    const controller = new AbortController();
+    abortRef.current = controller;
     setStreaming(true);
     setLiveMarkdown("");
     setError(null);
@@ -446,6 +834,7 @@ export function ResumeBuilderView({ store, onStoreUpdated, onGoToProfile }: Resu
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ targetRole, targetJd, style: theme }),
+        signal: controller.signal,
       });
 
       if (!res.ok || !res.body) {
@@ -484,30 +873,104 @@ export function ResumeBuilderView({ store, onStoreUpdated, onGoToProfile }: Resu
           }
         }
       }
-    } catch {
-      setError("流式连接中断");
+    } catch (err) {
+      if (!(err instanceof DOMException && err.name === "AbortError")) {
+        setError("流式连接中断");
+      }
     } finally {
+      if (abortRef.current === controller) abortRef.current = null;
       setStreaming(false);
+    }
+  }
+
+  useEffect(() => {
+    if (!designing) {
+      setDesignElapsedSec(0);
+      return;
+    }
+    const timer = setInterval(() => setDesignElapsedSec((s) => s + 1), 1000);
+    return () => clearInterval(timer);
+  }, [designing]);
+
+  const liveResumeDocHtml = useMemo(() => {
+    if (!activeMarkdown.trim()) return "";
+    return buildResumeDocumentHtml(activeMarkdown, {
+      title: selected ? `${selected.targetRole} - 定制简历` : "OfferHunt 定制简历",
+      avatarUrl: effectiveAvatarUrl,
+      customCss: selected?.customCss,
+    });
+  }, [activeMarkdown, selected, effectiveAvatarUrl]);
+
+  async function handleDesignVisual(overridePrompt?: string) {
+    if (!selected || designing || streaming) return;
+    const prompt = (overridePrompt ?? visualPrompt).trim();
+    if (!prompt) return;
+    if (overridePrompt) setVisualPrompt(overridePrompt);
+    setDesigning(true);
+    setDesignStages([]);
+    setDesignError(null);
+    try {
+      await streamPostSse<{ store?: OfferHuntDatabase }>(
+        "/api/design-resume",
+        { resumeId: selected.id, prompt, boldness },
+        {
+          onTrace(ev) {
+            const stage = (ev as { stage?: string })?.stage;
+            if (stage) setDesignStages((prev) => [...prev, stage]);
+          },
+          onResult(data) {
+            if (data.store) onStoreUpdated(data.store);
+          },
+          onError(msg) {
+            setDesignError(msg);
+          },
+        },
+      );
+    } catch {
+      setDesignError("视觉定制请求中断，请重试。");
+    } finally {
+      setDesigning(false);
+    }
+  }
+
+  async function handleResetVisual() {
+    if (!selected || designing || streaming) return;
+    setDesigning(true);
+    setDesignError(null);
+    try {
+      const res = await fetch("/api/design-resume", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ resumeId: selected.id, action: "reset" }),
+      });
+      const data = (await res.json().catch(() => ({}))) as { store?: OfferHuntDatabase };
+      if (res.ok && data.store) {
+        onStoreUpdated(data.store);
+        setVisualPrompt("");
+      }
+    } finally {
+      setDesigning(false);
     }
   }
 
   function exportPdf() {
     if (!activeMarkdown.trim()) return;
-    const printHtml = buildPrintableResumeHtml(
-      activeMarkdown,
-      theme,
-      selected ? `${selected.targetRole} - 定制简历` : "OfferHunt 简历",
-    );
+    trackEvent("resume_exported", { format: "pdf", customCss: Boolean(selected?.customCss) });
+    const frameWin = iframeRef.current?.contentWindow;
+    if (frameWin && viewMode === "outline" && !streaming) {
+      frameWin.focus();
+      frameWin.print();
+      return;
+    }
     const printWin = window.open("", "_blank", "width=860,height=1020");
     if (!printWin) return;
-    printWin.document.write(printHtml);
+    printWin.document.write(liveResumeDocHtml);
     printWin.document.close();
     printWin.focus();
     setTimeout(() => printWin.print(), 250);
   }
 
   async function handleDelete(id: string) {
-    if (!window.confirm("删除这个简历版本和对应的编辑内容？")) return;
     const res = await fetch("/api/store", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -522,13 +985,14 @@ export function ResumeBuilderView({ store, onStoreUpdated, onGoToProfile }: Resu
       });
       onStoreUpdated(applyStoreMutation(store, (await res.json()) as StoreMutationResult));
     }
+    setPendingDeleteId(null);
   }
 
   return (
     <div className="space-y-4">
-      <div className="gemini-spark-box" data-active={streaming}>
-        <div className="flex flex-wrap items-end gap-3 rounded-[inherit] bg-white p-4">
-          <label className="flex min-w-0 basis-full flex-col gap-1.5 text-[13px] font-medium sm:basis-56">
+      <div className="rounded-[20px] border border-[var(--md-sys-color-outline-variant)]/80 bg-white p-4 shadow-xs">
+        <div className="flex flex-wrap items-end gap-3">
+          <label className="flex min-w-0 basis-full flex-col gap-1.5 text-xs font-medium text-[var(--md-sys-color-on-surface-variant)] sm:basis-64">
             目标岗位
             <input
               name="role"
@@ -536,10 +1000,10 @@ export function ResumeBuilderView({ store, onStoreUpdated, onGoToProfile }: Resu
               disabled={streaming}
               onChange={(e) => setRoleInput(e.target.value)}
               placeholder="如前端开发实习生…"
-              className="rounded-xl bg-[var(--md-sys-color-surface-container-low)] px-3 py-2.5 text-sm font-normal"
+              className="rounded-xl border border-transparent bg-[var(--md-sys-color-surface-container-low)] px-3.5 py-2 text-sm font-normal text-[var(--md-sys-color-on-surface)] transition-colors focus:border-[var(--md-sys-color-primary)]/50 focus:bg-white focus:outline-none disabled:opacity-60"
             />
           </label>
-          <label className="flex min-w-0 flex-1 basis-56 flex-col gap-1.5 text-[13px] font-medium">
+          <label className="flex min-w-0 flex-1 basis-56 flex-col gap-1.5 text-xs font-medium text-[var(--md-sys-color-on-surface-variant)]">
             岗位要求（选填）
             <textarea
               name="requirements"
@@ -548,15 +1012,38 @@ export function ResumeBuilderView({ store, onStoreUpdated, onGoToProfile }: Resu
               disabled={streaming}
               onChange={(e) => setTargetJd(e.target.value)}
               placeholder="粘贴招聘原文或关键词…"
-              className="max-h-36 resize-none rounded-xl bg-[var(--md-sys-color-surface-container-low)] px-3 py-2.5 text-sm font-normal [field-sizing:content]"
+              className="max-h-36 resize-none rounded-xl border border-transparent bg-[var(--md-sys-color-surface-container-low)] px-3.5 py-2 text-sm font-normal text-[var(--md-sys-color-on-surface)] transition-colors [field-sizing:content] focus:border-[var(--md-sys-color-primary)]/50 focus:bg-white focus:outline-none disabled:opacity-60"
             />
           </label>
           {hasData ? (
-            <md-filled-button disabled={streaming || !targetRole.trim()} onClick={handleBuild}>
-              {streaming ? "正在生成…" : "生成简历"}
-            </md-filled-button>
+            streaming ? (
+              <button
+                type="button"
+                onClick={handleStopBuild}
+                className="inline-flex h-10 shrink-0 items-center gap-2 rounded-xl border border-[var(--md-sys-color-outline-variant)] bg-white px-4 text-sm font-medium text-[var(--md-sys-color-on-surface)] transition-colors hover:border-[var(--md-sys-color-error)]/40 hover:bg-[var(--md-sys-color-error-container)]/40 hover:text-[var(--md-sys-color-error)]"
+              >
+                <Square className="size-3.5 fill-current" />
+                停止生成
+              </button>
+            ) : (
+              <button
+                type="button"
+                disabled={!targetRole.trim()}
+                onClick={handleBuild}
+                className="inline-flex h-10 shrink-0 items-center gap-1.5 rounded-xl bg-[var(--md-sys-color-primary)] px-5 text-sm font-medium text-white shadow-xs transition-opacity hover:opacity-90 disabled:opacity-45"
+              >
+                <Sparkles className="size-4" />
+                生成简历
+              </button>
+            )
           ) : (
-            <md-outlined-button onClick={onGoToProfile}>去建档</md-outlined-button>
+            <button
+              type="button"
+              onClick={onGoToProfile}
+              className="inline-flex h-10 shrink-0 items-center rounded-xl border border-[var(--md-sys-color-outline-variant)] px-4 text-sm font-medium text-[var(--md-sys-color-primary)] hover:bg-[var(--md-sys-color-primary-container)]/40"
+            >
+              去建档
+            </button>
           )}
         </div>
       </div>
@@ -592,9 +1079,9 @@ export function ResumeBuilderView({ store, onStoreUpdated, onGoToProfile }: Resu
                   return (
                     <div
                       key={rec.id}
-                      className={`group flex items-center justify-between gap-1 rounded-[18px] px-3 py-2 text-xs transition-colors ${
+                      className={`group flex items-center justify-between gap-2 rounded-xl px-3 py-2 text-xs transition-colors ${
                         isActive
-                          ? "bg-[var(--md-sys-color-primary-container)]/60 text-[var(--md-sys-color-on-primary-container)]"
+                          ? "bg-[var(--md-sys-color-primary-container)]/65 text-[var(--md-sys-color-on-primary-container)]"
                           : "hover:bg-[var(--md-sys-color-surface-container-low)]"
                       }`}
                     >
@@ -603,9 +1090,8 @@ export function ResumeBuilderView({ store, onStoreUpdated, onGoToProfile }: Resu
                         onClick={() => {
                           setSelectedId(rec.id);
                         }}
-                        className="relative min-w-0 flex-1 overflow-hidden rounded-xl py-0.5 text-left"
+                        className="min-w-0 flex-1 py-0.5 text-left focus:outline-none"
                       >
-                        <md-ripple />
                         <div className="flex items-center gap-1.5">
                           <span className="truncate font-semibold text-[var(--md-sys-color-on-surface)]">
                             {rec.targetRole}
@@ -623,11 +1109,14 @@ export function ResumeBuilderView({ store, onStoreUpdated, onGoToProfile }: Resu
                           })}
                         </div>
                       </button>
-                      <md-icon-button aria-label="删除版本" onClick={() => handleDelete(rec.id)}>
-                        <span className="material-symbols-rounded text-[18px] text-[var(--md-sys-color-on-surface-variant)] hover:text-[var(--md-sys-color-error)]">
-                          delete
-                        </span>
-                      </md-icon-button>
+                      <button
+                        type="button"
+                        aria-label="删除版本"
+                        onClick={() => setPendingDeleteId(rec.id)}
+                        className="shrink-0 rounded-lg p-1.5 text-[var(--md-sys-color-on-surface-variant)] transition-colors hover:bg-[var(--md-sys-color-error-container)]/70 hover:text-[var(--md-sys-color-error)]"
+                      >
+                        <Trash2 className="size-3.5" aria-hidden />
+                      </button>
                     </div>
                   );
                 })}
@@ -642,9 +1131,7 @@ export function ResumeBuilderView({ store, onStoreUpdated, onGoToProfile }: Resu
             <div className="mx-auto max-w-[780px] rounded-[20px] bg-white p-8 sm:p-12">
               <h2 className="text-xl font-semibold">{store.profile.name || "简历预览"}</h2>
               <p className="mt-2 text-sm leading-relaxed text-[var(--md-sys-color-on-surface-variant)]">
-                {hasData
-                  ? "填写目标岗位后生成简历。你可以逐段修改，再导出 PDF。"
-                  : "先去建档，上传简历或写一段经历。"}
+                {hasData ? "填好目标岗位即可生成一页简历。" : "先去建档，上传简历或写一段经历。"}
               </p>
               {store.profile.experiences.length > 0 && (
                 <section className="mt-8">
@@ -662,37 +1149,53 @@ export function ResumeBuilderView({ store, onStoreUpdated, onGoToProfile }: Resu
             </div>
           ) : (
             <div className="space-y-3.5">
-              {/* Dynamic Style & Export Toolbar */}
-              <div className="overflow-hidden rounded-[24px] bg-[var(--md-sys-color-surface-container-lowest)] shadow-xs">
-                {streaming && <md-linear-progress indeterminate four-color className="w-full" />}
-                <div className="flex flex-wrap items-center justify-between gap-2.5 px-4 py-3">
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    {(Object.keys(THEMES) as VisualTheme[]).map((k) => {
-                      const active = theme === k;
-                      return (
-                        <button
-                          key={k}
-                          type="button"
-                          onClick={() => setTheme(k)}
-                          className={`relative inline-flex items-center gap-1.5 overflow-hidden rounded-full px-3.5 py-1.5 text-xs font-medium transition-colors ${
-                            active
-                              ? "bg-[var(--md-sys-color-primary-container)] text-[var(--md-sys-color-on-primary-container)]"
-                              : "bg-[var(--md-sys-color-surface-container-low)] text-[var(--md-sys-color-on-surface-variant)] hover:bg-[var(--md-sys-color-surface-container)]"
-                          }`}
-                        >
-                          <md-ripple />
-                          <span
-                            className="h-2 w-2 rounded-full"
-                            style={{ backgroundColor: THEMES[k].accent }}
-                          />
-                          {THEMES[k].label}
-                        </button>
-                      );
-                    })}
+              {/* Clean Single-Row Toolbar + Collapsible Visual Language Drawer */}
+              <div className="rounded-[18px] border border-[var(--md-sys-color-outline-variant)]/70 bg-white px-4 py-2.5 shadow-xs">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    {!streaming && selected && viewMode === "outline" && (
+                      <button
+                        type="button"
+                        onClick={() => setShowVisualPanel((v) => !v)}
+                        className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-medium transition-colors ${
+                          showVisualPanel || selected.customCss
+                            ? "bg-[var(--md-sys-color-primary-container)] text-[var(--md-sys-color-on-primary-container)]"
+                            : "bg-[var(--md-sys-color-surface-container-low)] text-[var(--md-sys-color-on-surface)] hover:bg-[var(--md-sys-color-surface-container)]"
+                        }`}
+                      >
+                        <Palette className="size-3.5" />
+                        <span>{designing ? "视觉定制中…" : "定制视觉"}</span>
+                      </button>
+                    )}
+                    {streaming && (
+                      <div className="inline-flex items-center gap-2 text-xs text-[var(--md-sys-color-primary)]">
+                        <span className="size-2 animate-pulse rounded-full bg-[var(--md-sys-color-primary)]" />
+                        <span className="tabular-nums">
+                          {liveMarkdown.trim()
+                            ? `正在撰写 · ${liveMarkdown.trim().length} 字`
+                            : `构思中 · ${elapsedSec}s`}
+                        </span>
+                      </div>
+                    )}
+                    {hasAnyAvatar && !streaming && (
+                      <button
+                        type="button"
+                        onClick={() => setShowAvatar((v) => !v)}
+                        className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-xs font-medium transition-colors ${
+                          showAvatar
+                            ? "bg-[var(--md-sys-color-surface-container-low)] text-[var(--md-sys-color-on-surface)]"
+                            : "text-[var(--md-sys-color-on-surface-variant)] hover:bg-[var(--md-sys-color-surface-container-low)]"
+                        }`}
+                      >
+                        <span className="material-symbols-rounded" style={{ fontSize: "15px" }}>
+                          {showAvatar ? "account_circle" : "no_accounts"}
+                        </span>
+                        {showAvatar ? "头像" : "无头像"}
+                      </button>
+                    )}
                     {!streaming && isModified && (
-                      <span className="ml-1 inline-flex items-center gap-1 rounded-full bg-[var(--md-sys-color-secondary-container)] px-2.5 py-1 text-[11px] font-medium text-[var(--md-sys-color-on-secondary-container)]">
-                        <span className="material-symbols-rounded text-[14px]">edit_note</span>
-                        本页已修改
+                      <span className="inline-flex items-center gap-1 rounded-full bg-[var(--md-sys-color-secondary-container)] px-2.5 py-1 text-[11px] font-medium text-[var(--md-sys-color-on-secondary-container)]">
+                        已修改
                       </span>
                     )}
                   </div>
@@ -730,7 +1233,7 @@ export function ResumeBuilderView({ store, onStoreUpdated, onGoToProfile }: Resu
                         </>
                       )}
                       <md-icon-button
-                        aria-label={viewMode === "outline" ? "切换 LaTeX 源码" : "返回 HTML 大纲"}
+                        aria-label={viewMode === "outline" ? "切换 LaTeX 源码" : "返回简历预览"}
                         onClick={() => {
                           const nextMode = viewMode === "outline" ? "latex" : "outline";
                           setViewMode(nextMode);
@@ -764,6 +1267,89 @@ export function ResumeBuilderView({ store, onStoreUpdated, onGoToProfile }: Resu
                     </div>
                   )}
                 </div>
+
+                <AnimatePresence initial={false}>
+                  {showVisualPanel && !streaming && selected && viewMode === "outline" && (
+                    <motion.div
+                      initial={{ opacity: 0, height: 0 }}
+                      animate={{ opacity: 1, height: "auto" }}
+                      exit={{ opacity: 0, height: 0 }}
+                      transition={{ duration: 0.18 }}
+                      className="overflow-hidden"
+                    >
+                      <div className="mt-2.5 space-y-2.5 border-t border-[var(--md-sys-color-outline-variant)]/50 pt-3">
+                        <form
+                          className="flex flex-wrap items-center gap-2"
+                          onSubmit={(e) => {
+                            e.preventDefault();
+                            void handleDesignVisual();
+                          }}
+                        >
+                          <input
+                            type="text"
+                            value={visualPrompt}
+                            disabled={designing}
+                            onChange={(e) => setVisualPrompt(e.target.value)}
+                            placeholder="输入风格或官网链接（如：瑞士两栏 / Linear 深色页首）"
+                            className="min-w-0 flex-1 basis-56 rounded-xl border border-transparent bg-[var(--md-sys-color-surface-container-low)] px-3.5 py-2 text-xs text-[var(--md-sys-color-on-surface)] transition-colors focus:border-[var(--md-sys-color-primary)]/50 focus:bg-white focus:outline-none disabled:opacity-60"
+                          />
+                          <button
+                            type="submit"
+                            disabled={designing || !visualPrompt.trim()}
+                            className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-xl bg-[var(--md-sys-color-primary)] px-3.5 text-xs font-medium text-white transition-opacity hover:opacity-90 disabled:opacity-45"
+                          >
+                            <Sparkles className={`size-3.5 ${designing ? "animate-spin" : ""}`} />
+                            {designing ? "设计中…" : "应用"}
+                          </button>
+                          {selected.customCss && (
+                            <button
+                              type="button"
+                              disabled={designing}
+                              onClick={() => void handleResetVisual()}
+                              className="inline-flex h-8 shrink-0 items-center gap-1 rounded-xl border border-[var(--md-sys-color-outline-variant)] px-3 text-xs font-medium text-[var(--md-sys-color-on-surface-variant)] hover:bg-[var(--md-sys-color-surface-container-low)] disabled:opacity-45"
+                            >
+                              <RotateCcw className="size-3" />
+                              默认
+                            </button>
+                          )}
+                        </form>
+                        <div className="flex flex-wrap items-center justify-between gap-3">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            {STYLE_INSPIRATIONS.map((item) => (
+                              <button
+                                key={item.label}
+                                type="button"
+                                disabled={designing}
+                                onClick={() => void handleDesignVisual(item.prompt)}
+                                className="rounded-full bg-[var(--md-sys-color-surface-container-low)] px-2.5 py-0.5 text-[11px] text-[var(--md-sys-color-on-surface-variant)] transition-colors hover:bg-[var(--md-sys-color-primary-container)]/60 hover:text-[var(--md-sys-color-on-primary-container)] disabled:opacity-50"
+                              >
+                                {item.label}
+                              </button>
+                            ))}
+                          </div>
+                          <TactileStepSlider
+                            label="视觉张力"
+                            options={BOLDNESS_OPTIONS}
+                            value={boldness}
+                            disabled={designing}
+                            onChange={setBoldness}
+                            compact
+                          />
+                        </div>
+                        {selected.designNote && (
+                          <p className="text-[11px] text-[var(--md-sys-color-on-surface-variant)]">
+                            当前风格：{selected.designNote}
+                          </p>
+                        )}
+                        {designError && (
+                          <p role="alert" className="text-xs text-[var(--md-sys-color-error)]">
+                            {designError}
+                          </p>
+                        )}
+                      </div>
+                    </motion.div>
+                  )}
+                </AnimatePresence>
               </div>
 
               {viewMode === "outline" || streaming ? (
@@ -808,11 +1394,61 @@ export function ResumeBuilderView({ store, onStoreUpdated, onGoToProfile }: Resu
                       />
                     </div>
 
-                    {/* Live Preview Pane */}
-                    <LiveHtmlOutline markdown={activeMarkdown} theme={theme} streaming={false} compact />
+                    {/* Live Preview Pane (sandboxed A4 iframe reflecting AI custom CSS) */}
+                    <div className="relative">
+                      <iframe
+                        ref={iframeRef}
+                        title="简历实时预览"
+                        sandbox="allow-same-origin allow-modals"
+                        srcDoc={liveResumeDocHtml}
+                        className="min-h-[760px] w-full rounded-[20px] border border-[var(--md-sys-color-outline-variant)] bg-white shadow-xs"
+                      />
+                      <AnimatePresence>
+                        {designing && (
+                          <DesigningOverlay
+                            elapsedSec={designElapsedSec}
+                            prompt={visualPrompt}
+                            aiStages={designStages}
+                          />
+                        )}
+                      </AnimatePresence>
+                    </div>
                   </div>
+                ) : streaming && !liveMarkdown.trim() ? (
+                  <GeneratingResumeCanvas
+                    targetRole={targetRole}
+                    elapsedSec={elapsedSec}
+                    theme={theme}
+                    experienceTitles={store.profile.experiences.map(
+                      (e) => e.projectName || e.role || e.company,
+                    )}
+                  />
+                ) : streaming ? (
+                  <LiveHtmlOutline
+                    markdown={activeMarkdown}
+                    theme={theme}
+                    streaming={streaming}
+                    avatarUrl={effectiveAvatarUrl}
+                  />
                 ) : (
-                  <LiveHtmlOutline markdown={activeMarkdown} theme={theme} streaming={streaming} />
+                  <div className="relative mx-auto w-full max-w-[820px]">
+                    <iframe
+                      ref={iframeRef}
+                      title={selected ? `${selected.targetRole} 简历预览` : "简历预览"}
+                      sandbox="allow-same-origin allow-modals"
+                      srcDoc={liveResumeDocHtml}
+                      className="h-[min(1080px,calc(100dvh-210px))] min-h-[680px] w-full rounded-[20px] border border-[var(--md-sys-color-outline-variant)] bg-white shadow-xs"
+                    />
+                    <AnimatePresence>
+                      {designing && (
+                        <DesigningOverlay
+                          elapsedSec={designElapsedSec}
+                          prompt={visualPrompt}
+                          aiStages={designStages}
+                        />
+                      )}
+                    </AnimatePresence>
+                  </div>
                 )
               ) : (
                 <pre className="font-code max-h-[620px] overflow-auto rounded-[24px] border border-[var(--md-sys-color-outline-variant)] bg-[var(--md-sys-color-surface-container-lowest)] p-6 text-xs leading-relaxed text-[var(--md-sys-color-on-surface)]">
@@ -823,6 +1459,17 @@ export function ResumeBuilderView({ store, onStoreUpdated, onGoToProfile }: Resu
           )}
         </section>
       </div>
+
+      <ConfirmDialog
+        open={Boolean(pendingDeleteId)}
+        title="删除这个简历版本？"
+        description="对应的本地修改也会一并移除，但不会影响你的个人档案和素材库。"
+        confirmLabel="删除"
+        onCancel={() => setPendingDeleteId(null)}
+        onConfirm={() => {
+          if (pendingDeleteId) void handleDelete(pendingDeleteId);
+        }}
+      />
     </div>
   );
 }

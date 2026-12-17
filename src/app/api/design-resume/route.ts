@@ -1,0 +1,331 @@
+import { NextResponse } from "next/server";
+import { guardApiRequest, isWebsiteCaptureSupported } from "@/lib/security/access";
+import { buildResumeDocumentHtml, sanitizeResumeCss } from "@/lib/resume-html";
+import { readStore, updateStore } from "@/lib/storage/db";
+import { recordTelemetryEvent } from "@/lib/telemetry/events";
+import { captureWebsite } from "@/lib/tools/website-capture";
+
+export const runtime = "nodejs";
+export const maxDuration = 120;
+
+const DESIGNER_SYSTEM_PROMPT = `你是顶尖的平面与 A4 简历排版设计师。根据用户想要的视觉风格（即使是“奶龙”“赛博朋克”“彻底抽象化”等脑洞风格，也要提炼出高级、好玩且文字清晰可读的配色、圆角、排版和装饰语言），为固定语义 HTML 撰写覆盖 CSS。
+
+可用选择器（严禁虚构其他 class）：
+.resume-sheet / .resume-header / .resume-header-main / h1.resume-name / p.resume-highlight / ul.resume-meta (li.meta-contact, .meta-links, .meta-intro, .meta-edu) / img.resume-avatar / main.resume-body / section.resume-section / h2.section-heading / article.exp-item / .exp-head (h3.exp-title, span.exp-context) / ul.exp-bullets / li.bullet-row[data-key="背景"|"我的职责"|"行动"|"结果"] (strong.bullet-key, span.bullet-text)
+
+设计准则：
+1. 必须鲜明体现用户要求的风格与大胆度，善用配色、渐变、CSS Grid 分栏、圆角、边框、阴影、字体层级与留白。
+2. 保证正文清晰可读（对比度 ≥ 4.5:1），保留 @page { size: A4; } 与 @media print { print-color-adjust: exact; }。
+3. 禁止 @import 与外部 url(...)；字体仅用系统/中文字体栈。
+
+必须严格按以下顺序流式输出（不要输出多余解释）：
+先输出 3 行与该风格紧密相关的简短有趣设计步骤（每行 ≤ 18 字），再输出 1 行总结，最后输出 CSS 代码块：
+STAGE: 步骤一（结合用户风格写具体有趣的动作）
+STAGE: 步骤二
+STAGE: 步骤三
+NOTE: 15-30字中文概括本套视觉特点
+\`\`\`css
+/* 完整有效的 CSS 规则 */
+\`\`\``;
+
+function extractHttpsUrl(text: string): string | null {
+  const match = text.match(/https:\/\/[^\s,，;；)）\]】"'<>]+/i);
+  if (!match) return null;
+  const url = match[0].replace(/[.,。，;；)）\]】]+$/, "");
+  return URL.canParse(url) ? url : null;
+}
+
+function extractCssAndNote(rawText: string): { designNote: string; css: string } {
+  const cleaned = rawText.replace(/<think>[\s\S]*?<\/think>/gi, "").trim();
+  const noteMatch = cleaned.match(/^(?:NOTE|设计说明|说明)\s*[:：]\s*(.+)$/im);
+  const defaultNote = (noteMatch?.[1] ?? "已按你的视觉语言定制排版").trim().slice(0, 80);
+
+  // 1. Complete fenced ```css ... ```
+  const closedFence = cleaned.match(/```(?:css)?\s*([\s\S]*?)```/i);
+  if (closedFence?.[1]?.trim()) {
+    return { designNote: defaultNote, css: closedFence[1].trim() };
+  }
+
+  // 2. Unclosed fenced ```css ... (recovers cleanly if model hit token limit)
+  const openFence = cleaned.match(/```(?:css)?\s*([\s\S]+)$/i);
+  if (openFence?.[1]?.trim()) {
+    const partial = openFence[1].trim();
+    const lastBrace = partial.lastIndexOf("}");
+    return {
+      designNote: defaultNote,
+      css: lastBrace > 0 ? partial.slice(0, lastBrace + 1) : partial,
+    };
+  }
+
+  // 3. JSON fallback
+  const jsonStart = cleaned.indexOf("{");
+  const jsonEnd = cleaned.lastIndexOf("}");
+  if (jsonStart >= 0 && jsonEnd > jsonStart) {
+    try {
+      const parsed = JSON.parse(cleaned.slice(jsonStart, jsonEnd + 1)) as {
+        designNote?: string;
+        css?: string;
+      };
+      if (typeof parsed.css === "string" && parsed.css.trim()) {
+        return {
+          designNote: String(parsed.designNote ?? defaultNote).trim().slice(0, 80),
+          css: parsed.css.trim(),
+        };
+      }
+    } catch {
+      // fall through
+    }
+  }
+
+  // 4. Raw CSS fallback
+  const cssStart = cleaned.search(/(?:@page\b|\.(?:resume-|exp-|section-heading|bullet-))/);
+  if (cssStart >= 0) {
+    const rawCss = cleaned.slice(cssStart);
+    const lastBrace = rawCss.lastIndexOf("}");
+    return {
+      designNote: defaultNote,
+      css: lastBrace > 0 ? rawCss.slice(0, lastBrace + 1) : rawCss,
+    };
+  }
+
+  return { designNote: "", css: "" };
+}
+
+export async function POST(req: Request) {
+  const access = guardApiRequest(req, { rateLimit: "ai" });
+  if (!access.ok) return access.response;
+  const wid = access.workspaceId;
+
+  const body = (await req.json().catch(() => ({}))) as {
+    resumeId?: string;
+    prompt?: string;
+    boldness?: "restrained" | "balanced" | "bold" | "editorial";
+    action?: "design" | "reset";
+  };
+
+  const resumeId = (body.resumeId ?? "").trim();
+  if (!resumeId) {
+    return NextResponse.json({ error: "缺少简历版本 ID。" }, { status: 400 });
+  }
+
+  const db = await readStore(wid);
+  const targetResume = db.generatedResumes.find((r) => r.id === resumeId);
+  if (!targetResume) {
+    return NextResponse.json({ error: "未找到对应的简历版本。" }, { status: 404 });
+  }
+
+  if (body.action === "reset") {
+    const updated = await updateStore(wid, (draft) => {
+      const rec = draft.generatedResumes.find((r) => r.id === resumeId);
+      if (!rec) return;
+      rec.customCss = undefined;
+      rec.visualBrief = undefined;
+      rec.designNote = undefined;
+      rec.html = buildResumeDocumentHtml(rec.markdown, {
+        title: `${rec.targetRole} - 定制简历`,
+        avatarUrl: draft.profile.avatarUrl,
+      });
+    });
+    const res = NextResponse.json(
+      { store: updated, css: "", designNote: "" },
+      { headers: { "Cache-Control": "private, no-store" } },
+    );
+    if (access.workspaceCookie) res.headers.append("Set-Cookie", access.workspaceCookie);
+    return res;
+  }
+
+  const prompt = (body.prompt ?? "").trim();
+  if (!prompt) {
+    return NextResponse.json({ error: "请输入想要定制的视觉风格或参考官网地址。" }, { status: 400 });
+  }
+
+  const apiKey = process.env.OPENAI_API_KEY?.trim() || "";
+  const baseUrl = (process.env.OPENAI_BASE_URL?.trim() || "http://127.0.0.1:3425/v1").replace(/\/+$/, "");
+  const textModel = process.env.LLM_MODEL?.trim() || "minimax-code/MiniMax-M3.1-Flash";
+  const visionModel = process.env.VISION_MODEL?.trim() || textModel;
+  const maxTokens = Math.max(16_384, Number(process.env.LLM_MAX_TOKENS || 16_384));
+
+  if (!apiKey) {
+    return NextResponse.json({ error: "服务端未配置模型密钥。" }, { status: 500 });
+  }
+
+  const encoder = new TextEncoder();
+  const stream = new ReadableStream({
+    async start(controller) {
+      const send = (event: string, data: unknown) => {
+        try {
+          controller.enqueue(encoder.encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`));
+        } catch {
+          // client disconnected
+        }
+      };
+
+      try {
+        const refUrl = extractHttpsUrl(prompt);
+        let captured: Awaited<ReturnType<typeof captureWebsite>> | null = null;
+        if (refUrl && isWebsiteCaptureSupported()) {
+          send("trace", { stage: `正在读取参考官网 ${new URL(refUrl).hostname}…` });
+          try {
+            captured = await captureWebsite(refUrl);
+          } catch {
+            captured = null;
+          }
+        }
+
+        const boldnessMap: Record<string, string> = {
+          restrained: "克制稳妥（极简留白、ATS 友好、极少装饰）",
+          balanced: "讲究平衡（清晰视觉层级、适度强调色与精致排版）",
+          bold: "有态度（鲜明品牌感，可大胆使用深色页首、网格分栏或对比色）",
+          editorial: "放飞实验（高级杂志/海报级视觉张力、独特配色与强对比排版）",
+        };
+        const boldnessDesc = boldnessMap[body.boldness ?? "balanced"] ?? boldnessMap.balanced;
+
+        const textLines = [
+          `目标岗位：${targetResume.targetRole}`,
+          `视觉大胆度：${boldnessDesc}`,
+          `用户视觉需求：${prompt}`,
+          targetResume.customCss
+            ? `当前已有 CSS（若用户在微调则在此基础上改，若换全新风格则重写）：\n${targetResume.customCss.slice(0, 3000)}`
+            : "",
+          captured
+            ? `参考官网 ${captured.inspectedUrl} 浏览器实测样式：${JSON.stringify(captured.styles)}`
+            : refUrl
+              ? `参考官网：${refUrl}`
+              : "",
+        ]
+          .filter(Boolean)
+          .join("\n\n");
+
+        const userContent = captured
+          ? [
+              { type: "text" as const, text: textLines },
+              ...captured.images.slice(0, 2).map((img) => ({
+                type: "image_url" as const,
+                image_url: { url: `data:image/jpeg;base64,${img.toString("base64")}` },
+              })),
+            ]
+          : textLines;
+
+        const upstream = await fetch(`${baseUrl}/chat/completions`, {
+          method: "POST",
+          signal: req.signal,
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${apiKey}`,
+          },
+          body: JSON.stringify({
+            model: captured ? visionModel : textModel,
+            stream: true,
+            temperature: 0.45,
+            max_tokens: maxTokens,
+            messages: [
+              { role: "system", content: DESIGNER_SYSTEM_PROMPT },
+              { role: "user", content: userContent },
+            ],
+          }),
+        });
+
+        if (!upstream.ok || !upstream.body) {
+          throw new Error(`视觉定制接口返回 HTTP ${upstream.status}`);
+        }
+
+        const reader = upstream.body.getReader();
+        const decoder = new TextDecoder();
+        let sseBuf = "";
+        let fullText = "";
+        const emittedStages = new Set<string>();
+        let cssStartedEmitted = false;
+
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          sseBuf += decoder.decode(value, { stream: true });
+          const lines = sseBuf.split("\n");
+          sseBuf = lines.pop() ?? "";
+
+          for (const rawLine of lines) {
+            const line = rawLine.trim();
+            if (!line.startsWith("data:")) continue;
+            const payload = line.slice(5).trim();
+            if (!payload || payload === "[DONE]") continue;
+            try {
+              const json = JSON.parse(payload) as {
+                choices?: Array<{ delta?: { content?: string } }>;
+              };
+              const delta = json.choices?.[0]?.delta?.content;
+              if (!delta) continue;
+              fullText += delta;
+
+              // Stream AI-generated STAGE lines to the frontend immediately
+              for (const m of fullText.matchAll(/^STAGE\s*[:：]\s*(.+)$/gim)) {
+                const stageText = m[1]?.trim();
+                if (stageText && fullText.includes(`${m[0]}\n`) && !emittedStages.has(stageText)) {
+                  emittedStages.add(stageText);
+                  send("trace", { stage: stageText });
+                }
+              }
+              if (!cssStartedEmitted && /```css/i.test(fullText)) {
+                cssStartedEmitted = true;
+                send("trace", { stage: "正在精绘 A4 排版样式表…" });
+              }
+            } catch {
+              // ignore partial SSE JSON chunk
+            }
+          }
+        }
+
+        const parsed = extractCssAndNote(fullText);
+        const cleanCss = sanitizeResumeCss(parsed.css);
+        if (!cleanCss) {
+          throw new Error("未能提取到有效 CSS 样式，请换个描述再试一次。");
+        }
+        const designNote = parsed.designNote || "已按你的视觉语言定制排版";
+
+        const updated = await updateStore(wid, (draft) => {
+          const rec = draft.generatedResumes.find((r) => r.id === resumeId);
+          if (!rec) return;
+          rec.visualBrief = prompt.slice(0, 200);
+          rec.customCss = cleanCss;
+          rec.designNote = designNote;
+          rec.html = buildResumeDocumentHtml(rec.markdown, {
+            title: `${rec.targetRole} - 定制简历`,
+            avatarUrl: draft.profile.avatarUrl,
+            customCss: cleanCss,
+          });
+        });
+
+        void recordTelemetryEvent({
+          workspaceId: wid,
+          event: "website_style_succeeded",
+          meta: { hasUrl: Boolean(refUrl), captured: Boolean(captured) },
+        });
+
+        send("result", { store: updated, css: cleanCss, designNote });
+      } catch (err) {
+        if (!req.signal.aborted) {
+          const message = err instanceof Error ? err.message : "视觉定制失败，请重试。";
+          void recordTelemetryEvent({
+            workspaceId: wid,
+            event: "website_style_failed",
+            meta: { reason: message.slice(0, 100) },
+          });
+          send("error", { message });
+        }
+      } finally {
+        try {
+          controller.close();
+        } catch {
+          // already closed
+        }
+      }
+    },
+  });
+
+  const headers = new Headers({
+    "Content-Type": "text/event-stream; charset=utf-8",
+    "Cache-Control": "private, no-cache, no-transform",
+    Connection: "keep-alive",
+  });
+  if (access.workspaceCookie) headers.append("Set-Cookie", access.workspaceCookie);
+  return new Response(stream, { headers });
+}

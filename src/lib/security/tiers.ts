@@ -1,0 +1,77 @@
+export type UserTier = "free" | "pro" | "ultra";
+
+export interface TierConfig {
+  id: UserTier;
+  name: string;
+  tagline: string;
+  aiPer10m: number;
+  aiPerDay: number;
+  maxMaterials: number;
+  maxFileBytes: number;
+  maxFilesPerUpload: number;
+  perks: string[];
+}
+
+export const TIER_CONFIGS: Record<UserTier, TierConfig> = {
+  free: {
+    id: "free",
+    name: "Free",
+    tagline: "轻量尝鲜",
+    aiPer10m: 4,
+    aiPerDay: 8,
+    maxMaterials: 5,
+    maxFileBytes: 2 * 1024 * 1024,
+    maxFilesPerUpload: 2,
+    perks: [
+      "素材库 5 份（单文件 ≤ 2MB）",
+      "逐家手动生成定制简历",
+      "一页 A4 简历与 PDF 导出",
+    ],
+  },
+  pro: {
+    id: "pro",
+    name: "Pro",
+    tagline: "完整求职工作流",
+    aiPer10m: 15,
+    aiPerDay: 50,
+    maxMaterials: 20,
+    maxFileBytes: 5 * 1024 * 1024,
+    maxFilesPerUpload: 5,
+    perks: [
+      "素材库 20 份 · 支持截图识别",
+      "自由 AI 视觉语言排版定制",
+      "逐家手动定制简历与话术",
+    ],
+  },
+  ultra: {
+    id: "ultra",
+    name: "Ultra",
+    tagline: "全自动并发旗舰",
+    aiPer10m: 60,
+    aiPerDay: 300,
+    maxMaterials: 50,
+    maxFileBytes: 15 * 1024 * 1024,
+    maxFilesPerUpload: 10,
+    perks: [
+      "自动开猎 + 并发全量定制",
+      "素材库 50 份（单文件 ≤ 15MB）",
+      "极速配额 · 专属黑金虹彩标识",
+    ],
+  },
+};
+
+export function getDefaultTier(): UserTier {
+  const envDefault = process.env.OFFERHUNT_DEFAULT_TIER?.trim().toLowerCase();
+  if (envDefault === "free" || envDefault === "pro" || envDefault === "ultra") {
+    return envDefault;
+  }
+  return "pro";
+}
+
+export function isValidTier(value: unknown): value is UserTier {
+  return value === "free" || value === "pro" || value === "ultra";
+}
+
+export function getTierConfig(tier: UserTier): TierConfig {
+  return TIER_CONFIGS[tier] ?? TIER_CONFIGS.pro;
+}

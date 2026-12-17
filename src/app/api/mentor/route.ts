@@ -1,10 +1,14 @@
 import { guard, type Event } from "@/lib/agent-loop-dsl/dsl";
+import { buildCandidateBasePrefix, UNIFIED_BASE_SYSTEM } from "@/lib/llm-session";
 import {
   createMentorTools,
+  TOXIC_MENTOR_SYSTEM,
   toxicMentorProgram,
   type MentorRunState,
 } from "@/lib/programs/toxic-mentor";
+import { guardApiRequest } from "@/lib/security/access";
 import { readStore, updateStore } from "@/lib/storage/db";
+import { recordTelemetryEvent } from "@/lib/telemetry/events";
 import type { ProgressStepEvent, RunSummary } from "@/lib/types";
 import { createOpenAIWorld } from "@/lib/world/openai-world";
 
@@ -155,15 +159,6 @@ function toStep(e: Event): ProgressStepEvent | null {
   const id = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
   const timestamp = Date.now();
   if (e.type === "tool") {
-    if (e.call.name === "fetch_ghfind_score") {
-      return {
-        id,
-        timestamp,
-        status: e.res.isError ? "error" : "done",
-        label: `ghfind 扫描 @${String(e.call.arguments?.username ?? "")}`,
-        badge: "ghfind",
-      };
-    }
     if (e.call.name === "extract_and_audit_links") {
       return {
         id,
@@ -187,17 +182,21 @@ function toStep(e: Event): ProgressStepEvent | null {
 }
 
 export async function POST(req: Request) {
+  const access = guardApiRequest(req, { rateLimit: "ai" });
+  if (!access.ok) return access.response;
+  const wid = access.workspaceId;
+
   const body = (await req.json()) as {
     userMessage?: string;
     answeringQuestion?: string;
-    githubHandle?: string;
+    tone?: "mild" | "sharp" | "roast";
   };
 
   const userMessage = (body.userMessage ?? "").trim();
-  const currentDb = await readStore();
+  const currentDb = await readStore(wid);
   const enabledMaterials = currentDb.materials.filter((m) => m.enabled);
 
-  if (!userMessage && enabledMaterials.length === 0 && !body.githubHandle?.trim()) {
+  if (!userMessage && enabledMaterials.length === 0) {
     return new Response(JSON.stringify({ error: "请先上传素材或输入内容。" }), {
       status: 400,
       headers: { "Content-Type": "application/json" },
@@ -219,11 +218,20 @@ export async function POST(req: Request) {
   const stream = new ReadableStream({
     async start(controller) {
       const send = (event: string, data: unknown) => {
-        controller.enqueue(encoder.encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`));
+        try {
+          controller.enqueue(encoder.encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`));
+        } catch {
+          // client disconnected
+        }
       };
 
       const startedAt = Date.now();
-      const state: MentorRunState = { ghfind: null, linkAudits: [], commit: null };
+      void recordTelemetryEvent({
+        workspaceId: wid,
+        event: "mentor_started",
+        meta: { materials: enabledMaterials.length, hasMessage: Boolean(userMessage) },
+      });
+      const state: MentorRunState = { linkAudits: [], commit: null };
       const firstProfile = !currentDb.profile.name && !currentDb.profile.experiences.length;
       const tools = createMentorTools(state, firstProfile);
 
@@ -235,6 +243,8 @@ export async function POST(req: Request) {
           contextWindow,
           maxTokens,
           tools,
+          baseSystem: UNIFIED_BASE_SYSTEM,
+          basePrefix: buildCandidateBasePrefix(currentDb),
         });
 
         const io = guard(world, {
@@ -258,24 +268,26 @@ export async function POST(req: Request) {
           .map((m) => `${m.role === "user" ? "用户" : "导师"}：${m.content}`)
           .join("\n");
 
-        const materialsText = enabledMaterials
-          .map(
-            (m, i) =>
-              `[素材 ${i + 1} · ${m.name} (${m.format.toUpperCase()})]\n${m.extractedText.slice(0, 4500)}`
-          )
-          .join("\n\n");
+        const toneHint =
+          body.tone === "mild"
+            ? "点评口吻：温和鼓励、耐心拆解，帮助候选人建立信心同时给出具体改写。"
+            : body.tone === "roast"
+              ? "点评口吻：模拟大厂压力面（魔鬼压面），追问更犀利直接、一针见血指出技术深度与归因漏洞（但不人身攻击）。"
+              : "";
 
+        // Forked child branch from shared root session (materials + profile already in basePrefix)
         const taskPrompt = [
-          firstProfile ? "首次建档。请先从原文提取姓名、求职意向和每段经历，写入 profileUpdate，再给出点评。没有提供的资料不要猜测。" : "",
-          `当前用户画像数据库快照：\n${JSON.stringify(currentDb.profile, null, 2)}`,
-          body.githubHandle?.trim() ? `用户新填写的 GitHub：${body.githubHandle.trim()}` : "",
-          materialsText ? `已上传并启用的素材：\n${materialsText}` : "",
+          `【当前分支任务：建档与简历点评】\n${TOXIC_MENTOR_SYSTEM}`,
           recentDialog ? `最近对话记录：\n${recentDialog}` : "",
+          toneHint,
+          firstProfile
+            ? "首次建档。请先从根会话素材提取姓名、求职意向和每段经历，写入 profileUpdate，再给出点评。没有提供的资料不要猜测。"
+            : "",
           body.answeringQuestion
             ? `用户正在回答你上一轮的追问「${body.answeringQuestion}」：\n${userMessage}`
             : userMessage
               ? `用户本轮输入：\n${userMessage}`
-              : "请从已启用的素材中整理经历，给出最值得改的一处建议。",
+              : "请从根会话素材中整理经历，给出最值得改的一处建议。",
         ]
           .filter(Boolean)
           .join("\n\n");
@@ -289,7 +301,13 @@ export async function POST(req: Request) {
         const commit = state.commit;
         const now = Date.now();
 
-        const updatedDb = await updateStore((draft) => {
+        const updatedDb = await updateStore(wid, (draft) => {
+          if (/头像|证件照|简历照/.test(userMessage)) {
+            const imgMat = draft.materials.find((m) => m.enabled && m.format === "image" && m.dataUrl);
+            if (imgMat?.dataUrl) {
+              draft.profile.avatarUrl = imgMat.dataUrl;
+            }
+          }
           const u = commit.profileUpdate ?? {};
           if (u.name) draft.profile.name = u.name.trim();
 
@@ -303,9 +321,6 @@ export async function POST(req: Request) {
           }
 
           if (u.education) draft.profile.education = u.education.trim();
-          if (u.githubHandle || body.githubHandle?.trim()) {
-            draft.profile.githubHandle = (u.githubHandle || body.githubHandle || "").trim();
-          }
           if (Array.isArray(u.targetRoles) && u.targetRoles.length > 0) {
             draft.profile.targetRoles = [
               ...new Set([...u.targetRoles.map((r) => r.trim()).filter(Boolean), ...draft.profile.targetRoles]),
@@ -348,12 +363,6 @@ export async function POST(req: Request) {
               };
               if (idx >= 0) draft.profile.experiences[idx] = normalized;
               else draft.profile.experiences.unshift(normalized);
-            }
-          }
-          if (state.ghfind) {
-            draft.profile.ghfind = state.ghfind;
-            if (state.ghfind.username && !draft.profile.githubHandle) {
-              draft.profile.githubHandle = state.ghfind.username;
             }
           }
           if (state.linkAudits.length > 0) {
@@ -416,20 +425,38 @@ export async function POST(req: Request) {
         } satisfies ProgressStepEvent);
 
         send("result", { store: updatedDb, summary });
+        void recordTelemetryEvent({
+          workspaceId: wid,
+          event: "mentor_completed",
+          meta: {
+            durationMs: summary.durationMs,
+            turns: summary.turns,
+            completeness: updatedDb.profile.completeness,
+          },
+        });
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
+        void recordTelemetryEvent({
+          workspaceId: wid,
+          event: "mentor_error",
+          meta: { durationMs: Date.now() - startedAt, message: message.slice(0, 100) },
+        });
         send("error", { message });
       } finally {
-        controller.close();
+        try {
+          controller.close();
+        } catch {
+          // already closed
+        }
       }
     },
   });
 
-  return new Response(stream, {
-    headers: {
-      "Content-Type": "text/event-stream; charset=utf-8",
-      "Cache-Control": "no-cache, no-transform",
-      Connection: "keep-alive",
-    },
+  const headers = new Headers({
+    "Content-Type": "text/event-stream; charset=utf-8",
+    "Cache-Control": "private, no-cache, no-transform",
+    Connection: "keep-alive",
   });
+  if (access.workspaceCookie) headers.append("Set-Cookie", access.workspaceCookie);
+  return new Response(stream, { headers });
 }

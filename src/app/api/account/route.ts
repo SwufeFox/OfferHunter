@@ -1,0 +1,195 @@
+import { NextResponse } from "next/server";
+import {
+  allowSelfTierSwitch,
+  buildAccountSessionCookie,
+  buildClearAccountCookie,
+  buildGuestTierCookie,
+  getAccountById,
+  loginAccount,
+  readAccountCookie,
+  readEffectiveTier,
+  registerAccount,
+  toPublicAccount,
+  updateAccountTier,
+  verifyTierUpgradeCode,
+} from "@/lib/security/accounts";
+import { checkRateLimit, peekRateLimitCount } from "@/lib/security/rate-limit";
+import {
+  buildWorkspaceCookieHeader,
+  getClientIp,
+  resolveWorkspaceSession,
+} from "@/lib/security/session";
+import { getTierConfig, isValidTier, TIER_CONFIGS, type UserTier } from "@/lib/security/tiers";
+
+export const runtime = "nodejs";
+
+async function buildAccountPayload(req: Request, overrideTier?: UserTier) {
+  const acctCookie = readAccountCookie(req.headers);
+  const guestSession = resolveWorkspaceSession(req.headers);
+  const ip = getClientIp(req.headers);
+
+  let account = acctCookie ? await getAccountById(acctCookie.accountId) : null;
+  if (account && overrideTier) {
+    account = { ...account, tier: overrideTier };
+  }
+  const workspaceId = account?.workspaceId ?? guestSession.workspaceId;
+  const tier: UserTier = overrideTier ?? account?.tier ?? readEffectiveTier(req.headers);
+  const tierConfig = getTierConfig(tier);
+
+  const usedToday = peekRateLimitCount(`ai:day:${workspaceId}`, 24 * 60 * 60 * 1000);
+  const used10m = peekRateLimitCount(`ai:short:${ip}:${workspaceId}`, 10 * 60 * 1000);
+
+  return {
+    account: account ? toPublicAccount(account) : null,
+    tier,
+    tierConfig,
+    usage: {
+      usedToday,
+      dailyLimit: tierConfig.aiPerDay,
+      used10m,
+      limit10m: tierConfig.aiPer10m,
+    },
+    canSwitchTier: allowSelfTierSwitch(),
+    allTiers: TIER_CONFIGS,
+  };
+}
+
+export async function GET(req: Request) {
+  const guestSession = resolveWorkspaceSession(req.headers);
+  const workspaceCookie = buildWorkspaceCookieHeader(guestSession, req.headers);
+  const payload = await buildAccountPayload(req);
+  const res = NextResponse.json(payload, {
+    headers: { "Cache-Control": "private, no-store", Vary: "Cookie" },
+  });
+  if (workspaceCookie) res.headers.append("Set-Cookie", workspaceCookie);
+  return res;
+}
+
+export async function POST(req: Request) {
+  const ip = getClientIp(req.headers);
+  const rl = checkRateLimit(`acct:${ip}`, 25, 10 * 60 * 1000);
+  if (!rl.allowed) {
+    return NextResponse.json(
+      { error: `操作过于频繁，请 ${rl.retryAfterSec} 秒后再试。` },
+      { status: 429, headers: { "Retry-After": String(rl.retryAfterSec) } },
+    );
+  }
+
+  const body = (await req.json().catch(() => ({}))) as {
+    action?: "register" | "login" | "logout" | "switch_tier" | "redeem_code";
+    email?: string;
+    password?: string;
+    name?: string;
+    tier?: UserTier;
+    code?: string;
+  };
+
+  const guestSession = resolveWorkspaceSession(req.headers);
+  const currentTier = readEffectiveTier(req.headers);
+
+  if (body.action === "register") {
+    const result = await registerAccount({
+      email: body.email ?? "",
+      password: body.password ?? "",
+      name: body.name,
+      currentWorkspaceId: guestSession.workspaceId,
+      initialTier: currentTier,
+    });
+    if (!result.ok) {
+      return NextResponse.json({ error: result.error }, { status: 400 });
+    }
+    const payload = await buildAccountPayload(req, result.account.tier);
+    const res = NextResponse.json(
+      { ...payload, account: toPublicAccount(result.account) },
+      { headers: { "Cache-Control": "private, no-store" } },
+    );
+    res.headers.append("Set-Cookie", buildAccountSessionCookie(result.account, req.headers));
+    return res;
+  }
+
+  if (body.action === "login") {
+    const result = await loginAccount({
+      email: body.email ?? "",
+      password: body.password ?? "",
+    });
+    if (!result.ok) {
+      return NextResponse.json({ error: result.error }, { status: 401 });
+    }
+    const tierConfig = getTierConfig(result.account.tier);
+    const usedToday = peekRateLimitCount(`ai:day:${result.account.workspaceId}`, 24 * 60 * 60 * 1000);
+    const used10m = peekRateLimitCount(`ai:short:${ip}:${result.account.workspaceId}`, 10 * 60 * 1000);
+    const res = NextResponse.json(
+      {
+        account: toPublicAccount(result.account),
+        tier: result.account.tier,
+        tierConfig,
+        usage: {
+          usedToday,
+          dailyLimit: tierConfig.aiPerDay,
+          used10m,
+          limit10m: tierConfig.aiPer10m,
+        },
+        canSwitchTier: allowSelfTierSwitch(),
+        allTiers: TIER_CONFIGS,
+        workspaceChanged: result.account.workspaceId !== guestSession.workspaceId,
+      },
+      { headers: { "Cache-Control": "private, no-store" } },
+    );
+    res.headers.append("Set-Cookie", buildAccountSessionCookie(result.account, req.headers));
+    return res;
+  }
+
+  if (body.action === "logout") {
+    const res = NextResponse.json(
+      { ok: true },
+      { headers: { "Cache-Control": "private, no-store" } },
+    );
+    res.headers.append("Set-Cookie", buildClearAccountCookie(req.headers));
+    return res;
+  }
+
+  if (body.action === "switch_tier") {
+    if (!allowSelfTierSwitch()) {
+      return NextResponse.json(
+        { error: "当前环境需使用兑换码升级等级。" },
+        { status: 403 },
+      );
+    }
+    if (!isValidTier(body.tier)) {
+      return NextResponse.json({ error: "无效的会员等级。" }, { status: 400 });
+    }
+    const acctCookie = readAccountCookie(req.headers);
+    const payload = await buildAccountPayload(req, body.tier);
+    const res = NextResponse.json(payload, { headers: { "Cache-Control": "private, no-store" } });
+    if (acctCookie) {
+      const updated = await updateAccountTier(acctCookie.accountId, body.tier);
+      if (updated) {
+        res.headers.append("Set-Cookie", buildAccountSessionCookie(updated, req.headers));
+      }
+    } else {
+      res.headers.append("Set-Cookie", buildGuestTierCookie(body.tier, req.headers));
+    }
+    return res;
+  }
+
+  if (body.action === "redeem_code") {
+    const unlockedTier = verifyTierUpgradeCode(body.code ?? "");
+    if (!unlockedTier) {
+      return NextResponse.json({ error: "兑换码无效或已过期。" }, { status: 400 });
+    }
+    const acctCookie = readAccountCookie(req.headers);
+    const payload = await buildAccountPayload(req, unlockedTier);
+    const res = NextResponse.json(payload, { headers: { "Cache-Control": "private, no-store" } });
+    if (acctCookie) {
+      const updated = await updateAccountTier(acctCookie.accountId, unlockedTier);
+      if (updated) {
+        res.headers.append("Set-Cookie", buildAccountSessionCookie(updated, req.headers));
+      }
+    } else {
+      res.headers.append("Set-Cookie", buildGuestTierCookie(unlockedTier, req.headers));
+    }
+    return res;
+  }
+
+  return NextResponse.json({ error: "不支持的操作。" }, { status: 400 });
+}
