@@ -2731,6 +2731,232 @@ export async function resolveCompanyWebsiteUrl(
   return "";
 }
 
+async function fetchV2exJobOffers(filterTerms: string[], limit: number): Promise<RawWebOffer[]> {
+  try {
+    const res = await fetchWithTimeout(
+      "https://www.v2ex.com/api/topics/show.json?node_name=jobs",
+      5500,
+    );
+    if (!res.ok) return [];
+    const topics = (await res.json()) as Array<{
+      id?: number;
+      title?: string;
+      content?: string;
+      url?: string;
+    }>;
+    if (!Array.isArray(topics)) return [];
+
+    const scored: Array<{ score: number; offer: RawWebOffer }> = [];
+    for (const t of topics) {
+      const title = (t.title ?? "").trim();
+      const content = (t.content ?? "").replace(/\s+/g, " ").trim();
+      const url = (t.url ?? "").trim();
+      if (!title || !url) continue;
+      const hay = `${title} ${content.slice(0, 400)}`.toLowerCase();
+      let score = 0;
+      for (const term of filterTerms) {
+        if (term.length >= 2 && hay.includes(term.toLowerCase())) score += 1;
+      }
+      if (filterTerms.length > 0 && score === 0) continue;
+
+      const cityMatch = title.match(/[【\[（(]([^】\]）)]{1,12})[】\]）)]/);
+      const cleanTitle = title.replace(/[【\[（(][^】\]）)]{1,16}[】\]）)]/g, " ").replace(/\s+/g, " ").trim();
+      const parts = cleanTitle.split(/[-|｜/／·—–\s]{2,}|招聘|诚聘|直招|内推/).map((s) => s.trim()).filter(Boolean);
+      const company = (parts[0] || "V2EX 招聘团队").slice(0, 32);
+      const role = (parts[1] || cleanTitle).slice(0, 64);
+
+      scored.push({
+        score,
+        offer: {
+          company,
+          role,
+          location: cityMatch?.[1] || "中国 / 远程",
+          region: "中国",
+          source: "V2EX 酷工作",
+          sourceKind: "posting",
+          sourceUrl: url,
+          companyUrl: "",
+          snippet: content.slice(0, 420) || title,
+          tags: ["V2EX", "中文直招"],
+        },
+      });
+    }
+    return scored
+      .sort((a, b) => b.score - a.score)
+      .slice(0, limit)
+      .map((s) => s.offer);
+  } catch {
+    return [];
+  }
+}
+
+async function fetchEleduckJobOffers(filterTerms: string[], limit: number): Promise<RawWebOffer[]> {
+  try {
+    const res = await fetchWithTimeout(
+      "https://svc.eleduck.com/api/v1/posts?category=5&page=1",
+      5500,
+    );
+    if (!res.ok) return [];
+    const data = (await res.json()) as {
+      posts?: Array<{
+        id?: string;
+        title?: string;
+        full_title?: string;
+        summary?: string;
+        tags?: Array<{ name?: string }>;
+      }>;
+    };
+    const posts = Array.isArray(data.posts) ? data.posts : [];
+    const scored: Array<{ score: number; offer: RawWebOffer }> = [];
+
+    for (const p of posts) {
+      const title = (p.full_title || p.title || "").trim();
+      const summary = (p.summary || "").replace(/\s+/g, " ").trim();
+      if (!title || !p.id) continue;
+      const tagNames = (p.tags ?? []).map((t) => t.name || "").filter(Boolean);
+      const hay = `${title} ${summary} ${tagNames.join(" ")}`.toLowerCase();
+      let score = 0;
+      for (const term of filterTerms) {
+        if (term.length >= 2 && hay.includes(term.toLowerCase())) score += 1;
+      }
+      if (filterTerms.length > 0 && score === 0) continue;
+
+      const cleanTitle = title.replace(/[【\[][^】\]]+[】\]]/g, "").trim();
+      const segments = cleanTitle.split(/[|｜\-—]/).map((s) => s.trim()).filter(Boolean);
+      const company = (segments[0] || "电鸭远程团队").slice(0, 32);
+      const role = (segments.slice(1).join(" · ") || cleanTitle).slice(0, 64);
+
+      scored.push({
+        score,
+        offer: {
+          company,
+          role,
+          location: "远程 / 中国",
+          region: "中国",
+          source: "电鸭社区",
+          sourceKind: "posting",
+          sourceUrl: `https://eleduck.com/posts/${p.id}`,
+          companyUrl: "",
+          snippet: summary.slice(0, 420) || title,
+          tags: ["电鸭", ...tagNames.slice(0, 3)],
+        },
+      });
+    }
+    return scored
+      .sort((a, b) => b.score - a.score)
+      .slice(0, limit)
+      .map((s) => s.offer);
+  } catch {
+    return [];
+  }
+}
+
+function detectPlatformLabel(url: string): string {
+  const lower = url.toLowerCase();
+  if (lower.includes("zhipin.com")) return "BOSS直聘";
+  if (lower.includes("shixiseng.com")) return "实习僧";
+  if (lower.includes("nowcoder.com")) return "牛客";
+  if (lower.includes("maimai.cn")) return "脉脉";
+  if (lower.includes("linkedin.com")) return "LinkedIn";
+  if (lower.includes("lagou.com")) return "拉勾";
+  if (lower.includes("liepin.com")) return "猎聘";
+  return "";
+}
+
+function decodeXmlEntities(raw: string): string {
+  return raw
+    .replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, "$1")
+    .replace(/&amp;/g, "&")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'")
+    .replace(/<[^>]+>/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+/**
+ * Fetches publicly indexed job postings from BOSS直聘 / 实习僧 / 牛客 / 脉脉 / LinkedIn
+ * via Bing public RSS search (no API key required, strictly public search-engine index).
+ */
+async function fetchIndexedPlatformOffers(query: string, limit: number): Promise<RawWebOffer[]> {
+  const cleanQ = query.trim();
+  if (!cleanQ) return [];
+
+  const platformQueries = [
+    `${cleanQ} (site:zhipin.com/job_detail OR site:shixiseng.com/intern OR site:nowcoder.com/jobs)`,
+    `${cleanQ} (site:maimai.cn OR site:linkedin.com/jobs/view OR site:nowcoder.com/discuss 招聘 内推)`,
+  ];
+
+  const batches = await Promise.all(
+    platformQueries.map(async (pq) => {
+      try {
+        const res = await fetchWithTimeout(
+          `https://www.bing.com/search?format=rss&q=${encodeURIComponent(pq)}`,
+          5500,
+        );
+        if (!res.ok) return [] as RawWebOffer[];
+        const xml = await res.text();
+        const items: RawWebOffer[] = [];
+        for (const match of xml.matchAll(/<item>([\s\S]*?)<\/item>/gi)) {
+          const block = match[1] ?? "";
+          const rawTitle = decodeXmlEntities(block.match(/<title>([\s\S]*?)<\/title>/i)?.[1] ?? "");
+          const rawLink = decodeXmlEntities(block.match(/<link>([\s\S]*?)<\/link>/i)?.[1] ?? "");
+          const rawDesc = decodeXmlEntities(
+            block.match(/<description>([\s\S]*?)<\/description>/i)?.[1] ?? "",
+          );
+          if (!rawTitle || !rawLink || !/^https?:\/\//i.test(rawLink)) continue;
+
+          const platformName = detectPlatformLabel(rawLink);
+          if (!platformName) continue;
+
+          // Parse typical Chinese platform title patterns:
+          // e.g. "「AI工程师招聘」_字节跳动招聘-BOSS直聘" or "AI算法实习生_美团_实习僧"
+          const cleanedTitle = rawTitle
+            .replace(/[-_—–|｜]\s*(?:BOSS直聘|实习僧|牛客网?|脉脉|LinkedIn|拉勾网?|猎聘网?).*$/i, "")
+            .replace(/[「」【】]/g, " ")
+            .replace(/\s+/g, " ")
+            .trim();
+          const parts = cleanedTitle
+            .split(/[_|｜\-—–]+/)
+            .map((s) => s.replace(/招聘$/g, "").trim())
+            .filter(Boolean);
+          const role = (parts[0] || cleanQ).slice(0, 64);
+          const company = (parts[1] || `${platformName}在招团队`).slice(0, 36);
+
+          items.push({
+            company,
+            role,
+            location: platformName === "LinkedIn" ? "" : "中国",
+            region: platformName === "LinkedIn" ? "全球" : "中国",
+            source: platformName,
+            sourceKind: "posting",
+            sourceUrl: rawLink,
+            companyUrl: "",
+            snippet: rawDesc.slice(0, 420) || rawTitle,
+            tags: [platformName, cleanQ],
+          });
+          if (items.length >= limit) break;
+        }
+        return items;
+      } catch {
+        return [] as RawWebOffer[];
+      }
+    }),
+  );
+
+  const seen = new Set<string>();
+  const out: RawWebOffer[] = [];
+  for (const item of batches.flat()) {
+    if (seen.has(item.sourceUrl)) continue;
+    seen.add(item.sourceUrl);
+    out.push(item);
+    if (out.length >= limit) break;
+  }
+  return out;
+}
+
 async function fetchTavilyOffers(query: string, limit: number): Promise<RawWebOffer[]> {
   const apiKey = process.env.TAVILY_API_KEY?.trim();
   if (!apiKey) return [];
@@ -2741,7 +2967,7 @@ async function fetchTavilyOffers(query: string, limit: number): Promise<RawWebOf
       signal: AbortSignal.timeout(7000),
       body: JSON.stringify({
         api_key: apiKey,
-        query: `${query} hiring OR jobs OR careers OR 招聘 (site:jobs.ashbyhq.com OR site:boards.greenhouse.io OR site:jobs.lever.co OR site:ycombinator.com/companies OR careers)`,
+        query: `${query} hiring OR jobs OR 招聘 (site:zhipin.com OR site:shixiseng.com OR site:nowcoder.com OR site:maimai.cn OR site:linkedin.com/jobs OR site:jobs.ashbyhq.com OR site:boards.greenhouse.io OR site:jobs.lever.co OR site:ycombinator.com/companies)`,
         search_depth: "basic",
         max_results: Math.min(10, Math.max(4, limit)),
       }),
@@ -2761,23 +2987,26 @@ async function fetchTavilyOffers(query: string, limit: number): Promise<RawWebOf
       } catch {
         continue;
       }
-      const isJobBoard = /greenhouse|lever|ashbyhq|workable|smartrecruiters|breezy|ycombinator|jobs\.|careers\./i.test(
-        url,
-      );
+      const platformLabel = detectPlatformLabel(url);
+      const isJobBoard =
+        Boolean(platformLabel) ||
+        /greenhouse|lever|ashbyhq|workable|smartrecruiters|breezy|ycombinator|jobs\.|careers\./i.test(
+          url,
+        );
       const companyGuess =
-        title.split(/[-|｜@–—:：]/).at(-1)?.trim().slice(0, 32) ||
+        title.split(/[-|｜@–—:：_]/).at(-1)?.trim().slice(0, 32) ||
         hostname.split(".")[0] ||
         "目标公司";
       out.push({
         company: companyGuess,
-        role: title.split(/[-|｜@–—]/)[0]?.trim().slice(0, 64) || query,
+        role: title.split(/[-|｜@–—_]/)[0]?.trim().slice(0, 64) || query,
         location: "",
         sourceKind: isJobBoard ? "posting" : "lead",
-        source: `Tavily (${hostname})`,
+        source: platformLabel || `Tavily (${hostname})`,
         sourceUrl: url,
         companyUrl: isJobBoard ? "" : `https://${hostname}`,
         snippet: (item.content ?? "").trim().slice(0, 420),
-        tags: [query, "Tavily Web Search"],
+        tags: [query, platformLabel || "Tavily Web Search"],
       });
     }
     return out;
@@ -2921,6 +3150,9 @@ export async function searchInternetOffers(params: {
   }
 
   sourcesTried.push(
+    "bing-indexed-platforms(boss/shixiseng/nowcoder/maimai/linkedin)",
+    "v2ex.com/api/topics/jobs",
+    "eleduck.com/api/v1/posts",
     "remotive.com/api/remote-jobs",
     "arbeitnow.com/api/job-board-api",
     "remoteok.com/api",
@@ -2932,18 +3164,33 @@ export async function searchInternetOffers(params: {
   if (process.env.TAVILY_API_KEY?.trim()) sourcesTried.push("tavily.com/search");
   if (process.env.SEARXNG_URL?.trim()) sourcesTried.push("searxng/meta-search");
 
-  const [primaryRemotive, arbeitnow, remoteok, jobicy, himalayas, wwr, greenhouse, tavily, searxng] =
-    await Promise.all([
-      fetchRemotiveOffers(plan.englishQueries[0] ?? plan.originalQuery, plan.filterTerms, fetchLimit),
-      fetchArbeitnowOffers(plan.filterTerms, fetchLimit),
-      fetchRemoteOkOffers(plan.filterTerms, fetchLimit),
-      fetchJobicyOffers(plan.filterTerms, fetchLimit),
-      fetchHimalayasOffers(plan.filterTerms, fetchLimit),
-      fetchWwrOffers(plan.filterTerms, fetchLimit),
-      fetchGreenhouseOffers(plan.filterTerms, fetchLimit, scale),
-      fetchTavilyOffers(plan.originalQuery, fetchLimit),
-      fetchSearxngOffers(plan.originalQuery, fetchLimit),
-    ]);
+  const [
+    indexedPlatforms,
+    v2ex,
+    eleduck,
+    primaryRemotive,
+    arbeitnow,
+    remoteok,
+    jobicy,
+    himalayas,
+    wwr,
+    greenhouse,
+    tavily,
+    searxng,
+  ] = await Promise.all([
+    fetchIndexedPlatformOffers(plan.originalQuery, fetchLimit),
+    fetchV2exJobOffers(plan.filterTerms, fetchLimit),
+    fetchEleduckJobOffers(plan.filterTerms, fetchLimit),
+    fetchRemotiveOffers(plan.englishQueries[0] ?? plan.originalQuery, plan.filterTerms, fetchLimit),
+    fetchArbeitnowOffers(plan.filterTerms, fetchLimit),
+    fetchRemoteOkOffers(plan.filterTerms, fetchLimit),
+    fetchJobicyOffers(plan.filterTerms, fetchLimit),
+    fetchHimalayasOffers(plan.filterTerms, fetchLimit),
+    fetchWwrOffers(plan.filterTerms, fetchLimit),
+    fetchGreenhouseOffers(plan.filterTerms, fetchLimit, scale),
+    fetchTavilyOffers(plan.originalQuery, fetchLimit),
+    fetchSearxngOffers(plan.originalQuery, fetchLimit),
+  ]);
   const remotive =
     primaryRemotive.length > 0 || !plan.englishQueries[1]
       ? primaryRemotive
@@ -2952,6 +3199,9 @@ export async function searchInternetOffers(params: {
   const allowedSizes =
     scale === "startup" ? ["早期创业", "精品小厂"] : scale === "bigtech" ? ["独角兽", "大厂"] : null;
   const liveOffers = [
+    ...indexedPlatforms,
+    ...v2ex,
+    ...eleduck,
     ...tavily,
     ...searxng,
     ...remotive,

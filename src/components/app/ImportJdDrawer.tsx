@@ -1,13 +1,11 @@
 "use client";
 
 import { useState } from "react";
-import { buildPlatformSearchLinks } from "@/lib/job-platforms";
 import type { OfferHuntDatabase } from "@/lib/storage/db";
 
 const PLATFORMS = ["BOSS直聘", "实习僧", "牛客", "脉脉", "公司官网", "LinkedIn"] as const;
 
 export function ImportJdDrawer({
-  query,
   hasData,
   onImported,
 }: {
@@ -22,8 +20,6 @@ export function ImportJdDrawer({
   const [jdImage, setJdImage] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
-
-  const platformLinks = buildPlatformSearchLinks({ query: query || "AI 实习" });
 
   function handlePaste(e: React.ClipboardEvent) {
     const items = Array.from(e.clipboardData?.items ?? []);
@@ -79,26 +75,11 @@ export function ImportJdDrawer({
   }
 
   return (
-    <div className="rounded-[16px] bg-white px-3.5 py-2.5">
+    <div className="rounded-[16px] bg-white px-3.5 py-2">
       <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-        <div className="flex flex-wrap items-center gap-1.5">
-          <span className="font-medium text-[var(--md-sys-color-on-surface-variant)]">
-            直达平台搜岗：
-          </span>
-          {platformLinks.map((p) => (
-            <a
-              key={p.id}
-              href={p.url}
-              target="_blank"
-              rel="noreferrer"
-              title={p.purpose}
-              className="inline-flex items-center gap-0.5 rounded-full bg-[var(--md-sys-color-surface-container-low)] px-2.5 py-1 text-[11px] font-medium text-[var(--md-sys-color-on-surface)] transition-colors hover:bg-[var(--md-sys-color-primary-container)] hover:text-[var(--md-sys-color-on-primary-container)]"
-            >
-              <span>{p.shortName}</span>
-              <span aria-hidden className="text-[10px] opacity-60">↗</span>
-            </a>
-          ))}
-        </div>
+        <span className="text-[11px] text-[var(--md-sys-color-on-surface-variant)]">
+          雷达已接入：BOSS直聘 / 实习僧 / 牛客 / 脉脉 / V2EX / 电鸭 / LinkedIn 公开岗位索引
+        </span>
         <button
           type="button"
           disabled={!hasData}
@@ -109,7 +90,7 @@ export function ImportJdDrawer({
               : "bg-[var(--md-sys-color-primary-container)]/75 text-[var(--md-sys-color-on-primary-container)] hover:bg-[var(--md-sys-color-primary-container)]"
           }`}
         >
-          <span>{open ? "收起导入" : "+ 导入外部 JD / 截图定制"}</span>
+          <span>{open ? "收起导入" : "+ 导入指定 JD / 截图"}</span>
         </button>
       </div>
 

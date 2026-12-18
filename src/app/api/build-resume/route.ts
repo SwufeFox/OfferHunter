@@ -72,9 +72,11 @@ function parseOutlineToStructured(
     if (/^[-*]\s*链接[:：]/.test(line)) {
       const urls = line.match(/https?:\/\/[^\s)）\]>]+/gi) ?? [];
       for (const u of urls) {
-        if (links.length >= 3) break;
-        if (/\bclosed\b/i.test(line) && /\/pull\/\d+/i.test(u)) continue;
-        links.push({ label: u.replace(/^https?:\/\/(www\.)?/i, "").slice(0, 32), url: u });
+        const ghPr = u.match(/github\.com\/[^/]+\/([^/]+)\/pull\/(\d+)/i);
+        const label = ghPr
+          ? `${ghPr[1]} PR #${ghPr[2]}`
+          : u.replace(/^https?:\/\/(www\.)?/i, "").slice(0, 48);
+        links.push({ label, url: u });
       }
       continue;
     }

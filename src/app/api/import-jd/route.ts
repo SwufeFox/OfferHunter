@@ -210,10 +210,7 @@ export async function POST(req: Request) {
     contact: db.profile.contact,
     targetRole: role,
     avatarUrl: db.profile.avatarUrl,
-    links: db.profile.links
-      .filter((l) => !/\(closed\)|\bclosed\b/i.test(l.label))
-      .slice(0, 3)
-      .map(({ label, url }) => ({ label, url })),
+    links: db.profile.links.map(({ label, url }) => ({ label, url })),
     oneLineIntro: (parsed.oneLineIntro || "").trim(),
     education: db.profile.education,
   };

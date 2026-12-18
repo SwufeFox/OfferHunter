@@ -110,9 +110,19 @@ export function applyCustomCssToOfferHtml(html: string, customCss: string): stri
 }
 
 export function renderOfferHunterHtml(input: RenderResumeInput): string {
+  const sampleText = [
+    input.header.highlight,
+    ...input.projects.flatMap((p) => [p.title, p.situation, p.result]),
+  ].join(" ");
+  const zhCount = (sampleText.match(/[\u4e00-\u9fa5]/g) ?? []).length;
+  const isEnglish = zhCount < 6 && /[a-zA-Z]{10,}/.test(sampleText);
+
   const linksHtml = input.header.links
     .map((l) => `<a href="${escHtml(l.url)}" target="_blank" rel="noreferrer">${escHtml(l.label)}</a>`)
     .join(" ｜ ");
+
+  const resultLabel = isEnglish ? "Result" : "结果";
+  const defaultSectionTitle = isEnglish ? "Experience & Projects" : "项目与经历";
 
   const projectsHtml = input.projects
     .map(
@@ -128,7 +138,7 @@ export function renderOfferHunterHtml(input: RenderResumeInput): string {
           ${p.action.length ? `<li><ul class="star-action">
               ${p.action.map((a) => `<li>${escHtml(a)}</li>`).join("\n              ")}
             </ul></li>` : ""}
-          ${p.result ? `<li class="result-row"><strong>结果</strong> · ${escHtml(p.result)}</li>` : ""}
+          ${p.result ? `<li class="result-row"><strong>${resultLabel}</strong> · ${escHtml(p.result)}</li>` : ""}
         </ul>
       </article>`,
     )
@@ -161,7 +171,11 @@ export function renderOfferHunterHtml(input: RenderResumeInput): string {
   </header>
   <main>
     <section>
-      <h2 class="section-title">${escHtml(input.sectionTitle || "项目与经历")}</h2>
+      <h2 class="section-title">${escHtml(
+        isEnglish && (!input.sectionTitle || input.sectionTitle === "核心经历" || input.sectionTitle === "项目与经历")
+          ? defaultSectionTitle
+          : input.sectionTitle || defaultSectionTitle,
+      )}</h2>
       ${projectsHtml}
     </section>
   </main>
@@ -174,7 +188,7 @@ export function renderOfferHunterMarkdown(input: RenderResumeInput): string {
   const projectsMd = input.projects
     .map((p) => {
       const actions = p.action.map((a) => `  - ${a}`).join("\n");
-      return `### ${p.contextLine}\n**${p.title}**\n- **背景**：${p.situation}\n- **我的职责**：${p.task}\n- **行动**：\n${actions}\n- **结果**：${p.result}`;
+      return `### ${p.contextLine}\n#### ${p.title}\n- **背景**：${p.situation}\n- **我的职责**：${p.task}\n- **行动**：\n${actions}\n- **结果**：${p.result}`;
     })
     .join("\n\n");
 

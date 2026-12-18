@@ -240,6 +240,10 @@ function buildSemanticResumeBody(markdown: string, avatarUrl?: string): string {
     if (!currentSection) {
       if (/^(?:-\s+|\*\s+)亮点[:：]/.test(line)) {
         highlight = line.replace(/^(?:-\s+|\*\s+)/, "");
+      } else if (/^\*\*个人亮点\*\*\s*[·:：]/.test(line)) {
+        highlight = line.replace(/^\*\*个人亮点\*\*\s*[·:：]\s*/, "");
+      } else if (/^>\s+/.test(line)) {
+        metaItems.push({ cls: "meta-intro", html: formatInlineHtml(line.replace(/^>\s+/, "")) });
       } else if (/^(?:-\s+|\*\s+)联系[:：]/.test(line)) {
         metaItems.push({ cls: "meta-contact", html: formatInlineHtml(line.replace(/^(?:-\s+|\*\s+)/, "")) });
       } else if (/^(?:-\s+|\*\s+)链接[:：]/.test(line)) {
@@ -267,6 +271,22 @@ function buildSemanticResumeBody(markdown: string, avatarUrl?: string): string {
       currentItem = {
         context: currentContext,
         title: line.slice(5).trim(),
+        bullets: [],
+        paras: [],
+      };
+      sec.items.push(currentItem);
+      continue;
+    }
+
+    // Backwards-compatible support for legacy offerhunter-renderer Markdown (`**Project Title**` after `### context`)
+    const boldTitleMatch: RegExpMatchArray | null = !currentItem
+      ? line.match(/^\*\*([^*]+)\*\*$/)
+      : null;
+    if (boldTitleMatch) {
+      const sec = ensureSection();
+      currentItem = {
+        context: currentContext,
+        title: boldTitleMatch[1]!.trim(),
         bullets: [],
         paras: [],
       };

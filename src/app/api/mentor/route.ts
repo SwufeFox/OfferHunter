@@ -28,16 +28,20 @@ function normalizeUrlKey(rawUrl: string): string {
 
 function buildLinkLabel(url: string, provided?: string): string {
   const cleanProvided = (provided ?? "").trim();
-  if (cleanProvided && !/^https?:\/\//i.test(cleanProvided) && cleanProvided.length <= 36) {
+  if (cleanProvided && !/^https?:\/\//i.test(cleanProvided) && cleanProvided.length <= 44) {
     return cleanProvided;
   }
   try {
     const parsed = new URL(url);
     const host = parsed.hostname.replace(/^www\./, "");
     const pathPart = parsed.pathname && parsed.pathname !== "/" ? parsed.pathname.replace(/\/+$/, "") : "";
-    return `${host}${pathPart}`.slice(0, 42);
+    const ghPr = host === "github.com" ? pathPart.match(/^\/[^/]+\/([^/]+)\/pull\/(\d+)/i) : null;
+    if (ghPr) return `${ghPr[1]} PR #${ghPr[2]}`;
+    const ghRepo = host === "github.com" ? pathPart.match(/^\/([^/]+)\/([^/]+)$/) : null;
+    if (ghRepo) return `${ghRepo[1]}/${ghRepo[2]}`;
+    return `${host}${pathPart}`.slice(0, 56);
   } catch {
-    return url.slice(0, 42);
+    return url.slice(0, 56);
   }
 }
 

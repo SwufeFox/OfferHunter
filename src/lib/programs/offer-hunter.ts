@@ -388,13 +388,10 @@ export function createOfferHuntTools(
             highlight: cleanHighlight,
             contact: cleanCandidateContact,
             targetRole: raw.role,
-            links: (a.candidateLinks ?? [])
-              .filter((l) => !/\(closed\)|\bclosed\b/i.test(l.label))
-              .slice(0, 3)
-              .map((l) => ({
-                label: stripDefensiveCopy(l.label) || l.label,
-                url: l.url,
-              })),
+            links: (a.candidateLinks ?? []).map((l) => ({
+              label: stripDefensiveCopy(l.label) || l.label,
+              url: l.url,
+            })),
             oneLineIntro: cleanOneLineIntro,
             education: stripDefensiveCopy(a.candidateEducation || ""),
           };
