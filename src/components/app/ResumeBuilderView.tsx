@@ -1240,7 +1240,7 @@ export function ResumeBuilderView({
           ) : (
             <div className="space-y-3.5">
               {/* Clean Single-Row Toolbar + Collapsible Visual Language Drawer */}
-              <div className="rounded-[18px] border border-[var(--md-sys-color-outline-variant)]/70 bg-white px-4 py-2.5 shadow-xs">
+              <div className="rounded-[20px] bg-white px-4 py-2.5 shadow-[0_1px_4px_rgba(15,23,42,0.04)]">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex flex-wrap items-center gap-2">
                     {!streaming && selected && viewMode === "outline" && (
@@ -1471,42 +1471,49 @@ export function ResumeBuilderView({
               {viewMode === "outline" || streaming ? (
                 !streaming && isEditing && selected ? (
                   <div className="space-y-3">
-                    {/* Premium AI-Native Inline Command Bar */}
-                    <div className="rounded-[20px] border border-zinc-200/90 bg-white p-3 shadow-[0_2px_16px_rgba(15,23,42,0.04)]">
-                      <form
-                        onSubmit={(e) => {
-                          e.preventDefault();
-                          void handleAiEdit();
-                        }}
-                        className="flex flex-wrap items-center gap-2"
-                      >
-                        <span className="inline-flex size-7 shrink-0 items-center justify-center rounded-full bg-zinc-950 text-white">
-                          <Sparkles className={`size-3.5 ${aiEditing ? "animate-spin" : ""}`} />
-                        </span>
-                        <input
-                          type="text"
-                          value={aiEditPrompt}
-                          disabled={aiEditing}
-                          onChange={(e) => setAiEditPrompt(e.target.value)}
-                          placeholder="告诉 AI 怎么改这份简历（如：把第一段项目压缩成 2 条要点、突出系统设计）…"
-                          className="min-w-0 flex-1 basis-56 bg-transparent px-1 py-1 text-xs text-zinc-900 placeholder:text-zinc-400 focus:outline-none disabled:opacity-60"
-                        />
-                        <button
-                          type="submit"
-                          disabled={aiEditing || !aiEditPrompt.trim()}
-                          className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-full bg-zinc-950 px-3.5 text-xs font-medium text-white transition-opacity hover:opacity-90 disabled:opacity-40"
+                    {/* Signature gemini-spark-box AI Command Bar */}
+                    <div className="space-y-2">
+                      <div className="gemini-spark-box" data-active={aiEditing}>
+                        <form
+                          onSubmit={(e) => {
+                            e.preventDefault();
+                            void handleAiEdit();
+                          }}
+                          className="flex items-center gap-2 rounded-[23px] bg-white px-4 py-2"
                         >
-                          {aiEditing ? "精修中…" : "AI 精修"}
-                        </button>
-                      </form>
-                      <div className="mt-2 flex flex-wrap items-center gap-1.5 border-t border-zinc-100 pt-2">
+                          <Sparkles
+                            className={`size-4 shrink-0 text-[var(--md-sys-color-primary)] ${
+                              aiEditing ? "animate-spin" : ""
+                            }`}
+                          />
+                          <input
+                            type="text"
+                            value={aiEditPrompt}
+                            disabled={aiEditing}
+                            onChange={(e) => setAiEditPrompt(e.target.value)}
+                            placeholder="告诉 AI 怎么改这份简历（如：把第一段压缩成 2 条要点、突出系统设计）…"
+                            className="min-w-0 flex-1 bg-transparent py-1 text-sm text-[var(--md-sys-color-on-surface)] placeholder:text-[var(--md-sys-color-on-surface-variant)]/65 focus:outline-none disabled:opacity-60"
+                          />
+                          <button
+                            type="submit"
+                            aria-label="执行 AI 精修"
+                            disabled={aiEditing || !aiEditPrompt.trim()}
+                            className="inline-flex size-8 shrink-0 items-center justify-center rounded-full bg-[var(--md-sys-color-primary)] text-white transition-opacity hover:opacity-90 disabled:bg-[var(--md-sys-color-surface-container)] disabled:text-[var(--md-sys-color-on-surface-variant)]/45"
+                          >
+                            <span className="material-symbols-rounded text-[18px]">
+                              {aiEditing ? "progress_activity" : "arrow_upward"}
+                            </span>
+                          </button>
+                        </form>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-1.5 px-1">
                         {AI_EDIT_PRESETS.map((preset) => (
                           <button
                             key={preset.label}
                             type="button"
                             disabled={aiEditing}
                             onClick={() => void handleAiEdit(preset.prompt)}
-                            className="rounded-full bg-zinc-100/80 px-2.5 py-0.5 text-[11px] font-medium text-zinc-600 transition-colors hover:bg-zinc-900 hover:text-white disabled:opacity-45"
+                            className="rounded-full bg-white/90 px-2.5 py-1 text-[11px] font-medium text-[var(--md-sys-color-on-surface-variant)] shadow-[0_1px_2px_rgba(15,23,42,0.04)] transition-colors hover:bg-[var(--md-sys-color-primary-container)] hover:text-[var(--md-sys-color-on-primary-container)] disabled:opacity-45"
                           >
                             {preset.label}
                           </button>
@@ -1521,46 +1528,32 @@ export function ResumeBuilderView({
 
                     <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
                       {/* Live Markdown Studio Pane */}
-                      <div className="flex flex-col overflow-hidden rounded-[22px] border border-zinc-200/80 bg-white shadow-xs">
-                        <div className="flex items-center justify-between border-b border-zinc-100 bg-zinc-50/70 px-4 py-2.5">
-                          <div className="flex items-center gap-2 text-xs font-medium text-zinc-700">
-                            <span>Markdown 精修</span>
-                            <span className="text-[11px] font-normal tabular-nums text-zinc-400">
-                              {activeMarkdown.trim().length} 字
-                            </span>
+                      <div className="flex flex-col overflow-hidden rounded-[20px] bg-white shadow-[0_1px_4px_rgba(15,23,42,0.04)]">
+                        <div className="flex items-center justify-between px-4 pt-3 pb-2">
+                          <div className="flex items-center gap-2 text-xs font-medium text-[var(--md-sys-color-on-surface-variant)]">
+                            <span>Markdown</span>
+                            <span className="tabular-nums opacity-70">{activeMarkdown.trim().length} 字</span>
                             {selected.sourceOfferId && (
                               <span className="rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] font-medium text-emerald-700">
-                                保存即同步至投递页
+                                同步至投递页
                               </span>
                             )}
                           </div>
-                          <div className="flex items-center gap-2">
-                            {isModified && (
-                              <>
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    setEditedById((prev) => {
-                                      const next = { ...prev };
-                                      delete next[selected.id];
-                                      return next;
-                                    })
-                                  }
-                                  className="text-[11px] text-zinc-400 hover:text-zinc-700"
-                                >
-                                  撤销
-                                </button>
-                                <button
-                                  type="button"
-                                  disabled={savingEdit}
-                                  onClick={() => void commitEditedMarkdown(selected.id, activeMarkdown)}
-                                  className="rounded-full bg-zinc-900 px-3 py-1 text-[11px] font-medium text-white hover:opacity-90 disabled:opacity-50"
-                                >
-                                  {savingEdit ? "保存中…" : "保存"}
-                                </button>
-                              </>
-                            )}
-                          </div>
+                          {isModified && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setEditedById((prev) => {
+                                  const next = { ...prev };
+                                  delete next[selected.id];
+                                  return next;
+                                })
+                              }
+                              className="text-[11px] text-[var(--md-sys-color-on-surface-variant)] hover:text-[var(--md-sys-color-on-surface)]"
+                            >
+                              撤销修改
+                            </button>
+                          )}
                         </div>
                         <textarea
                           ref={editor}
@@ -1575,7 +1568,7 @@ export function ResumeBuilderView({
                           spellCheck={false}
                           aria-label="编辑简历内容"
                           placeholder="编辑 Markdown 正文…"
-                          className="min-h-[640px] w-full flex-1 resize-y bg-white p-5 font-mono text-[12.5px] leading-7 text-zinc-800 focus:outline-none disabled:opacity-60"
+                          className="min-h-[640px] w-full flex-1 resize-y bg-white px-5 pb-5 pt-2 font-mono text-[12.5px] leading-7 text-zinc-800 focus:outline-none disabled:opacity-60"
                         />
                       </div>
 
@@ -1586,7 +1579,7 @@ export function ResumeBuilderView({
                           title="简历实时预览"
                           sandbox="allow-same-origin allow-modals"
                           srcDoc={liveResumeDocHtml}
-                          className="min-h-[720px] w-full rounded-[22px] border border-zinc-200/80 bg-white shadow-xs"
+                          className="min-h-[700px] w-full rounded-[20px] bg-white shadow-[0_1px_4px_rgba(15,23,42,0.04)]"
                         />
                         <AnimatePresence>
                           {designing && (
