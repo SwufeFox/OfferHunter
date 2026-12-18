@@ -441,7 +441,7 @@ export function OfferHuntWorkspace({
         )
       ) : (
         <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
-          <div className="max-h-52 space-y-1.5 overflow-y-auto lg:col-span-3 lg:max-h-[calc(100dvh-170px)]">
+          <div className="max-h-60 space-y-1.5 overflow-y-auto lg:col-span-3 lg:max-h-none lg:overflow-visible">
             {!isUltra && offers.filter((o) => o.packageReady === false).length >= 2 && onOpenAccountModal && (
               <div className="flex items-center justify-between gap-2 rounded-xl border border-indigo-100 bg-indigo-50/70 px-3 py-2 text-[11px] text-indigo-900">
                 <span className="truncate">
