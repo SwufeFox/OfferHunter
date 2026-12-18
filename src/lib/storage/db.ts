@@ -480,7 +480,7 @@ async function loadLatestSnapshot(workspaceId: string, force = false): Promise<S
   ) {
     return cached;
   }
-  if (!force && cache.pending) return cache.pending.promise;
+  if (!force && !usesR2Storage() && cache.pending) return cache.pending.promise;
 
   const pending = (async () => {
     const existing = getWorkspaceCache(workspaceId).snapshot;
@@ -498,11 +498,11 @@ async function loadLatestSnapshot(workspaceId: string, force = false): Promise<S
     publishSnapshot(workspaceId, snapshot);
     return snapshot;
   })();
-  cache.pending = { promise: pending };
+  if (!usesR2Storage()) cache.pending = { promise: pending };
   try {
     return await pending;
   } finally {
-    if (getWorkspaceCache(workspaceId).pending?.promise === pending) {
+    if (!usesR2Storage() && getWorkspaceCache(workspaceId).pending?.promise === pending) {
       getWorkspaceCache(workspaceId).pending = null;
     }
   }

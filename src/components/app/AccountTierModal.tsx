@@ -36,7 +36,7 @@ export function TierBadgeButton({
   showNewTag?: boolean;
   onClick: () => void;
 }) {
-  const tier: UserTier = snapshot?.tier ?? "pro";
+  const tier: UserTier = snapshot?.tier ?? "free";
   const userLabel = snapshot?.account?.name;
 
   if (tier === "ultra") {
@@ -253,6 +253,8 @@ export function AccountTierModal({
         onClose();
         setCeremonyTier(tier);
       }
+    } catch {
+      setError("网络请求失败，请重试。");
     } finally {
       setBusy(false);
     }
@@ -287,7 +289,7 @@ export function AccountTierModal({
     }
   }
 
-  const tier = snapshot?.tier ?? "pro";
+  const tier = snapshot?.tier ?? "free";
   const usage = snapshot?.usage ?? { usedToday: 0, dailyLimit: 50, used10m: 0, limit10m: 15 };
   const usagePct = Math.min(100, Math.round((usage.usedToday / Math.max(1, usage.dailyLimit)) * 100));
   const tiers: UserTier[] = ["free", "pro", "ultra"];

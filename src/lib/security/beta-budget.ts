@@ -47,7 +47,6 @@ interface BudgetState {
   pendingCachedTokens: number;
   pendingCompletionTokens: number;
   lastSyncedAt: number;
-  syncing: Promise<void> | null;
 }
 
 const BUDGET_FILE = path.join(process.cwd(), ".offerhunt-data", "beta-budget.json");
@@ -72,7 +71,6 @@ function getState(): BudgetState {
       pendingCachedTokens: 0,
       pendingCompletionTokens: 0,
       lastSyncedAt: 0,
-      syncing: null,
     };
   }
   return g.__offerhuntBetaState;
@@ -114,7 +112,11 @@ async function readRemoteBudget(): Promise<PersistedBudget | null> {
     const parsed = JSON.parse(raw) as Partial<PersistedBudget>;
     return {
       totalCalls: Math.max(0, Math.floor(Number(parsed.totalCalls) || 0)),
-      spentUsd: Math.max(0, Number(parsed.spentUsd) || (Math.floor(Number(parsed.totalCalls) || 0) * getFallbackCostPerCallUsd())),
+      spentUsd: Math.max(
+        0,
+        Number(parsed.spentUsd) ||
+          Math.floor(Number(parsed.totalCalls) || 0) * getFallbackCostPerCallUsd(),
+      ),
       totalPromptTokens: Math.max(0, Math.floor(Number(parsed.totalPromptTokens) || 0)),
       totalCachedTokens: Math.max(0, Math.floor(Number(parsed.totalCachedTokens) || 0)),
       totalCompletionTokens: Math.max(0, Math.floor(Number(parsed.totalCompletionTokens) || 0)),
@@ -140,9 +142,8 @@ async function writeRemoteBudget(data: PersistedBudget): Promise<void> {
 }
 
 /**
- * Delta-based sync so concurrent Cloudflare Worker edge isolates merge their
- * pending call/token increments onto the latest persisted R2 totals instead of
- * overwriting each other.
+ * Per-request delta sync — NEVER caches an I/O Promise across requests, because
+ * Cloudflare Workers forbids awaiting another request's D1/R2 I/O context.
  */
 async function syncWithPersistence(force = false): Promise<void> {
   const state = getState();
@@ -154,9 +155,8 @@ async function syncWithPersistence(force = false): Promise<void> {
   if (!force && !hasPending && Date.now() - state.lastSyncedAt < REMOTE_REFRESH_MS) {
     return;
   }
-  if (state.syncing) return state.syncing;
 
-  const task = (async () => {
+  try {
     const remote = await readRemoteBudget();
     const dCalls = state.pendingCalls;
     const dSpent = state.pendingSpentUsd;
@@ -192,13 +192,8 @@ async function syncWithPersistence(force = false): Promise<void> {
     if (dCalls > 0 || dSpent !== 0 || dPrompt > 0 || dCompletion > 0) {
       await writeRemoteBudget(merged);
     }
-  })();
-
-  state.syncing = task;
-  try {
-    await task;
-  } finally {
-    if (state.syncing === task) state.syncing = null;
+  } catch {
+    // Never fail user requests on budget sync
   }
 }
 
@@ -209,8 +204,8 @@ export function recordBetaAiCall(): void {
   state.spentUsd += est;
   state.pendingCalls += 1;
   state.pendingSpentUsd += est;
-
-  if (state.pendingCalls >= 5 || Date.now() - state.lastSyncedAt >= REMOTE_REFRESH_MS) {
+  // Do NOT trigger unawaited D1 I/O here; flushed cleanly in request-scoped callers
+  if (!usesR2Storage() && state.pendingCalls >= 5) {
     void syncWithPersistence(true);
   }
 }
@@ -247,7 +242,7 @@ export function recordBetaTokenUsage(usage?: LlmUsagePayload | null): void {
   state.pendingCachedTokens += cachedTokens;
   state.pendingCompletionTokens += completionTokens;
 
-  if (state.pendingCalls >= 3 || Date.now() - state.lastSyncedAt >= REMOTE_REFRESH_MS) {
+  if (!usesR2Storage() && state.pendingCalls >= 3) {
     void syncWithPersistence(true);
   }
 }
@@ -255,11 +250,7 @@ export function recordBetaTokenUsage(usage?: LlmUsagePayload | null): void {
 export function isBetaBudgetExhaustedSync(): boolean {
   const budgetUsd = getBudgetUsd();
   if (budgetUsd <= 0) return false;
-  const state = getState();
-  if (Date.now() - state.lastSyncedAt >= REMOTE_REFRESH_MS) {
-    void syncWithPersistence(false);
-  }
-  return state.spentUsd >= budgetUsd;
+  return getState().spentUsd >= budgetUsd;
 }
 
 export async function getBetaBudgetSnapshot(): Promise<BetaBudgetSnapshot> {

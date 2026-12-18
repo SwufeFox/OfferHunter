@@ -70,14 +70,6 @@ export async function GET(req: Request) {
 
 export async function POST(req: Request) {
   const ip = getClientIp(req.headers);
-  const rl = checkRateLimit(`acct:${ip}`, 25, 10 * 60 * 1000);
-  if (!rl.allowed) {
-    return NextResponse.json(
-      { error: `操作过于频繁，请 ${rl.retryAfterSec} 秒后再试。` },
-      { status: 429, headers: { "Retry-After": String(rl.retryAfterSec) } },
-    );
-  }
-
   const body = (await req.json().catch(() => ({}))) as {
     action?: "register" | "login" | "logout" | "switch_tier" | "redeem_code";
     email?: string;
@@ -89,6 +81,27 @@ export async function POST(req: Request) {
 
   const guestSession = resolveWorkspaceSession(req.headers);
   const currentTier = readEffectiveTier(req.headers);
+
+  // Never block logout or tier upgrades behind tight IP rate limits (e.g. campus NAT WiFi).
+  // Scope brute-force protection specifically to password login / registration / code redemption.
+  if (body.action === "login" || body.action === "register") {
+    const emailBucket = (body.email ?? "").trim().toLowerCase().slice(0, 80) || "anon";
+    const rl = checkRateLimit(`acct:${body.action}:${ip}:${emailBucket}`, 15, 5 * 60 * 1000);
+    if (!rl.allowed) {
+      return NextResponse.json(
+        { error: `该账号尝试次数过多，请 ${rl.retryAfterSec} 秒后再试。` },
+        { status: 429, headers: { "Retry-After": String(rl.retryAfterSec) } },
+      );
+    }
+  } else if (body.action === "redeem_code") {
+    const rl = checkRateLimit(`acct:redeem:${ip}:${guestSession.workspaceId}`, 20, 10 * 60 * 1000);
+    if (!rl.allowed) {
+      return NextResponse.json(
+        { error: `兑换尝试过于频繁，请 ${rl.retryAfterSec} 秒后再试。` },
+        { status: 429, headers: { "Retry-After": String(rl.retryAfterSec) } },
+      );
+    }
+  }
 
   if (body.action === "register") {
     const result = await registerAccount({
@@ -164,14 +177,22 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: "无效的会员等级。" }, { status: 400 });
     }
     const acctCookie = readAccountCookie(req.headers);
+    let updatedAccount = null;
+    if (acctCookie) {
+      try {
+        updatedAccount = await updateAccountTier(acctCookie.accountId, body.tier);
+      } catch (err) {
+        console.error("[account/switch_tier] updateAccountTier failed:", err);
+      }
+    }
     const payload = await buildAccountPayload(req, body.tier);
     const res = NextResponse.json(payload, { headers: { "Cache-Control": "private, no-store" } });
-    if (acctCookie) {
-      const updated = await updateAccountTier(acctCookie.accountId, body.tier);
-      if (updated) {
-        res.headers.append("Set-Cookie", buildAccountSessionCookie(updated, req.headers));
-      }
+    if (updatedAccount) {
+      res.headers.append("Set-Cookie", buildAccountSessionCookie(updatedAccount, req.headers));
+    } else if (!acctCookie) {
+      res.headers.append("Set-Cookie", buildGuestTierCookie(body.tier, req.headers));
     } else {
+      // Fallback: keep cookie tier in sync even if D1 write was transiently unavailable
       res.headers.append("Set-Cookie", buildGuestTierCookie(body.tier, req.headers));
     }
     return res;
@@ -183,13 +204,18 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: "兑换码无效或已过期。" }, { status: 400 });
     }
     const acctCookie = readAccountCookie(req.headers);
+    let updatedAccount = null;
+    if (acctCookie) {
+      try {
+        updatedAccount = await updateAccountTier(acctCookie.accountId, unlockedTier);
+      } catch (err) {
+        console.error("[account/redeem_code] updateAccountTier failed:", err);
+      }
+    }
     const payload = await buildAccountPayload(req, unlockedTier);
     const res = NextResponse.json(payload, { headers: { "Cache-Control": "private, no-store" } });
-    if (acctCookie) {
-      const updated = await updateAccountTier(acctCookie.accountId, unlockedTier);
-      if (updated) {
-        res.headers.append("Set-Cookie", buildAccountSessionCookie(updated, req.headers));
-      }
+    if (updatedAccount) {
+      res.headers.append("Set-Cookie", buildAccountSessionCookie(updatedAccount, req.headers));
     } else {
       res.headers.append("Set-Cookie", buildGuestTierCookie(unlockedTier, req.headers));
     }

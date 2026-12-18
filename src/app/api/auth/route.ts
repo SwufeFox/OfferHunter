@@ -35,7 +35,7 @@ export async function GET(req: Request) {
 
 export async function POST(req: Request) {
   const ip = getClientIp(req.headers);
-  const limit = checkRateLimit(`auth:${ip}`, 15, 10 * 60 * 1000);
+  const limit = checkRateLimit(`auth:${ip}`, 60, 10 * 60 * 1000);
   if (!limit.allowed) {
     return NextResponse.json(
       { error: `尝试次数过多，请 ${limit.retryAfterSec} 秒后再试。` },
