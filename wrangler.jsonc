@@ -9,6 +9,10 @@
       "pattern": "offerhunt.swufefox.com",
       "custom_domain": true,
     },
+    {
+      "pattern": "offerhunt.kawaiis.in",
+      "custom_domain": true,
+    },
   ],
   "cache": {
     "enabled": true,
