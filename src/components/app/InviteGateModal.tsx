@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { GeminiSpark } from "@/components/ui/GeminiSpark";
 import { trackEvent } from "@/lib/telemetry/client";
 
@@ -8,22 +8,29 @@ export function InviteGateModal({ onUnlocked }: { onUnlocked: () => void }) {
   const [code, setCode] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const autoTriedRef = useRef(false);
 
-  async function handleSubmit(e: React.FormEvent) {
-    e.preventDefault();
-    if (!code.trim() || submitting) return;
+  async function verifyCode(rawCode: string, cleanUrl = false) {
+    const trimmed = rawCode.trim();
+    if (!trimmed) return;
     setSubmitting(true);
     setError(null);
     try {
       const res = await fetch("/api/auth", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "login", code: code.trim() }),
+        body: JSON.stringify({ action: "login", code: trimmed }),
       });
       const data = (await res.json().catch(() => ({}))) as { error?: string };
       if (!res.ok) {
         setError(data.error || "邀请码无效，请重试。");
         return;
+      }
+      if (cleanUrl && typeof window !== "undefined") {
+        const url = new URL(window.location.href);
+        url.searchParams.delete("invite");
+        url.searchParams.delete("code");
+        window.history.replaceState({}, "", url.pathname + url.search + url.hash);
       }
       trackEvent("auth_unlocked");
       onUnlocked();
@@ -32,6 +39,23 @@ export function InviteGateModal({ onUnlocked }: { onUnlocked: () => void }) {
     } finally {
       setSubmitting(false);
     }
+  }
+
+  useEffect(() => {
+    if (autoTriedRef.current || typeof window === "undefined") return;
+    const params = new URLSearchParams(window.location.search);
+    const urlCode = (params.get("invite") ?? params.get("code") ?? "").trim();
+    if (!urlCode) return;
+    autoTriedRef.current = true;
+    setCode(urlCode);
+    void verifyCode(urlCode, true);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  async function handleSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    if (!code.trim() || submitting) return;
+    await verifyCode(code, false);
   }
 
   return (
@@ -75,7 +99,7 @@ export function InviteGateModal({ onUnlocked }: { onUnlocked: () => void }) {
         </form>
 
         <p className="mt-4 text-xs leading-relaxed text-[var(--md-sys-color-on-surface-variant)]">
-          隐私提示：生成点评与简历时，您提供的素材会发送至大模型接口处理；可随时在页面底部一键清空您的全部数据。
+          隐私提示：你的数据得到保护，按当前浏览器独立隔离保存。
         </p>
       </div>
     </main>
