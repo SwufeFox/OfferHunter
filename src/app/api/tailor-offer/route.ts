@@ -52,10 +52,10 @@ ${AGENT_SKILLS.OFFERHUNTER_BOSS_GREETING}
     }
   ],
   "bossGreeting": "Boss直聘/私信打招呼话术",
-  "greetingSteps": ["针对这家公司的具体打招呼步骤1（平台/找谁/怎么发）", "步骤2", "步骤3"],
+  "greetingSteps": ["针对这家公司的具体打招呼步骤1（务必写明真实平台/完整 https 链接或招聘邮箱，不空泛说去官网）", "步骤2", "步骤3"],
   "coldEmailSubject": "邮件主题",
   "coldEmailBody": "邮件正文",
-  "applySteps": ["针对这家公司的具体投递简历步骤1（官网/内推/冷邮件顺序与细节）", "步骤2", "步骤3"]
+  "applySteps": ["针对这家公司的具体投递简历步骤1（有招聘邮箱直接写出邮箱，有投递链接/官网直接贴完整 https 链接）", "步骤2", "步骤3"]
 }`;
 
 export async function POST(req: Request) {
@@ -88,7 +88,9 @@ export async function POST(req: Request) {
     `【当前分支任务：单家公司定制投递包】\n${TAILOR_OFFER_PROMPT}`,
     `目标公司：${target.company}`,
     `目标岗位：${target.role}`,
-    `来源类型：${target.sourceKind === "posting" ? "真实在招岗位" : "潜在公司线索"}`,
+    `来源平台：${target.source}（${target.sourceKind === "posting" ? "真实在招岗位" : "潜在公司线索"}）`,
+    target.sourceUrl ? `岗位/来源链接：${target.sourceUrl}` : "",
+    target.companyUrl ? `公司官网链接：${target.companyUrl}` : "",
     `岗位摘要/线索说明：${target.jdHighlights.join("；") || "无额外摘要"}`,
   ].join("\n\n");
 

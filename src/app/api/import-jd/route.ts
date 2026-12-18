@@ -53,10 +53,10 @@ ${AGENT_SKILLS.OFFERHUNTER_BOSS_GREETING}
     }
   ],
   "bossGreeting": "严格按 OfferHunter 公式写的 BOSS 直聘/脉脉/牛客首条打招呼语",
-  "greetingSteps": ["针对该平台与该公司的具体打招呼步骤1", "步骤2", "步骤3"],
+  "greetingSteps": ["针对该平台与该公司的具体打招呼步骤1（有招聘邮箱直接写出邮箱，有平台/岗位链接直接贴完整 https 链接）", "步骤2", "步骤3"],
   "coldEmailSubject": "简洁专业的投递邮件主题",
   "coldEmailBody": "简短直白的求职邮件正文（不堆砌恭维）",
-  "applySteps": ["针对该平台的投递/内推/跟进步骤1", "步骤2", "步骤3"]
+  "applySteps": ["针对该平台的投递/内推/跟进步骤1（写明具体邮箱或完整 https 投递链接）", "步骤2", "步骤3"]
 }`;
 
 export async function POST(req: Request) {

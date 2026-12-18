@@ -6,20 +6,22 @@ import type { OfferHuntDatabase } from "@/lib/storage/db";
 const PLATFORMS = ["BOSS直聘", "实习僧", "牛客", "脉脉", "公司官网", "LinkedIn"] as const;
 
 export function ImportJdDrawer({
-  hasData,
+  open,
+  onClose,
   onImported,
 }: {
-  query: string;
-  hasData: boolean;
+  open: boolean;
+  onClose: () => void;
   onImported: (store: OfferHuntDatabase, offerId: string) => void;
 }) {
-  const [open, setOpen] = useState(false);
   const [platform, setPlatform] = useState<string>("BOSS直聘");
   const [jdUrl, setJdUrl] = useState("");
   const [jdText, setJdText] = useState("");
   const [jdImage, setJdImage] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  if (!open) return null;
 
   function handlePaste(e: React.ClipboardEvent) {
     const items = Array.from(e.clipboardData?.items ?? []);
@@ -65,7 +67,7 @@ export function ImportJdDrawer({
       setJdUrl("");
       setJdText("");
       setJdImage(null);
-      setOpen(false);
+      onClose();
       onImported(data.store, data.offerId);
     } catch {
       setError("网络请求失败，请重试。");
@@ -75,27 +77,10 @@ export function ImportJdDrawer({
   }
 
   return (
-    <div className="rounded-[16px] bg-white px-3.5 py-2">
-      <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-        <span className="text-[11px] text-[var(--md-sys-color-on-surface-variant)]">
-          雷达已接入：BOSS直聘 / 实习僧 / 牛客 / 脉脉 / V2EX / 电鸭 / LinkedIn 公开岗位索引
-        </span>
-        <button
-          type="button"
-          disabled={!hasData}
-          onClick={() => setOpen((v) => !v)}
-          className={`inline-flex items-center gap-1 rounded-full px-3 py-1 text-xs font-medium transition-colors disabled:opacity-45 ${
-            open
-              ? "bg-[var(--md-sys-color-primary)] text-white"
-              : "bg-[var(--md-sys-color-primary-container)]/75 text-[var(--md-sys-color-on-primary-container)] hover:bg-[var(--md-sys-color-primary-container)]"
-          }`}
-        >
-          <span>{open ? "收起导入" : "+ 导入指定 JD / 截图"}</span>
-        </button>
-      </div>
-
-      {open && (
-        <form onSubmit={handleSubmit} className="mt-3 space-y-2.5 border-t border-[var(--md-sys-color-outline-variant)]/60 pt-3">
+    <form
+      onSubmit={handleSubmit}
+      className="space-y-2.5 rounded-[16px] border border-[var(--md-sys-color-outline-variant)]/70 bg-white p-3.5"
+    >
           <div className="flex flex-wrap items-center gap-1.5">
             {PLATFORMS.map((p) => (
               <button
@@ -153,18 +138,25 @@ export function ImportJdDrawer({
 
           <div className="flex items-center justify-between gap-2">
             <span className="text-[11px] text-[var(--md-sys-color-on-surface-variant)]">
-              自动提取公司官网风格 + OfferHunter 四行 STAR 简历 + BOSS 打招呼语
+              支持粘贴文字或 Ctrl+V 截图，自动按目标公司定制投递包
             </span>
-            <button
-              type="submit"
-              disabled={submitting || (!jdText.trim() && !jdUrl.trim() && !jdImage)}
-              className="rounded-full bg-[var(--md-sys-color-primary)] px-4 py-1.5 text-xs font-medium text-white transition-opacity hover:opacity-90 disabled:opacity-45"
-            >
-              {submitting ? "正在按 JD 定制投递包…" : "一键定制投递包"}
-            </button>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={onClose}
+                className="rounded-full px-3 py-1.5 text-xs text-[var(--md-sys-color-on-surface-variant)] hover:bg-[var(--md-sys-color-surface-container-low)]"
+              >
+                取消
+              </button>
+              <button
+                type="submit"
+                disabled={submitting || (!jdText.trim() && !jdUrl.trim() && !jdImage)}
+                className="rounded-full bg-[var(--md-sys-color-primary)] px-4 py-1.5 text-xs font-medium text-white transition-opacity hover:opacity-90 disabled:opacity-45"
+              >
+                {submitting ? "定制中…" : "一键定制"}
+              </button>
+            </div>
           </div>
         </form>
-      )}
-    </div>
   );
 }

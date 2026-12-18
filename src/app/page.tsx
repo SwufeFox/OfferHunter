@@ -317,31 +317,30 @@ export default function OfferHuntApp() {
               />
             </div>
           </div>
-          {view === "radar" && (
-            <div className="h-full overflow-y-auto px-3 pb-6 sm:px-6">
-              <div className="mx-auto max-w-6xl">
-                <OfferHuntWorkspace
-                  store={store}
-                  onStoreUpdated={setStore}
-                  userTier={accountSnapshot?.tier ?? "pro"}
-                  websiteCaptureSupported={websiteCaptureSupported}
-                  onOpenAccountModal={(src) => void openAccountModal(src ?? "radar")}
-                  onDiscussGap={(topic, relatedOffer) => {
-                    setMentorTopic({ id: Date.now(), text: topic, relatedOffer });
-                    navigate("mentor");
-                  }}
-                  onOpenInResumeBuilder={(resumeId) => {
-                    setBuilderResumeId(resumeId);
-                    navigate("builder");
-                  }}
-                  focusOfferRequest={focusOfferRequest}
-                  onFocusOfferConsumed={() => setFocusOfferRequest(null)}
-                  onUpdateOffer={(id, patch) => mutateStore({ action: "update_offer", id, ...patch })}
-                  onDeleteOffer={(id) => mutateStore({ action: "delete_offer", id })}
-                />
-              </div>
+          <div hidden={view !== "radar"} className="h-full overflow-y-auto px-3 pb-6 sm:px-6">
+            <div className="mx-auto max-w-6xl">
+              <OfferHuntWorkspace
+                active={view === "radar"}
+                store={store}
+                onStoreUpdated={setStore}
+                userTier={accountSnapshot?.tier ?? "pro"}
+                websiteCaptureSupported={websiteCaptureSupported}
+                onOpenAccountModal={(src) => void openAccountModal(src ?? "radar")}
+                onDiscussGap={(topic, relatedOffer) => {
+                  setMentorTopic({ id: Date.now(), text: topic, relatedOffer });
+                  navigate("mentor");
+                }}
+                onOpenInResumeBuilder={(resumeId) => {
+                  setBuilderResumeId(resumeId);
+                  navigate("builder");
+                }}
+                focusOfferRequest={focusOfferRequest}
+                onFocusOfferConsumed={() => setFocusOfferRequest(null)}
+                onUpdateOffer={(id, patch) => mutateStore({ action: "update_offer", id, ...patch })}
+                onDeleteOffer={(id) => mutateStore({ action: "delete_offer", id })}
+              />
             </div>
-          )}
+          </div>
         </main>
         <FeedbackAndPrivacyBar currentView={view} onResetAllData={handleResetAllData} />
         <AccountTierModal

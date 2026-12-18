@@ -44,7 +44,8 @@ ${AGENT_SKILLS.CURATION}
 ${AGENT_SKILLS.OFFERHUNTER_BOSS_GREETING}
 
 - 事实零造假：保留原始分工（参与/负责/主导/独立完成不可互换），不把团队成果归个人或把 JD 写成候选人技能；但在真实基础上把亮点转译成目标公司最看重的价值语言，不写自我减分的防御性备注；candidateLinks 严格精选 ≤ 3 个最强代表链接（排除 closed PR）。
-- 联系话术严格按 OfferHunter BOSS 打招呼语公式（聚焦 1 个最相关项目 + 技术方案链路；给 lead 先礼貌询问是否有机会）；邮件简短直白，不堆砌恭维形容词。`;
+- 联系话术严格按 OfferHunter BOSS 打招呼语公式（聚焦 1 个最相关项目 + 技术方案链路；给 lead 先礼貌询问是否有机会）；邮件简短直白，不堆砌恭维形容词。
+- greetingSteps 与 applySteps 必须写明具体可点击入口：若 JD/原文中有招聘邮箱直接写出真实邮箱，有岗位链接或公司官网直接把完整 https 链接贴在步骤中，不要只笼统说“去官网/去招聘板查看”。`;
 
 export interface OfferHuntState {
   rawOffers: RawWebOffer[];
