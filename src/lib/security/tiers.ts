@@ -69,7 +69,7 @@ export const TIER_CONFIGS: Record<UserTier, TierConfig> = {
 export function getDefaultTier(): UserTier {
   const envDefault = process.env.OFFERHUNT_DEFAULT_TIER?.trim().toLowerCase();
   const base: UserTier =
-    envDefault === "free" || envDefault === "pro" || envDefault === "ultra" ? envDefault : "pro";
+    envDefault === "free" || envDefault === "pro" || envDefault === "ultra" ? envDefault : "free";
   if (base === "ultra" && isBetaBudgetExhaustedSync()) {
     return "free";
   }
@@ -81,5 +81,5 @@ export function isValidTier(value: unknown): value is UserTier {
 }
 
 export function getTierConfig(tier: UserTier): TierConfig {
-  return TIER_CONFIGS[tier] ?? TIER_CONFIGS.pro;
+  return TIER_CONFIGS[tier] ?? TIER_CONFIGS.free;
 }

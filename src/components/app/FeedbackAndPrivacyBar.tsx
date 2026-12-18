@@ -1,26 +1,20 @@
 "use client";
 
 import { useState } from "react";
-import { MessageSquare, ShieldCheck, ThumbsDown, ThumbsUp, Trash2, X } from "lucide-react";
-import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
+import { MessageSquare, ShieldCheck, ThumbsDown, ThumbsUp, X } from "lucide-react";
 import { submitFeedback } from "@/lib/telemetry/client";
 
 interface FeedbackAndPrivacyBarProps {
   currentView: string;
-  onResetAllData: () => Promise<void>;
+  onResetAllData?: () => Promise<void>;
 }
 
-export function FeedbackAndPrivacyBar({
-  currentView,
-  onResetAllData,
-}: FeedbackAndPrivacyBarProps) {
+export function FeedbackAndPrivacyBar({ currentView }: FeedbackAndPrivacyBarProps) {
   const [openFeedback, setOpenFeedback] = useState(false);
   const [rating, setRating] = useState<"up" | "down" | "note">("up");
   const [comment, setComment] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [submitted, setSubmitted] = useState(false);
-  const [clearing, setClearing] = useState(false);
-  const [confirmClearOpen, setConfirmClearOpen] = useState(false);
 
   async function handleSendFeedback(e: React.FormEvent) {
     e.preventDefault();
@@ -42,17 +36,6 @@ export function FeedbackAndPrivacyBar({
     }
   }
 
-  async function handleConfirmClearData() {
-    if (clearing) return;
-    setClearing(true);
-    try {
-      await onResetAllData();
-      setConfirmClearOpen(false);
-    } finally {
-      setClearing(false);
-    }
-  }
-
   return (
     <>
       <footer className="shrink-0 border-t border-[var(--md-sys-color-outline-variant)]/50 bg-[var(--md-sys-color-surface-container-lowest)] px-3 py-1.5 text-[11px] text-[var(--md-sys-color-on-surface-variant)] sm:px-6">
@@ -69,15 +52,6 @@ export function FeedbackAndPrivacyBar({
             >
               <MessageSquare className="size-3" aria-hidden />
               反馈
-            </button>
-            <button
-              type="button"
-              disabled={clearing}
-              onClick={() => setConfirmClearOpen(true)}
-              className="inline-flex items-center gap-1 text-[var(--md-sys-color-on-surface-variant)] hover:text-[var(--md-sys-color-error)] disabled:opacity-50"
-            >
-              <Trash2 className="size-3" aria-hidden />
-              {clearing ? "清空中…" : "清空数据"}
             </button>
           </div>
         </div>
@@ -172,15 +146,6 @@ export function FeedbackAndPrivacyBar({
           </div>
         </div>
       )}
-      <ConfirmDialog
-        open={confirmClearOpen}
-        title="清空当前工作区的全部数据？"
-        description="将永久删除个人档案、上传素材、已生成简历与投递记录，此操作不可撤销。"
-        confirmLabel="确认清空"
-        busy={clearing}
-        onCancel={() => setConfirmClearOpen(false)}
-        onConfirm={handleConfirmClearData}
-      />
     </>
   );
 }
