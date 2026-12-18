@@ -33,6 +33,29 @@ const LUCKY_CHARMS = [
   "HR 秒回你 🎯",
   "面试官频频点头 💡",
   "薪资超预期 🎉",
+  "算法题秒出最优解 ⚡",
+  "系统设计正中下怀 🧠",
+  "一投就约面 📬",
+  "免笔试直通终面 🪪",
+  "SP Offer 正在路上 🏆",
+  "手握三家随便挑 🃏",
+  "总监面聊成老朋友 ☕",
+  "今日投递已读必回 💌",
+  "八股刚好全背过 📖",
+  "反问环节直接封神 🎤",
+  "内推直达业务老大 🔑",
+  "冷邮件意外收获回复 ✉️",
+  "代码 Review 零槽点 ✅",
+  "谈薪稳稳多加 20% 💰",
+  "心仪团队正好扩招 🌱",
+  "简历 6 秒一眼锁定 👁️",
+  "转正名额提前锁定 🔒",
+  "PR 刚好在面试前合入 🔀",
+  "拒绝泡池子，当晚出结果 ⏱️",
+  "技术面聊到超时不舍得挂 📞",
+  "今日宜投递，忌内耗 🧭",
+  "上上签：双选皆大欢喜 🏮",
+  "隐藏签：Dream Company 向你招手 🌟",
 ] as const;
 
 export default function OfferHuntApp() {
@@ -177,7 +200,8 @@ export default function OfferHuntApp() {
                 type="button"
                 onClick={() => {
                   setSparkSpin((n) => n + 180);
-                  const text = LUCKY_CHARMS[Math.floor(Math.random() * LUCKY_CHARMS.length)]!;
+                  const pool = LUCKY_CHARMS.filter((c) => c !== luckyCharm?.text);
+                  const text = pool[Math.floor(Math.random() * pool.length)] ?? LUCKY_CHARMS[0];
                   const id = Date.now();
                   setLuckyCharm({ id, text });
                   if (charmTimerRef.current) clearTimeout(charmTimerRef.current);
