@@ -2863,98 +2863,282 @@ function detectPlatformLabel(url: string): string {
   return "";
 }
 
-function decodeXmlEntities(raw: string): string {
-  return raw
-    .replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, "$1")
-    .replace(/&amp;/g, "&")
-    .replace(/&lt;/g, "<")
-    .replace(/&gt;/g, ">")
-    .replace(/&quot;/g, '"')
-    .replace(/&#39;/g, "'")
-    .replace(/<[^>]+>/g, " ")
+function cleanDomesticKeyword(query: string): string {
+  return query
+    .replace(/实习生?|校招|应届生?|社招|招聘|岗位|方向|中国|北京|上海|深圳|杭州|广州/g, " ")
     .replace(/\s+/g, " ")
-    .trim();
+    .trim() || "AI";
+}
+
+function inferCompanySizeFromScale(scale?: string): RawWebOffer["companySize"] {
+  if (!scale) return undefined;
+  if (/10000|2000以上|1000以上/.test(scale)) return "大厂";
+  if (/500-999|1000-9999|500以上/.test(scale)) return "独角兽";
+  if (/100-499|50-150/.test(scale)) return "精品小厂";
+  if (/0-20|20-99|15-50/.test(scale)) return "早期创业";
+  return undefined;
 }
 
 /**
- * Fetches publicly indexed job postings from BOSS直聘 / 实习僧 / 牛客 / 脉脉 / LinkedIn
- * via Bing public RSS search (no API key required, strictly public search-engine index).
+ * Nowcoder (牛客广场) official public internship & campus job search API.
+ * Covers hundreds of real Chinese tech/AI/internet companies with full JD, salary, and city.
  */
-async function fetchIndexedPlatformOffers(query: string, limit: number): Promise<RawWebOffer[]> {
-  const cleanQ = query.trim();
-  if (!cleanQ) return [];
-
-  const platformQueries = [
-    `${cleanQ} (site:zhipin.com/job_detail OR site:shixiseng.com/intern OR site:nowcoder.com/jobs)`,
-    `${cleanQ} (site:maimai.cn OR site:linkedin.com/jobs/view OR site:nowcoder.com/discuss 招聘 内推)`,
-  ];
-
-  const batches = await Promise.all(
-    platformQueries.map(async (pq) => {
-      try {
-        const res = await fetchWithTimeout(
-          `https://www.bing.com/search?format=rss&q=${encodeURIComponent(pq)}`,
-          5500,
-        );
-        if (!res.ok) return [] as RawWebOffer[];
-        const xml = await res.text();
-        const items: RawWebOffer[] = [];
-        for (const match of xml.matchAll(/<item>([\s\S]*?)<\/item>/gi)) {
-          const block = match[1] ?? "";
-          const rawTitle = decodeXmlEntities(block.match(/<title>([\s\S]*?)<\/title>/i)?.[1] ?? "");
-          const rawLink = decodeXmlEntities(block.match(/<link>([\s\S]*?)<\/link>/i)?.[1] ?? "");
-          const rawDesc = decodeXmlEntities(
-            block.match(/<description>([\s\S]*?)<\/description>/i)?.[1] ?? "",
-          );
-          if (!rawTitle || !rawLink || !/^https?:\/\//i.test(rawLink)) continue;
-
-          const platformName = detectPlatformLabel(rawLink);
-          if (!platformName) continue;
-
-          // Parse typical Chinese platform title patterns:
-          // e.g. "「AI工程师招聘」_字节跳动招聘-BOSS直聘" or "AI算法实习生_美团_实习僧"
-          const cleanedTitle = rawTitle
-            .replace(/[-_—–|｜]\s*(?:BOSS直聘|实习僧|牛客网?|脉脉|LinkedIn|拉勾网?|猎聘网?).*$/i, "")
-            .replace(/[「」【】]/g, " ")
-            .replace(/\s+/g, " ")
-            .trim();
-          const parts = cleanedTitle
-            .split(/[_|｜\-—–]+/)
-            .map((s) => s.replace(/招聘$/g, "").trim())
-            .filter(Boolean);
-          const role = (parts[0] || cleanQ).slice(0, 64);
-          const company = (parts[1] || `${platformName}在招团队`).slice(0, 36);
-
-          items.push({
-            company,
-            role,
-            location: platformName === "LinkedIn" ? "" : "中国",
-            region: platformName === "LinkedIn" ? "全球" : "中国",
-            source: platformName,
-            sourceKind: "posting",
-            sourceUrl: rawLink,
-            companyUrl: "",
-            snippet: rawDesc.slice(0, 420) || rawTitle,
-            tags: [platformName, cleanQ],
-          });
-          if (items.length >= limit) break;
+async function fetchNowcoderJobOffers(query: string, limit: number): Promise<RawWebOffer[]> {
+  const isCampus = /校招|应届|秋招|春招/.test(query) && !/实习/.test(query);
+  const keyword = cleanDomesticKeyword(query).slice(0, 24);
+  try {
+    const res = await fetch("https://www.nowcoder.com/np-api/u/job/square-search", {
+      method: "POST",
+      signal: AbortSignal.timeout(5500),
+      headers: {
+        "User-Agent": USER_AGENT,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        page: 1,
+        pageSize: Math.min(10, Math.max(4, limit)),
+        query: keyword,
+        recruitType: isCampus ? 1 : 2,
+      }),
+    });
+    if (!res.ok) return [];
+    const json = (await res.json()) as {
+      code?: number;
+      data?: {
+        datas?: Array<{
+          data?: {
+            id?: number;
+            jobName?: string;
+            ext?: string;
+            jobCity?: string;
+            salaryMin?: number;
+            salaryMax?: number;
+            salaryType?: number;
+            recommendInternCompany?: {
+              companyName?: string;
+              companyShortName?: string;
+              industryTagNameList?: string[];
+              personScales?: string;
+            };
+          };
+        }>;
+      };
+    };
+    const items = json.data?.datas ?? [];
+    const out: RawWebOffer[] = [];
+    for (const row of items) {
+      const d = row.data;
+      if (!d?.id || !d.jobName) continue;
+      const comp = d.recommendInternCompany;
+      const company = (comp?.companyShortName || comp?.companyName || "牛客在招企业").trim();
+      let jdText = "";
+      if (d.ext) {
+        try {
+          const parsedExt = JSON.parse(d.ext) as { infos?: string; requirements?: string };
+          jdText = [parsedExt.infos, parsedExt.requirements].filter(Boolean).join(" ").replace(/\s+/g, " ").trim();
+        } catch {
+          jdText = "";
         }
-        return items;
-      } catch {
-        return [] as RawWebOffer[];
       }
-    }),
-  );
-
-  const seen = new Set<string>();
-  const out: RawWebOffer[] = [];
-  for (const item of batches.flat()) {
-    if (seen.has(item.sourceUrl)) continue;
-    seen.add(item.sourceUrl);
-    out.push(item);
-    if (out.length >= limit) break;
+      const salary =
+        d.salaryMin && d.salaryMax
+          ? d.salaryType === 1
+            ? `${d.salaryMin}-${d.salaryMax}元/天`
+            : `${d.salaryMin}-${d.salaryMax}K`
+          : undefined;
+      out.push({
+        company,
+        companySize: inferCompanySizeFromScale(comp?.personScales),
+        role: d.jobName.trim(),
+        location: d.jobCity || "中国",
+        salary,
+        sector: comp?.industryTagNameList?.[0] || "互联网/科技",
+        region: "中国",
+        source: "牛客",
+        sourceKind: "posting",
+        sourceUrl: `https://www.nowcoder.com/jobs/detail/${d.id}`,
+        companyUrl: "",
+        snippet: jdText.slice(0, 480) || `${company} · ${d.jobName}`,
+        tags: ["牛客", isCampus ? "校招" : "实习"],
+      });
+      if (out.length >= limit) break;
+    }
+    return out;
+  } catch {
+    return [];
   }
-  return out;
+}
+
+/**
+ * Xiaohongshu (小红书) official campus/intern careers API.
+ * Often includes direct team/HR emails inside job qualifications.
+ */
+async function fetchXiaohongshuJobOffers(query: string, limit: number): Promise<RawWebOffer[]> {
+  const keyword = cleanDomesticKeyword(query).slice(0, 20);
+  try {
+    const res = await fetch(
+      "https://job.xiaohongshu.com/websiterecruit/position/pageQueryPosition",
+      {
+        method: "POST",
+        signal: AbortSignal.timeout(5000),
+        headers: {
+          "User-Agent": USER_AGENT,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          pageNum: 1,
+          pageSize: Math.min(4, Math.max(2, limit)),
+          positionName: keyword,
+          recruitType: "intern",
+        }),
+      },
+    );
+    if (!res.ok) return [];
+    const json = (await res.json()) as {
+      data?: {
+        list?: Array<{
+          positionId?: number;
+          positionName?: string;
+          workplace?: string;
+          duty?: string;
+          qualification?: string;
+          jobType?: string;
+        }>;
+      };
+    };
+    return (json.data?.list ?? [])
+      .filter((p) => p.positionId && p.positionName)
+      .slice(0, Math.min(3, limit))
+      .map((p) => ({
+        company: "小红书",
+        companySize: "大厂" as const,
+        role: p.positionName!.trim(),
+        location: p.workplace || "上海/北京/深圳",
+        sector: p.jobType || "消费社交/AI",
+        region: "中国",
+        source: "小红书官网",
+        sourceKind: "posting" as const,
+        sourceUrl: `https://job.xiaohongshu.com/campus/position/${p.positionId}`,
+        companyUrl: "https://www.xiaohongshu.com/",
+        snippet: [p.duty, p.qualification]
+          .filter(Boolean)
+          .join(" ")
+          .replace(/\s+/g, " ")
+          .trim()
+          .slice(0, 520),
+        tags: ["小红书", "实习"],
+      }));
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Kuaishou (快手) official campus/intern careers API.
+ */
+async function fetchKuaishouJobOffers(query: string, limit: number): Promise<RawWebOffer[]> {
+  const keyword = cleanDomesticKeyword(query).slice(0, 20);
+  try {
+    const res = await fetch(
+      "https://campus.kuaishou.cn/recruit/campus/e/api/v1/open/positions/simple",
+      {
+        method: "POST",
+        signal: AbortSignal.timeout(5000),
+        headers: {
+          "User-Agent": USER_AGENT,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          pageNum: 1,
+          pageSize: Math.min(4, Math.max(2, limit)),
+          name: keyword,
+          recruitProject: "intern",
+        }),
+      },
+    );
+    if (!res.ok) return [];
+    const json = (await res.json()) as {
+      result?: {
+        list?: Array<{
+          id?: number;
+          name?: string;
+          description?: string;
+          positionDemand?: string;
+          workLocationDicts?: Array<{ name?: string }>;
+        }>;
+      };
+    };
+    return (json.result?.list ?? [])
+      .filter((p) => p.id && p.name)
+      .slice(0, Math.min(2, limit))
+      .map((p) => ({
+        company: "快手",
+        companySize: "大厂" as const,
+        role: p.name!.trim(),
+        location: p.workLocationDicts?.map((d) => d.name).filter(Boolean).join("/") || "北京",
+        sector: "内容/AI",
+        region: "中国",
+        source: "快手校招",
+        sourceKind: "posting" as const,
+        sourceUrl: `https://campus.kuaishou.cn/recruit/campus/e/#/campus/job-info/${p.id}`,
+        companyUrl: "https://www.kuaishou.com/",
+        snippet: [p.description, p.positionDemand]
+          .filter(Boolean)
+          .join(" ")
+          .replace(/\s+/g, " ")
+          .trim()
+          .slice(0, 480),
+        tags: ["快手", "校招/实习"],
+      }));
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Tencent (腾讯) official careers API.
+ */
+async function fetchTencentJobOffers(query: string, limit: number): Promise<RawWebOffer[]> {
+  const keyword = cleanDomesticKeyword(query).slice(0, 20);
+  try {
+    const res = await fetchWithTimeout(
+      `https://careers.tencent.com/tencentcareer/api/post/Query?keyword=${encodeURIComponent(keyword)}&pageIndex=1&pageSize=${Math.min(4, Math.max(2, limit))}&language=zh-cn&area=cn`,
+      5000,
+    );
+    if (!res.ok) return [];
+    const json = (await res.json()) as {
+      Data?: {
+        Posts?: Array<{
+          PostId?: string;
+          RecruitPostName?: string;
+          LocationName?: string;
+          BGName?: string;
+          CategoryName?: string;
+          Responsibility?: string;
+          PostURL?: string;
+        }>;
+      };
+    };
+    return (json.Data?.Posts ?? [])
+      .filter((p) => p.RecruitPostName && p.PostURL)
+      .slice(0, Math.min(2, limit))
+      .map((p) => ({
+        company: `腾讯${p.BGName ? ` (${p.BGName})` : ""}`,
+        companySize: "大厂" as const,
+        role: p.RecruitPostName!.trim(),
+        location: p.LocationName || "深圳",
+        sector: p.CategoryName || "互联网/AI",
+        region: "中国",
+        source: "腾讯官网",
+        sourceKind: "posting" as const,
+        sourceUrl: p.PostURL!.replace(/^http:\/\//i, "https://"),
+        companyUrl: "https://www.tencent.com/",
+        snippet: (p.Responsibility || "").replace(/\s+/g, " ").trim().slice(0, 460),
+        tags: ["腾讯", p.BGName || "技术"].filter(Boolean),
+      }));
+  } catch {
+    return [];
+  }
 }
 
 async function fetchTavilyOffers(query: string, limit: number): Promise<RawWebOffer[]> {
@@ -3150,7 +3334,10 @@ export async function searchInternetOffers(params: {
   }
 
   sourcesTried.push(
-    "bing-indexed-platforms(boss/shixiseng/nowcoder/maimai/linkedin)",
+    "nowcoder.com/np-api/u/job/square-search",
+    "job.xiaohongshu.com/websiterecruit",
+    "campus.kuaishou.cn/recruit/campus",
+    "careers.tencent.com/tencentcareer",
     "v2ex.com/api/topics/jobs",
     "eleduck.com/api/v1/posts",
     "remotive.com/api/remote-jobs",
@@ -3165,7 +3352,10 @@ export async function searchInternetOffers(params: {
   if (process.env.SEARXNG_URL?.trim()) sourcesTried.push("searxng/meta-search");
 
   const [
-    indexedPlatforms,
+    nowcoder,
+    xiaohongshu,
+    kuaishou,
+    tencent,
     v2ex,
     eleduck,
     primaryRemotive,
@@ -3178,7 +3368,10 @@ export async function searchInternetOffers(params: {
     tavily,
     searxng,
   ] = await Promise.all([
-    fetchIndexedPlatformOffers(plan.originalQuery, fetchLimit),
+    fetchNowcoderJobOffers(plan.originalQuery, fetchLimit),
+    scale === "startup" ? Promise.resolve([]) : fetchXiaohongshuJobOffers(plan.originalQuery, fetchLimit),
+    scale === "startup" ? Promise.resolve([]) : fetchKuaishouJobOffers(plan.originalQuery, fetchLimit),
+    scale === "startup" ? Promise.resolve([]) : fetchTencentJobOffers(plan.originalQuery, fetchLimit),
     fetchV2exJobOffers(plan.filterTerms, fetchLimit),
     fetchEleduckJobOffers(plan.filterTerms, fetchLimit),
     fetchRemotiveOffers(plan.englishQueries[0] ?? plan.originalQuery, plan.filterTerms, fetchLimit),
@@ -3198,10 +3391,8 @@ export async function searchInternetOffers(params: {
 
   const allowedSizes =
     scale === "startup" ? ["早期创业", "精品小厂"] : scale === "bigtech" ? ["独角兽", "大厂"] : null;
-  const liveOffers = [
-    ...indexedPlatforms,
-    ...v2ex,
-    ...eleduck,
+  const domesticLive = [...nowcoder, ...xiaohongshu, ...kuaishou, ...tencent, ...v2ex, ...eleduck];
+  const globalLive = [
     ...tavily,
     ...searxng,
     ...remotive,
@@ -3211,7 +3402,9 @@ export async function searchInternetOffers(params: {
     ...himalayas,
     ...wwr,
     ...greenhouse,
-  ]
+  ];
+  const isChineseQuery = /[\u4e00-\u9fa5]/.test(plan.originalQuery);
+  const liveOffers = (isChineseQuery ? [...domesticLive, ...globalLive] : [...globalLive, ...domesticLive])
     .map(withKnownCompanySize)
     .filter((offer) => !allowedSizes || !offer.companySize || allowedSizes.includes(offer.companySize));
 
