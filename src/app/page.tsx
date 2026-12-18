@@ -193,7 +193,7 @@ export default function OfferHuntApp() {
   return (
     <MotionConfig reducedMotion="user">
       <div className="flex h-dvh flex-col overflow-hidden">
-        <header className="shrink-0">
+        <header className="shrink-0 [scrollbar-gutter:stable]">
           <div className="mx-auto flex h-14 max-w-7xl items-center justify-between px-3 sm:h-16 sm:px-6">
             <div className="relative flex items-center">
               <button
@@ -210,7 +210,7 @@ export default function OfferHuntApp() {
                   }, 1800);
                 }}
                 title="点一下抽求职好运签"
-                className="group flex items-center gap-2 rounded-xl px-1.5 py-1 transition-colors hover:bg-zinc-900/[0.04]"
+                className="group -ml-1.5 flex items-center gap-2 rounded-xl px-1.5 py-1 transition-colors hover:bg-zinc-900/[0.04]"
               >
                 <motion.span
                   animate={{ rotate: sparkSpin }}
@@ -292,55 +292,90 @@ export default function OfferHuntApp() {
             </div>
           </div>
         </header>
-        <main className="min-h-0 flex-1">
-          <div hidden={view !== "mentor"} className="mx-auto h-full max-w-7xl px-3 pb-4 sm:px-6">
-            <ProfileMentorView
-              store={store}
-              onStoreUpdated={setStore}
-              onGoToBuilder={() => navigate("builder")}
-              externalTopic={mentorTopic}
-              onExternalTopicConsumed={() => setMentorTopic(null)}
-              onReturnToOffer={(offerId, autoRetailor) => {
-                setFocusOfferRequest({ id: offerId, autoRetailor, ts: Date.now() });
-                navigate("radar");
-              }}
-            />
-          </div>
-          <div hidden={view !== "builder"} className="h-full overflow-y-auto px-3 pb-6 sm:px-6">
-            <div className="mx-auto max-w-7xl">
-              <ResumeBuilderView
-                store={store}
-                onStoreUpdated={setStore}
-                onGoToProfile={() => navigate("mentor")}
-                focusResumeId={builderResumeId}
-                onFocusResumeConsumed={() => setBuilderResumeId(null)}
-              />
-            </div>
-          </div>
-          <div hidden={view !== "radar"} className="h-full overflow-y-auto px-3 pb-6 sm:px-6">
-            <div className="mx-auto max-w-7xl">
-              <OfferHuntWorkspace
-                active={view === "radar"}
-                store={store}
-                onStoreUpdated={setStore}
-                userTier={accountSnapshot?.tier ?? "pro"}
-                websiteCaptureSupported={websiteCaptureSupported}
-                onOpenAccountModal={(src) => void openAccountModal(src ?? "radar")}
-                onDiscussGap={(topic, relatedOffer) => {
-                  setMentorTopic({ id: Date.now(), text: topic, relatedOffer });
-                  navigate("mentor");
-                }}
-                onOpenInResumeBuilder={(resumeId) => {
-                  setBuilderResumeId(resumeId);
-                  navigate("builder");
-                }}
-                focusOfferRequest={focusOfferRequest}
-                onFocusOfferConsumed={() => setFocusOfferRequest(null)}
-                onUpdateOffer={(id, patch) => mutateStore({ action: "update_offer", id, ...patch })}
-                onDeleteOffer={(id) => mutateStore({ action: "delete_offer", id })}
-              />
-            </div>
-          </div>
+        <main className="relative min-h-0 flex-1 overflow-hidden">
+          {(() => {
+            const activeIndex = views.findIndex((v) => v.id === view);
+            const tabMotion = (idx: number) => {
+              const isCurrent = idx === activeIndex;
+              const offsetX = isCurrent ? 0 : idx < activeIndex ? -26 : 26;
+              return {
+                animate: {
+                  opacity: isCurrent ? 1 : 0,
+                  x: offsetX,
+                  scale: isCurrent ? 1 : 0.992,
+                },
+                transition: {
+                  type: "spring" as const,
+                  stiffness: 380,
+                  damping: 36,
+                  mass: 0.82,
+                  opacity: { duration: 0.2, ease: "easeOut" as const },
+                },
+                className: `absolute inset-0 h-full overflow-y-auto px-3 [scrollbar-gutter:stable] sm:px-6 ${
+                  isCurrent ? "z-10 pointer-events-auto" : "z-0 pointer-events-none select-none"
+                }`,
+                "aria-hidden": !isCurrent,
+                inert: !isCurrent,
+              };
+            };
+
+            return (
+              <>
+                <motion.div {...tabMotion(0)} className={`${tabMotion(0).className} pb-4`}>
+                  <div className="mx-auto h-full max-w-7xl">
+                    <ProfileMentorView
+                      store={store}
+                      onStoreUpdated={setStore}
+                      onGoToBuilder={() => navigate("builder")}
+                      externalTopic={mentorTopic}
+                      onExternalTopicConsumed={() => setMentorTopic(null)}
+                      onReturnToOffer={(offerId, autoRetailor) => {
+                        setFocusOfferRequest({ id: offerId, autoRetailor, ts: Date.now() });
+                        navigate("radar");
+                      }}
+                    />
+                  </div>
+                </motion.div>
+
+                <motion.div {...tabMotion(1)} className={`${tabMotion(1).className} pb-6`}>
+                  <div className="mx-auto max-w-7xl">
+                    <ResumeBuilderView
+                      store={store}
+                      onStoreUpdated={setStore}
+                      onGoToProfile={() => navigate("mentor")}
+                      focusResumeId={builderResumeId}
+                      onFocusResumeConsumed={() => setBuilderResumeId(null)}
+                    />
+                  </div>
+                </motion.div>
+
+                <motion.div {...tabMotion(2)} className={`${tabMotion(2).className} pb-6`}>
+                  <div className="mx-auto max-w-7xl">
+                    <OfferHuntWorkspace
+                      active={view === "radar"}
+                      store={store}
+                      onStoreUpdated={setStore}
+                      userTier={accountSnapshot?.tier ?? "pro"}
+                      websiteCaptureSupported={websiteCaptureSupported}
+                      onOpenAccountModal={(src) => void openAccountModal(src ?? "radar")}
+                      onDiscussGap={(topic, relatedOffer) => {
+                        setMentorTopic({ id: Date.now(), text: topic, relatedOffer });
+                        navigate("mentor");
+                      }}
+                      onOpenInResumeBuilder={(resumeId) => {
+                        setBuilderResumeId(resumeId);
+                        navigate("builder");
+                      }}
+                      focusOfferRequest={focusOfferRequest}
+                      onFocusOfferConsumed={() => setFocusOfferRequest(null)}
+                      onUpdateOffer={(id, patch) => mutateStore({ action: "update_offer", id, ...patch })}
+                      onDeleteOffer={(id) => mutateStore({ action: "delete_offer", id })}
+                    />
+                  </div>
+                </motion.div>
+              </>
+            );
+          })()}
         </main>
         <FeedbackAndPrivacyBar currentView={view} onResetAllData={handleResetAllData} />
         <AccountTierModal

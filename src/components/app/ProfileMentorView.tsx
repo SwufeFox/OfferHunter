@@ -500,7 +500,7 @@ export function ProfileMentorView({
   );
 
   return (
-    <div className="flex h-full min-h-0 flex-col overflow-hidden bg-white [overflow-wrap:anywhere] sm:rounded-[24px] lg:grid lg:grid-cols-[minmax(360px,38%)_1fr]">
+    <div className="flex h-full min-h-0 flex-col overflow-hidden bg-white [overflow-wrap:anywhere] sm:rounded-[20px] lg:grid lg:grid-cols-[minmax(300px,29%)_1fr]">
       <nav
         aria-label="建档视图"
         className="flex shrink-0 justify-evenly border-b border-[var(--md-sys-color-outline-variant)]/60 lg:hidden"

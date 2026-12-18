@@ -1085,38 +1085,34 @@ export function ResumeBuilderView({
   }
 
   return (
-    <div className="space-y-4">
-      <div className="rounded-[20px] border border-[var(--md-sys-color-outline-variant)]/80 bg-white p-4 shadow-xs">
-        <div className="flex flex-wrap items-end gap-3">
-          <label className="flex min-w-0 basis-full flex-col gap-1.5 text-xs font-medium text-[var(--md-sys-color-on-surface-variant)] sm:basis-64">
-            目标岗位
-            <input
-              name="role"
-              value={targetRole}
-              disabled={streaming}
-              onChange={(e) => setRoleInput(e.target.value)}
-              placeholder="如前端开发实习生…"
-              className="rounded-xl border border-transparent bg-[var(--md-sys-color-surface-container-low)] px-3.5 py-2 text-sm font-normal text-[var(--md-sys-color-on-surface)] transition-colors focus:border-[var(--md-sys-color-primary)]/50 focus:bg-white focus:outline-none disabled:opacity-60"
-            />
-          </label>
-          <label className="flex min-w-0 flex-1 basis-56 flex-col gap-1.5 text-xs font-medium text-[var(--md-sys-color-on-surface-variant)]">
-            岗位要求（选填）
-            <textarea
-              name="requirements"
-              rows={1}
-              value={targetJd}
-              disabled={streaming}
-              onChange={(e) => setTargetJd(e.target.value)}
-              placeholder="粘贴招聘原文或关键词…"
-              className="max-h-36 resize-none rounded-xl border border-transparent bg-[var(--md-sys-color-surface-container-low)] px-3.5 py-2 text-sm font-normal text-[var(--md-sys-color-on-surface)] transition-colors [field-sizing:content] focus:border-[var(--md-sys-color-primary)]/50 focus:bg-white focus:outline-none disabled:opacity-60"
-            />
-          </label>
+    <div className="space-y-3">
+      <div className="rounded-[18px] bg-white p-3">
+        <div className="flex flex-wrap items-center gap-3">
+          <input
+            name="role"
+            aria-label="目标岗位"
+            value={targetRole}
+            disabled={streaming}
+            onChange={(e) => setRoleInput(e.target.value)}
+            placeholder="目标岗位，如前端开发实习生…"
+            className="min-w-0 basis-full rounded-xl bg-[var(--md-sys-color-surface-container-low)] px-4 py-2.5 text-sm text-[var(--md-sys-color-on-surface)] transition-colors focus:bg-white focus:ring-1 focus:ring-[var(--md-sys-color-primary)]/45 focus:outline-none disabled:opacity-60 sm:basis-64"
+          />
+          <textarea
+            name="requirements"
+            aria-label="岗位要求（选填）"
+            rows={1}
+            value={targetJd}
+            disabled={streaming}
+            onChange={(e) => setTargetJd(e.target.value)}
+            placeholder="选填：粘贴招聘原文或关键词…"
+            className="max-h-32 min-w-0 flex-1 basis-56 resize-none rounded-xl bg-[var(--md-sys-color-surface-container-low)] px-4 py-2.5 text-sm text-[var(--md-sys-color-on-surface)] transition-colors [field-sizing:content] focus:bg-white focus:ring-1 focus:ring-[var(--md-sys-color-primary)]/45 focus:outline-none disabled:opacity-60"
+          />
           {hasData ? (
             streaming ? (
               <button
                 type="button"
                 onClick={handleStopBuild}
-                className="inline-flex h-10 shrink-0 items-center gap-2 rounded-xl border border-[var(--md-sys-color-outline-variant)] bg-white px-4 text-sm font-medium text-[var(--md-sys-color-on-surface)] transition-colors hover:border-[var(--md-sys-color-error)]/40 hover:bg-[var(--md-sys-color-error-container)]/40 hover:text-[var(--md-sys-color-error)]"
+                className="inline-flex h-10 shrink-0 items-center gap-2 rounded-full border border-[var(--md-sys-color-outline-variant)] bg-white px-4 text-sm font-medium text-[var(--md-sys-color-on-surface)] transition-colors hover:border-[var(--md-sys-color-error)]/40 hover:bg-[var(--md-sys-color-error-container)]/40 hover:text-[var(--md-sys-color-error)]"
               >
                 <Square className="size-3.5 fill-current" />
                 停止生成
@@ -1126,7 +1122,7 @@ export function ResumeBuilderView({
                 type="button"
                 disabled={!targetRole.trim()}
                 onClick={handleBuild}
-                className="inline-flex h-10 shrink-0 items-center gap-1.5 rounded-xl bg-[var(--md-sys-color-primary)] px-5 text-sm font-medium text-white shadow-xs transition-opacity hover:opacity-90 disabled:opacity-45"
+                className="inline-flex h-10 shrink-0 items-center gap-1.5 rounded-full bg-[var(--md-sys-color-primary)] px-5 text-sm font-medium text-white transition-opacity hover:opacity-90 disabled:opacity-45"
               >
                 <Sparkles className="size-4" />
                 生成简历
@@ -1136,7 +1132,7 @@ export function ResumeBuilderView({
             <button
               type="button"
               onClick={onGoToProfile}
-              className="inline-flex h-10 shrink-0 items-center rounded-xl border border-[var(--md-sys-color-outline-variant)] px-4 text-sm font-medium text-[var(--md-sys-color-primary)] hover:bg-[var(--md-sys-color-primary-container)]/40"
+              className="inline-flex h-10 shrink-0 items-center rounded-full border border-[var(--md-sys-color-outline-variant)] px-4 text-sm font-medium text-[var(--md-sys-color-primary)] hover:bg-[var(--md-sys-color-primary-container)]/40"
             >
               去建档
             </button>
