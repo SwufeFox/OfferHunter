@@ -1174,7 +1174,7 @@ export function ResumeBuilderView({
   return (
     <div className="space-y-3">
       <div className="rounded-[18px] bg-white p-3">
-        <div className="flex flex-wrap items-center gap-3">
+        <div className="flex flex-wrap items-center gap-2.5 sm:gap-3">
           <input
             name="role"
             aria-label="目标岗位"
@@ -1182,7 +1182,7 @@ export function ResumeBuilderView({
             disabled={streaming}
             onChange={(e) => setRoleInput(e.target.value)}
             placeholder="目标岗位，如前端开发实习生…"
-            className="min-w-0 basis-full rounded-xl bg-[var(--md-sys-color-surface-container-low)] px-4 py-2.5 text-sm text-[var(--md-sys-color-on-surface)] transition-colors focus:bg-white focus:ring-1 focus:ring-[var(--md-sys-color-primary)]/45 focus:outline-none disabled:opacity-60 sm:basis-64"
+            className="min-w-0 basis-full rounded-xl bg-[var(--md-sys-color-surface-container-low)] px-3.5 py-2.5 text-sm text-[var(--md-sys-color-on-surface)] transition-colors focus:bg-white focus:ring-1 focus:ring-[var(--md-sys-color-primary)]/45 focus:outline-none disabled:opacity-60 sm:basis-64 sm:px-4"
           />
           <textarea
             name="requirements"
@@ -1192,14 +1192,14 @@ export function ResumeBuilderView({
             disabled={streaming}
             onChange={(e) => setTargetJd(e.target.value)}
             placeholder="选填：粘贴招聘原文或关键词…"
-            className="max-h-32 min-w-0 flex-1 basis-56 resize-none rounded-xl bg-[var(--md-sys-color-surface-container-low)] px-4 py-2.5 text-sm text-[var(--md-sys-color-on-surface)] transition-colors [field-sizing:content] focus:bg-white focus:ring-1 focus:ring-[var(--md-sys-color-primary)]/45 focus:outline-none disabled:opacity-60"
+            className="max-h-32 min-w-0 basis-full resize-none rounded-xl bg-[var(--md-sys-color-surface-container-low)] px-3.5 py-2.5 text-sm text-[var(--md-sys-color-on-surface)] transition-colors [field-sizing:content] focus:bg-white focus:ring-1 focus:ring-[var(--md-sys-color-primary)]/45 focus:outline-none disabled:opacity-60 sm:flex-1 sm:basis-56 sm:px-4"
           />
           {hasData ? (
             streaming ? (
               <button
                 type="button"
                 onClick={handleStopBuild}
-                className="inline-flex h-10 shrink-0 items-center gap-2 rounded-full border border-[var(--md-sys-color-outline-variant)] bg-white px-4 text-sm font-medium text-[var(--md-sys-color-on-surface)] transition-colors hover:border-[var(--md-sys-color-error)]/40 hover:bg-[var(--md-sys-color-error-container)]/40 hover:text-[var(--md-sys-color-error)]"
+                className="inline-flex h-10 w-full shrink-0 items-center justify-center gap-2 rounded-full border border-[var(--md-sys-color-outline-variant)] bg-white px-4 text-sm font-medium text-[var(--md-sys-color-on-surface)] transition-colors hover:border-[var(--md-sys-color-error)]/40 hover:bg-[var(--md-sys-color-error-container)]/40 hover:text-[var(--md-sys-color-error)] sm:w-auto"
               >
                 <Square className="size-3.5 fill-current" />
                 停止生成
@@ -1209,7 +1209,7 @@ export function ResumeBuilderView({
                 type="button"
                 disabled={!targetRole.trim()}
                 onClick={handleBuild}
-                className="inline-flex h-10 shrink-0 items-center gap-1.5 rounded-full bg-[var(--md-sys-color-primary)] px-5 text-sm font-medium text-white transition-opacity hover:opacity-90 disabled:opacity-45"
+                className="inline-flex h-10 w-full shrink-0 items-center justify-center gap-1.5 rounded-full bg-[var(--md-sys-color-primary)] px-5 text-sm font-medium text-white transition-opacity hover:opacity-90 disabled:opacity-45 sm:w-auto"
               >
                 <Sparkles className="size-4" />
                 生成简历
@@ -1219,7 +1219,7 @@ export function ResumeBuilderView({
             <button
               type="button"
               onClick={onGoToProfile}
-              className="inline-flex h-10 shrink-0 items-center rounded-full border border-[var(--md-sys-color-outline-variant)] px-4 text-sm font-medium text-[var(--md-sys-color-primary)] hover:bg-[var(--md-sys-color-primary-container)]/40"
+              className="inline-flex h-10 w-full shrink-0 items-center justify-center rounded-full border border-[var(--md-sys-color-outline-variant)] px-4 text-sm font-medium text-[var(--md-sys-color-primary)] hover:bg-[var(--md-sys-color-primary-container)]/40 sm:w-auto"
             >
               去建档
             </button>
@@ -1248,7 +1248,7 @@ export function ResumeBuilderView({
                   {store.generatedResumes.length}
                 </span>
               </div>
-              <div className="space-y-1 p-2">
+              <div className="flex snap-x gap-1.5 overflow-x-auto p-2 lg:block lg:space-y-1 lg:overflow-visible">
                 {store.generatedResumes.map((rec) => {
                   const isActive = !streaming && selected?.id === rec.id;
                   const hasLocalEdit =
@@ -1256,7 +1256,7 @@ export function ResumeBuilderView({
                   return (
                     <div
                       key={rec.id}
-                      className={`group flex items-center justify-between gap-2 rounded-xl px-3 py-2 text-xs transition-colors ${
+                      className={`group flex w-[188px] shrink-0 snap-start items-center justify-between gap-2 rounded-xl px-3 py-2 text-xs transition-colors lg:w-auto ${
                         isActive
                           ? "bg-[var(--md-sys-color-primary-container)]/65 text-[var(--md-sys-color-on-primary-container)]"
                           : "hover:bg-[var(--md-sys-color-surface-container-low)]"
@@ -1518,7 +1518,7 @@ export function ResumeBuilderView({
                             </button>
                           )}
                         </form>
-                        <div className="flex flex-wrap items-center justify-between gap-3">
+                        <div className="flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between">
                           <div className="flex flex-wrap items-center gap-1.5">
                             {STYLE_INSPIRATIONS.map((item) => (
                               <button
@@ -1526,20 +1526,22 @@ export function ResumeBuilderView({
                                 type="button"
                                 disabled={designing}
                                 onClick={() => void handleDesignVisual(item.prompt)}
-                                className="rounded-full bg-[var(--md-sys-color-surface-container-low)] px-2.5 py-0.5 text-[11px] text-[var(--md-sys-color-on-surface-variant)] transition-colors hover:bg-[var(--md-sys-color-primary-container)]/60 hover:text-[var(--md-sys-color-on-primary-container)] disabled:opacity-50"
+                                className="rounded-full bg-[var(--md-sys-color-surface-container-low)] px-2.5 py-1 text-[11px] text-[var(--md-sys-color-on-surface-variant)] transition-colors hover:bg-[var(--md-sys-color-primary-container)]/60 hover:text-[var(--md-sys-color-on-primary-container)] disabled:opacity-50 sm:py-0.5"
                               >
                                 {item.label}
                               </button>
                             ))}
                           </div>
-                          <TactileStepSlider
-                            label="视觉张力"
-                            options={BOLDNESS_OPTIONS}
-                            value={boldness}
-                            disabled={designing}
-                            onChange={setBoldness}
-                            compact
-                          />
+                          <div className="w-full sm:w-auto">
+                            <TactileStepSlider
+                              label="视觉张力"
+                              options={BOLDNESS_OPTIONS}
+                              value={boldness}
+                              disabled={designing}
+                              onChange={setBoldness}
+                              compact
+                            />
+                          </div>
                         </div>
                         {selected.designNote && (
                           <p className="text-[11px] text-[var(--md-sys-color-on-surface-variant)]">

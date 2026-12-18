@@ -945,7 +945,7 @@ export function ProfileMentorView({
                 }}
                 className="block max-h-[20dvh] min-h-9 w-full resize-none bg-transparent px-1 py-0.5 text-base leading-relaxed [field-sizing:content] focus:outline-none focus-visible:outline-none sm:text-sm"
               />
-              <div className="mt-2 flex items-center gap-2">
+              <div className="mt-2 flex items-center gap-1 sm:gap-2">
                 <input
                   ref={quickFileRef}
                   type="file"
@@ -960,23 +960,23 @@ export function ProfileMentorView({
                   title="上传简历或项目素材"
                   disabled={busy}
                   onClick={() => quickFileRef.current?.click()}
-                  className="inline-flex items-center gap-1.5 rounded-full px-2.5 py-1.5 text-xs font-medium text-[var(--md-sys-color-on-surface-variant)] transition-colors hover:bg-[var(--md-sys-color-surface-container-low)] hover:text-[var(--md-sys-color-on-surface)] disabled:opacity-50"
+                  className="inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-1.5 text-xs font-medium text-[var(--md-sys-color-on-surface-variant)] transition-colors hover:bg-[var(--md-sys-color-surface-container-low)] hover:text-[var(--md-sys-color-on-surface)] disabled:opacity-50 sm:gap-1.5 sm:px-2.5"
                 >
                   <Paperclip size={15} aria-hidden />
-                  <span>上传素材</span>
+                  <span>上传<span className="hidden sm:inline">素材</span></span>
                 </button>
                 {profile.experiences.length > 0 && !busy && (
                   <button
                     type="button"
                     onClick={onGoToBuilder}
-                    className="rounded-full px-2.5 py-1.5 text-xs font-medium text-[var(--md-sys-color-primary)] transition-colors hover:bg-[var(--md-sys-color-primary-container)]/50"
+                    className="shrink-0 rounded-full px-2 py-1.5 text-xs font-medium text-[var(--md-sys-color-primary)] transition-colors hover:bg-[var(--md-sys-color-primary-container)]/50 sm:px-2.5"
                   >
                     去写简历
                   </button>
                 )}
                 <div ref={tonePopoverRef} className="relative ml-auto">
                   {tonePopoverOpen && (
-                    <div className="absolute bottom-full right-0 z-30 mb-2 w-60 rounded-2xl border border-[var(--md-sys-color-outline-variant)]/80 bg-white p-3.5 shadow-lg">
+                    <div className="absolute bottom-full right-0 z-30 mb-2.5 w-[min(17.5rem,calc(100vw-2rem))] rounded-2xl border border-[var(--md-sys-color-outline-variant)]/80 bg-white p-4 shadow-xl sm:w-64 sm:p-3.5">
                       <TactileStepSlider
                         label="面试官风格"
                         options={MENTOR_TONES}
@@ -992,7 +992,7 @@ export function ProfileMentorView({
                     disabled={busy}
                     aria-expanded={tonePopoverOpen}
                     onClick={() => setTonePopoverOpen((v) => !v)}
-                    className="inline-flex items-center gap-1 rounded-full px-2.5 py-1.5 text-xs font-medium text-[var(--md-sys-color-on-surface-variant)] transition-colors hover:bg-[var(--md-sys-color-surface-container-low)] hover:text-[var(--md-sys-color-on-surface)] disabled:opacity-50"
+                    className="inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-1.5 text-xs font-medium text-[var(--md-sys-color-on-surface-variant)] transition-colors hover:bg-[var(--md-sys-color-surface-container-low)] hover:text-[var(--md-sys-color-on-surface)] disabled:opacity-50 sm:px-2.5"
                   >
                     <span aria-hidden>
                       {MENTOR_TONES.find((t) => t.id === tone)?.emoji}

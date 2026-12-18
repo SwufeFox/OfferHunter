@@ -31,9 +31,10 @@ const STARDUST = [
 ] as const;
 
 /**
- * Thick starlight-gradient tactile stepped slider:
- * - Thick pill rail filled with a luminous blue-to-violet gradient & twinkling stardust
- * - Crisp large white draggable thumb with spring snap across discrete notches
+ * Mobile-first starlight-gradient tactile stepped slider:
+ * - `touch-none` + 44px touch target so iOS/Android drags never get hijacked by scroll
+ * - Continuous live thumb tracking while dragging + magnetic spring snap on release
+ * - Subtle direct-tap stop buttons underneath on mobile for effortless one-hand use
  */
 export function TactileStepSlider<T extends string>({
   label,
@@ -45,6 +46,7 @@ export function TactileStepSlider<T extends string>({
 }: TactileStepSliderProps<T>) {
   const trackRef = useRef<HTMLDivElement>(null);
   const [dragging, setDragging] = useState(false);
+  const [dragPct, setDragPct] = useState<number | null>(null);
 
   const count = options.length;
   const activeIdx = Math.max(
@@ -52,28 +54,42 @@ export function TactileStepSlider<T extends string>({
     options.findIndex((o) => o.id === value),
   );
   const current = options[activeIdx] ?? options[0]!;
-  // Keep a small minimum fill so the gradient & stardust are always visible even on stop 0
-  const rawPct = count > 1 ? (activeIdx / (count - 1)) * 100 : 100;
-  const visualPct = Math.max(12, rawPct);
+  const stepPct = count > 1 ? (activeIdx / (count - 1)) * 100 : 100;
+  const livePct = dragPct !== null ? dragPct : stepPct;
+  // Keep a small minimum fill so the gradient & stardust stay visible even on stop 0
+  const visualPct = Math.max(12, livePct);
 
-  function pickFromClientX(clientX: number) {
+  function updateFromClientX(clientX: number) {
     const rect = trackRef.current?.getBoundingClientRect();
     if (!rect || rect.width <= 0 || count <= 1) return;
     const ratio = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
+    setDragPct(ratio * 100);
     const idx = Math.round(ratio * (count - 1));
     const chosen = options[idx];
     if (chosen && chosen.id !== value) {
+      if (typeof navigator !== "undefined" && typeof navigator.vibrate === "function") {
+        try {
+          navigator.vibrate(6);
+        } catch {
+          // ignore
+        }
+      }
       onChange(chosen.id);
     }
   }
 
+  function finishDrag() {
+    setDragging(false);
+    setDragPct(null);
+  }
+
   return (
     <div
-      className={`select-none ${disabled ? "pointer-events-none opacity-50" : ""} ${
-        compact ? "min-w-[180px]" : "min-w-[220px]"
+      className={`w-full select-none sm:w-auto ${disabled ? "pointer-events-none opacity-50" : ""} ${
+        compact ? "sm:min-w-[185px]" : "sm:min-w-[220px]"
       }`}
     >
-      <div className="mb-1.5 flex items-center justify-between gap-2 text-[11px]">
+      <div className="mb-1 flex items-center justify-between gap-2 text-[11px]">
         {label && (
           <span className="font-medium text-[var(--md-sys-color-on-surface-variant)]">
             {label}
@@ -95,7 +111,7 @@ export function TactileStepSlider<T extends string>({
         </AnimatePresence>
       </div>
 
-      {/* Thick starlight pill track */}
+      {/* Thick starlight pill track with 44px mobile touch hit zone */}
       <div
         ref={trackRef}
         role="slider"
@@ -119,24 +135,41 @@ export function TactileStepSlider<T extends string>({
         }}
         onPointerDown={(e) => {
           if (disabled) return;
+          e.preventDefault();
           e.currentTarget.setPointerCapture(e.pointerId);
           setDragging(true);
-          pickFromClientX(e.clientX);
+          updateFromClientX(e.clientX);
         }}
         onPointerMove={(e) => {
           if (!dragging || disabled) return;
-          pickFromClientX(e.clientX);
+          e.preventDefault();
+          updateFromClientX(e.clientX);
         }}
-        onPointerUp={() => setDragging(false)}
-        onPointerCancel={() => setDragging(false)}
-        className="relative flex h-6 cursor-pointer items-center px-2"
+        onPointerUp={finishDrag}
+        onPointerCancel={finishDrag}
+        className="relative flex h-10 touch-none cursor-pointer items-center px-2.5 sm:h-7 sm:px-2"
       >
         {/* Outer thick rounded pill rail */}
         <div
           className={`relative w-full overflow-hidden rounded-full bg-[var(--md-sys-color-surface-container)] shadow-inner ${
-            compact ? "h-3.5" : "h-4"
+            compact ? "h-4 sm:h-3.5" : "h-4.5 sm:h-4"
           }`}
         >
+          {/* Discrete subtle notch indicators inside rail */}
+          {count > 1 &&
+            options.map((opt, idx) => {
+              if (idx === 0 || idx === count - 1) return null;
+              const notchLeft = (idx / (count - 1)) * 100;
+              return (
+                <span
+                  key={opt.id}
+                  aria-hidden
+                  style={{ left: `${notchLeft}%` }}
+                  className="pointer-events-none absolute top-1/2 z-10 size-1 -translate-x-1/2 -translate-y-1/2 rounded-full bg-white/55"
+                />
+              );
+            })}
+
           {/* Luminous blue -> indigo -> violet gradient fill */}
           <motion.div
             className="relative h-full overflow-hidden rounded-full"
@@ -144,7 +177,11 @@ export function TactileStepSlider<T extends string>({
               background: "linear-gradient(90deg, #1d4ed8 0%, #5b6cf9 48%, #a855f7 100%)",
             }}
             animate={{ width: `${visualPct}%` }}
-            transition={{ type: "spring", stiffness: 460, damping: 32 }}
+            transition={
+              dragging
+                ? { duration: 0.03, ease: "linear" }
+                : { type: "spring", stiffness: 460, damping: 32 }
+            }
           >
             {/* Twinkling stardust particles */}
             {STARDUST.map((star, i) => (
@@ -172,17 +209,43 @@ export function TactileStepSlider<T extends string>({
 
         {/* Large crisp white draggable thumb */}
         <motion.div
-          className="pointer-events-none absolute top-1/2 -translate-x-1/2 -translate-y-1/2 rounded-full bg-white"
+          className="pointer-events-none absolute top-1/2 z-20 -translate-x-1/2 -translate-y-1/2 rounded-full bg-white"
           animate={{
-            left: `calc(${visualPct}% * 0.92 + 4%)`,
-            width: dragging ? (compact ? 22 : 24) : compact ? 20 : 22,
-            height: dragging ? (compact ? 22 : 24) : compact ? 20 : 22,
+            left: `calc(${visualPct}% * 0.90 + 5%)`,
+            width: dragging ? (compact ? 25 : 27) : compact ? 22 : 24,
+            height: dragging ? (compact ? 25 : 27) : compact ? 22 : 24,
             boxShadow: dragging
-              ? "0 0 0 5px rgba(124, 58, 237, 0.22), 0 2px 8px rgba(15, 23, 42, 0.25)"
-              : "0 1px 6px rgba(15, 23, 42, 0.22)",
+              ? "0 0 0 6px rgba(124, 58, 237, 0.22), 0 2px 10px rgba(15, 23, 42, 0.28)"
+              : "0 1px 6px rgba(15, 23, 42, 0.24)",
           }}
-          transition={{ type: "spring", stiffness: 480, damping: 30 }}
+          transition={
+            dragging
+              ? { duration: 0.03, ease: "linear" }
+              : { type: "spring", stiffness: 480, damping: 30 }
+          }
         />
+      </div>
+
+      {/* Mobile direct-tap labels so thumbs can tap or drag effortlessly */}
+      <div className="mt-0.5 flex items-center justify-between gap-1 sm:hidden">
+        {options.map((opt) => {
+          const isCurrent = opt.id === value;
+          return (
+            <button
+              key={opt.id}
+              type="button"
+              disabled={disabled}
+              onClick={() => onChange(opt.id)}
+              className={`rounded-md px-1.5 py-0.5 text-[10.5px] transition-colors ${
+                isCurrent
+                  ? "font-semibold text-[#5b4ce6]"
+                  : "text-[var(--md-sys-color-on-surface-variant)]/80"
+              }`}
+            >
+              {opt.label}
+            </button>
+          );
+        })}
       </div>
     </div>
   );

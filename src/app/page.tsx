@@ -194,8 +194,8 @@ export default function OfferHuntApp() {
     <MotionConfig reducedMotion="user">
       <div className="flex h-dvh flex-col overflow-hidden">
         <header className="shrink-0 [scrollbar-gutter:stable]">
-          <div className="mx-auto flex h-14 max-w-7xl items-center justify-between px-3 sm:h-16 sm:px-6">
-            <div className="relative flex items-center">
+          <div className="mx-auto flex h-14 max-w-7xl items-center justify-between gap-1.5 px-2.5 sm:h-16 sm:gap-3 sm:px-6">
+            <div className="relative flex min-w-0 items-center">
               <button
                 type="button"
                 onClick={() => {
@@ -210,19 +210,19 @@ export default function OfferHuntApp() {
                   }, 1800);
                 }}
                 title="点一下抽求职好运签"
-                className="group -ml-1.5 flex items-center gap-2 rounded-xl px-1.5 py-1 transition-colors hover:bg-zinc-900/[0.04]"
+                className="group -ml-1 flex items-center gap-1.5 rounded-xl px-1 py-1 transition-colors hover:bg-zinc-900/[0.04] sm:-ml-1.5 sm:gap-2 sm:px-1.5"
               >
                 <motion.span
                   animate={{ rotate: sparkSpin }}
                   whileHover={{ scale: 1.06 }}
                   whileTap={{ scale: 0.94 }}
                   transition={{ type: "spring", stiffness: 420, damping: 24 }}
-                  className="inline-flex shadow-[0_2px_8px_rgba(9,9,11,0.16)] rounded-[9px]"
+                  className="inline-flex shrink-0 rounded-[9px] shadow-[0_2px_8px_rgba(9,9,11,0.16)]"
                 >
-                  <GeminiSpark className="size-7 sm:size-[30px]" />
+                  <GeminiSpark className="size-6 sm:size-[30px]" />
                 </motion.span>
                 <span className="flex items-baseline gap-1.5" translate="no">
-                  <span className="text-[17px] tracking-[-0.04em] text-zinc-950 sm:text-[18px]">
+                  <span className="text-[15px] tracking-[-0.04em] text-zinc-950 sm:text-[18px]">
                     <span className="font-bold">Offer</span>
                     <span className="font-medium text-zinc-600">Hunt</span>
                   </span>
@@ -246,7 +246,7 @@ export default function OfferHuntApp() {
                 )}
               </AnimatePresence>
             </div>
-            <div className="flex items-center gap-2 sm:gap-3">
+            <div className="flex shrink-0 items-center gap-1.5 sm:gap-3">
               <nav aria-label="求职工作台" className="flex gap-0.5 sm:gap-1">
                 {views.map((item) => {
                   const isActive = view === item.id;
@@ -260,7 +260,7 @@ export default function OfferHuntApp() {
                       onClick={() => navigate(item.id)}
                       onMouseEnter={() => setHoveredView(item.id)}
                       onMouseLeave={() => setHoveredView((cur) => (cur === item.id ? null : cur))}
-                      className={`relative flex h-10 items-center gap-2 rounded-full px-3 text-sm font-medium transition-colors sm:px-5 ${
+                      className={`relative flex h-9 items-center gap-1.5 rounded-full px-2.5 text-[13px] font-medium transition-colors sm:h-10 sm:gap-2 sm:px-5 sm:text-sm ${
                         isActive
                           ? "text-[var(--md-sys-color-on-primary-container)]"
                           : "text-[var(--md-sys-color-on-surface-variant)] hover:bg-[var(--md-sys-color-surface-container)]/70"

@@ -325,7 +325,7 @@ export function OfferHuntWorkspace({
   return (
     <div className="space-y-3">
       <form
-        className="flex flex-wrap items-center gap-3 rounded-[18px] bg-white p-3"
+        className="flex flex-wrap items-center gap-2.5 rounded-[18px] bg-white p-3 sm:gap-3"
         onSubmit={(e) => {
           e.preventDefault();
           void handleAutoHunt();
@@ -337,10 +337,10 @@ export function OfferHuntWorkspace({
           value={query}
           onChange={(e) => setQuery(e.target.value)}
           disabled={running}
-          placeholder="留空则按素材自动多角度开猎，或输入指定岗位…"
-          className="min-w-0 flex-1 basis-60 rounded-xl bg-[var(--md-sys-color-surface-container-low)] px-4 py-2.5 text-sm"
+          placeholder="留空按素材自动开猎，或输入指定岗位…"
+          className="min-w-0 basis-full rounded-xl bg-[var(--md-sys-color-surface-container-low)] px-3.5 py-2.5 text-sm sm:flex-1 sm:basis-60 sm:px-4"
         />
-        <div className="px-1">
+        <div className="w-full px-0.5 sm:w-auto sm:px-1">
           <TactileStepSlider
             label="公司体量"
             options={SCALE_OPTIONS}
@@ -349,16 +349,16 @@ export function OfferHuntWorkspace({
             onChange={setCompanyScale}
           />
         </div>
-        <div className="ml-auto flex items-center gap-1.5">
+        <div className="flex w-full items-center justify-between gap-2 sm:ml-auto sm:w-auto sm:justify-end sm:gap-1.5">
           <button
             type="button"
             disabled={!hasData || running}
             onClick={() => setImportJdOpen((v) => !v)}
             title="粘贴外部岗位 JD 或 Ctrl+V 截图一键定制"
-            className={`inline-flex h-9 items-center gap-1 rounded-full px-3 text-xs font-medium transition-colors disabled:opacity-45 ${
+            className={`inline-flex h-10 shrink-0 items-center gap-1 rounded-full px-3.5 text-xs font-medium transition-colors disabled:opacity-45 sm:h-9 sm:px-3 ${
               importJdOpen
                 ? "bg-[var(--md-sys-color-primary-container)] text-[var(--md-sys-color-on-primary-container)]"
-                : "text-[var(--md-sys-color-on-surface-variant)] hover:bg-[var(--md-sys-color-surface-container-low)] hover:text-[var(--md-sys-color-on-surface)]"
+                : "bg-[var(--md-sys-color-surface-container-low)]/75 text-[var(--md-sys-color-on-surface-variant)] hover:bg-[var(--md-sys-color-surface-container-low)] hover:text-[var(--md-sys-color-on-surface)] sm:bg-transparent"
             }`}
           >
             <span>+ 贴 JD</span>
@@ -366,7 +366,7 @@ export function OfferHuntWorkspace({
           <button
             type="submit"
             disabled={running || !hasData}
-            className="rounded-full bg-[var(--md-sys-color-primary)] px-5 py-2.5 text-sm font-medium text-white hover:opacity-90 disabled:opacity-50"
+            className="flex-1 rounded-full bg-[var(--md-sys-color-primary)] px-5 py-2.5 text-center text-sm font-medium text-white hover:opacity-90 disabled:opacity-50 sm:flex-none"
           >
             {running ? `扫描中 ${elapsedSec}s` : companyScale === "all" ? "开猎岗位" : "开猎公司"}
           </button>
@@ -441,8 +441,8 @@ export function OfferHuntWorkspace({
           </p>
         )
       ) : (
-        <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
-          <div className="max-h-60 space-y-1.5 overflow-y-auto lg:col-span-3 lg:max-h-none lg:overflow-visible">
+        <div className="grid grid-cols-1 gap-3 lg:grid-cols-12 lg:gap-4">
+          <div className="space-y-2 lg:col-span-3 lg:space-y-1.5">
             {!isUltra && offers.filter((o) => o.packageReady === false).length >= 2 && onOpenAccountModal && (
               <div className="flex items-center justify-between gap-2 rounded-xl border border-indigo-100 bg-indigo-50/70 px-3 py-2 text-[11px] text-indigo-900">
                 <span className="truncate">
@@ -457,6 +457,7 @@ export function OfferHuntWorkspace({
                 </button>
               </div>
             )}
+            <div className="-mx-1 flex snap-x gap-2 overflow-x-auto px-1 pb-1 lg:mx-0 lg:block lg:space-y-1.5 lg:overflow-visible lg:px-0 lg:pb-0">
             {offers.map((offer) => {
               const active = offer.id === selectedOffer?.id;
               const stageLabel = STAGES.find((s) => s.id === offer.stage)?.label;
@@ -469,7 +470,7 @@ export function OfferHuntWorkspace({
                     setSelectedOfferId(offer.id);
                     applyMaterialDynamicSeed(offer.aestheticDna.primaryColor);
                   }}
-                  className={`relative block w-full overflow-hidden rounded-xl px-3.5 py-3 text-left transition-colors ${
+                  className={`relative block w-[210px] shrink-0 snap-start overflow-hidden rounded-xl px-3.5 py-2.5 text-left transition-colors lg:w-full lg:py-3 ${
                     active
                       ? "bg-[var(--md-sys-color-primary-container)]/55 ring-1.5 ring-[var(--md-sys-color-primary)]"
                       : "bg-[var(--md-sys-color-surface-container-lowest)] hover:bg-[var(--md-sys-color-surface-container-low)]"
@@ -505,6 +506,7 @@ export function OfferHuntWorkspace({
                 </button>
               );
             })}
+            </div>
           </div>
 
           {selectedOffer && (
