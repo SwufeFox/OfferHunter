@@ -1,15 +1,32 @@
 "use client";
 
 import { useRef, useState } from "react";
+import {
+  Bookmark,
+  BookOpen,
+  Check,
+  Copy,
+  ExternalLink,
+  Hand,
+  Lightbulb,
+  PartyPopper,
+  Printer,
+  Radar,
+  Send,
+  Table2,
+  Trash2,
+  Users,
+  type LucideIcon,
+} from "lucide-react";
 import { applyMaterialDynamicSeed } from "@/components/material/MaterialProvider";
 import type { OfferHuntDatabase, OfferStage, StoredOfferRecord } from "@/lib/storage/db";
 
-const STAGES: Array<{ id: OfferStage; label: string; dot: string; icon: string }> = [
-  { id: "saved", label: "待投递", dot: "bg-[#747775]", icon: "bookmark" },
-  { id: "greeted", label: "已发打招呼", dot: "bg-[#0b57d0]", icon: "waving_hand" },
-  { id: "applied", label: "已投官网", dot: "bg-[#65558f]", icon: "send" },
-  { id: "interview", label: "面试中", dot: "bg-[#e37400]", icon: "groups" },
-  { id: "offer", label: "拿到 Offer", dot: "bg-[#146c2e]", icon: "celebration" },
+const STAGES: Array<{ id: OfferStage; label: string; dot: string; Icon: LucideIcon }> = [
+  { id: "saved", label: "待投递", dot: "bg-[#747775]", Icon: Bookmark },
+  { id: "greeted", label: "已发打招呼", dot: "bg-[#0b57d0]", Icon: Hand },
+  { id: "applied", label: "已投官网", dot: "bg-[#65558f]", Icon: Send },
+  { id: "interview", label: "面试中", dot: "bg-[#e37400]", Icon: Users },
+  { id: "offer", label: "拿到 Offer", dot: "bg-[#146c2e]", Icon: PartyPopper },
 ];
 
 interface KanbanBoardViewProps {
@@ -67,7 +84,7 @@ export function KanbanBoardView({
     return (
       <div className="flex min-h-[460px] flex-col items-center justify-center rounded-[24px] border border-dashed border-[var(--md-sys-color-outline-variant)] bg-[var(--md-sys-color-surface-container-lowest)] p-10 text-center">
         <div className="flex h-14 w-14 items-center justify-center rounded-full bg-[var(--md-sys-color-primary-container)] text-[var(--md-sys-color-on-primary-container)]">
-          <span className="material-symbols-rounded text-[28px]">radar</span>
+          <Radar className="size-7" />
         </div>
         <h3 className="mt-4 text-base font-semibold text-[var(--md-sys-color-on-surface)]">
           你的海投看板还是空的
@@ -77,8 +94,8 @@ export function KanbanBoardView({
         </p>
         <div className="mt-5">
           <md-filled-button onClick={onGoToRadar}>
-            <span slot="icon" className="material-symbols-rounded text-[18px]">
-              radar
+            <span slot="icon" className="inline-flex items-center">
+              <Radar className="size-4" />
             </span>
             去全网猎 Offer 雷达
           </md-filled-button>
@@ -119,8 +136,8 @@ export function KanbanBoardView({
         </div>
 
         <md-outlined-button onClick={exportAllCsv}>
-          <span slot="icon" className="material-symbols-rounded text-[18px]">
-            table_view
+          <span slot="icon" className="inline-flex items-center">
+            <Table2 className="size-4" />
           </span>
           导出 CSV
         </md-outlined-button>
@@ -212,7 +229,7 @@ export function KanbanBoardView({
                       className="inline-flex items-center gap-0.5 text-[11px] font-medium text-[var(--md-sys-color-primary)] hover:underline"
                     >
                       原链接
-                      <span className="material-symbols-rounded text-[13px]">open_in_new</span>
+                      <ExternalLink className="size-3" />
                     </a>
                   </div>
                   <p className="mt-0.5 text-[11px] text-[var(--md-sys-color-on-surface-variant)]">
@@ -223,9 +240,7 @@ export function KanbanBoardView({
                   aria-label="从看板移除"
                   onClick={() => onDeleteOffer(selected.id)}
                 >
-                  <span className="material-symbols-rounded text-[19px] text-[var(--md-sys-color-on-surface-variant)] hover:text-[var(--md-sys-color-error)]">
-                    delete
-                  </span>
+                  <Trash2 className="size-4 text-[var(--md-sys-color-on-surface-variant)] hover:text-[var(--md-sys-color-error)]" />
                 </md-icon-button>
               </div>
 
@@ -245,7 +260,7 @@ export function KanbanBoardView({
                       }`}
                     >
                       <md-ripple />
-                      <span className="material-symbols-rounded text-[14px]">{st.icon}</span>
+                      <st.Icon className="size-3.5" />
                       {st.label}
                     </button>
                   );
@@ -304,8 +319,8 @@ export function KanbanBoardView({
                       HTML
                     </md-outlined-button>
                     <md-filled-button onClick={() => iframeRef.current?.contentWindow?.print()}>
-                      <span slot="icon" className="material-symbols-rounded text-[18px]">
-                        print
+                      <span slot="icon" className="inline-flex items-center">
+                        <Printer className="size-4" />
                       </span>
                       PDF
                     </md-filled-button>
@@ -321,8 +336,12 @@ export function KanbanBoardView({
                       )
                     }
                   >
-                    <span slot="icon" className="material-symbols-rounded text-[16px]">
-                      {copiedKey === `kb-${detailTab}-${selected.id}` ? "check" : "content_copy"}
+                    <span slot="icon" className="inline-flex items-center">
+                      {copiedKey === `kb-${detailTab}-${selected.id}` ? (
+                        <Check className="size-4" />
+                      ) : (
+                        <Copy className="size-4" />
+                      )}
                     </span>
                     {copiedKey === `kb-${detailTab}-${selected.id}` ? "已复制" : "复制"}
                   </md-filled-tonal-button>
@@ -358,7 +377,7 @@ export function KanbanBoardView({
         <div className="space-y-5 rounded-[24px] bg-[var(--md-sys-color-surface-container-lowest)] p-6 shadow-xs">
           <div className="rounded-r-[20px] border-l-[3px] border-[var(--md-sys-color-primary)] bg-[var(--md-sys-color-surface-container-low)] p-4">
             <div className="inline-flex items-center gap-1.5 text-xs font-semibold text-[var(--md-sys-color-primary)]">
-              <span className="material-symbols-rounded text-[16px]">lightbulb</span>
+              <Lightbulb className="size-4" />
               批量海投核心思路
             </div>
             <p className="mt-1.5 text-sm leading-relaxed text-[var(--md-sys-color-on-surface)]">
@@ -405,7 +424,7 @@ export function KanbanBoardView({
       ) : (
         <div className="flex min-h-[320px] flex-col items-center justify-center rounded-[24px] border border-dashed border-[var(--md-sys-color-outline-variant)] bg-[var(--md-sys-color-surface-container-lowest)] p-10 text-center">
           <div className="flex h-12 w-12 items-center justify-center rounded-full bg-[var(--md-sys-color-surface-container-low)] text-[var(--md-sys-color-on-surface-variant)]">
-            <span className="material-symbols-rounded text-[24px]">menu_book</span>
+            <BookOpen className="size-6" />
           </div>
           <p className="mt-3 text-xs text-[var(--md-sys-color-on-surface-variant)]">
             暂无海投攻略，先去雷达抓取一波岗位即可自动生成。

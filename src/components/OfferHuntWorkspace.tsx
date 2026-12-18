@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
+import { Check, Copy, FilePenLine, Printer, Trash2, Undo2 } from "lucide-react";
 import { applyMaterialDynamicSeed } from "@/components/material/MaterialProvider";
 import { ImportJdDrawer } from "@/components/app/ImportJdDrawer";
 import { ResumeEvidence } from "@/components/app/ResumeEvidence";
@@ -599,9 +600,7 @@ export function OfferHuntWorkspace({
                             onClick={() => void onUpdateOffer(selectedOffer.id, { stage: prev.id })}
                             className="inline-flex size-6 items-center justify-center rounded-full text-[var(--md-sys-color-on-surface-variant)] transition-colors hover:bg-white hover:text-[var(--md-sys-color-on-surface)]"
                           >
-                            <span className="material-symbols-rounded" style={{ fontSize: "15px" }}>
-                              undo
-                            </span>
+                            <Undo2 className="size-3.5" />
                           </button>
                         )}
                         <span className="inline-flex items-center gap-1 px-2 text-xs font-medium text-[var(--md-sys-color-on-surface)]">
@@ -638,7 +637,7 @@ export function OfferHuntWorkspace({
                     onClick={() => setPendingDeleteOffer(selectedOffer)}
                     className="inline-flex h-8 w-8 items-center justify-center rounded-full text-[var(--md-sys-color-on-surface-variant)] hover:bg-[var(--md-sys-color-error-container)] hover:text-[var(--md-sys-color-error)]"
                   >
-                    <span className="material-symbols-rounded text-[17px]">delete</span>
+                    <Trash2 className="size-4" />
                   </button>
                 </div>
               </div>
@@ -754,7 +753,7 @@ export function OfferHuntWorkspace({
                             onClick={() => void handleOpenInBuilder(selectedOffer.id)}
                             className="inline-flex h-8 items-center gap-1 rounded-full px-2.5 text-xs font-medium text-[var(--md-sys-color-on-surface-variant)] transition-colors hover:bg-[var(--md-sys-color-surface-container-low)] hover:text-[var(--md-sys-color-on-surface)] disabled:opacity-50"
                           >
-                            <span className="material-symbols-rounded text-[16px]">edit_document</span>
+                            <FilePenLine className="size-3.5" />
                             <span>{importingToBuilder ? "导入中…" : "精修"}</span>
                           </button>
                         )}
@@ -771,9 +770,11 @@ export function OfferHuntWorkspace({
                           aria-label="复制表单纯文本"
                           className="inline-flex h-8 w-8 items-center justify-center rounded-full text-[var(--md-sys-color-on-surface-variant)] transition-colors hover:bg-[var(--md-sys-color-surface-container-low)] hover:text-[var(--md-sys-color-on-surface)]"
                         >
-                          <span className="material-symbols-rounded text-[16px]">
-                            {copiedKey === `plain-${selectedOffer.id}` ? "check" : "content_copy"}
-                          </span>
+                          {copiedKey === `plain-${selectedOffer.id}` ? (
+                            <Check className="size-4" />
+                          ) : (
+                            <Copy className="size-4" />
+                          )}
                         </button>
                       )}
                       <ResumeEvidence
@@ -798,7 +799,7 @@ export function OfferHuntWorkspace({
                         }}
                         className="inline-flex h-8 items-center gap-1 rounded-full bg-[var(--md-sys-color-primary)] px-3.5 text-xs font-medium text-white transition-opacity hover:opacity-90"
                       >
-                        <span className="material-symbols-rounded text-[15px]">print</span>
+                        <Printer className="size-3.5" />
                         <span>PDF</span>
                       </button>
                     </>
@@ -815,9 +816,11 @@ export function OfferHuntWorkspace({
                       }
                       className="inline-flex h-8 items-center gap-1 rounded-full bg-[var(--md-sys-color-primary-container)] px-3.5 text-xs font-medium text-[var(--md-sys-color-on-primary-container)] transition-opacity hover:opacity-90"
                     >
-                      <span className="material-symbols-rounded text-[15px]">
-                        {copiedKey === `${detailTab}-${selectedOffer.id}` ? "check" : "content_copy"}
-                      </span>
+                      {copiedKey === `${detailTab}-${selectedOffer.id}` ? (
+                        <Check className="size-3.5" />
+                      ) : (
+                        <Copy className="size-3.5" />
+                      )}
                       <span>{copiedKey === `${detailTab}-${selectedOffer.id}` ? "已复制" : "复制"}</span>
                     </button>
                   ) : null}

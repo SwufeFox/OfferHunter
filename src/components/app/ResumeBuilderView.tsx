@@ -2,7 +2,25 @@
 
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { motion, AnimatePresence } from "framer-motion";
-import { Palette, RotateCcw, Square, Sparkles, Trash2 } from "lucide-react";
+import {
+  AlertCircle,
+  ArrowUp,
+  Check,
+  Code2,
+  Copy,
+  FileText,
+  History,
+  Loader2,
+  Palette,
+  Pencil,
+  Printer,
+  RotateCcw,
+  Sparkles,
+  Square,
+  Trash2,
+  UserCircle2,
+  UserX,
+} from "lucide-react";
 import { ResumeEvidence } from "@/components/app/ResumeEvidence";
 import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
 import { TactileStepSlider, type StepSliderOption } from "@/components/ui/TactileStepSlider";
@@ -1211,7 +1229,7 @@ export function ResumeBuilderView({
 
       {error && (
         <div className="flex items-center gap-2.5 rounded-[20px] bg-[var(--md-sys-color-error-container)] px-4 py-3 text-xs text-[var(--md-sys-color-error)]">
-          <span className="material-symbols-rounded text-[18px]">error</span>
+          <AlertCircle className="size-4 shrink-0" />
           <span>{error}</span>
         </div>
       )}
@@ -1223,9 +1241,7 @@ export function ResumeBuilderView({
             <div className="overflow-hidden rounded-[24px] bg-[var(--md-sys-color-surface-container-lowest)] shadow-xs">
               <div className="flex items-center justify-between border-b border-[var(--md-sys-color-outline-variant)]/60 px-4 py-3">
                 <div className="flex items-center gap-2 text-xs font-semibold text-[var(--md-sys-color-on-surface)]">
-                  <span className="material-symbols-rounded text-[18px] text-[var(--md-sys-color-primary)]">
-                    history
-                  </span>
+                  <History className="size-4 text-[var(--md-sys-color-primary)]" />
                   已生成版本
                 </div>
                 <span className="rounded-full bg-[var(--md-sys-color-surface-container-low)] px-2.5 py-0.5 text-[11px] font-medium text-[var(--md-sys-color-on-surface-variant)]">
@@ -1348,9 +1364,11 @@ export function ResumeBuilderView({
                             : "text-[var(--md-sys-color-on-surface-variant)] hover:bg-[var(--md-sys-color-surface-container-low)]"
                         }`}
                       >
-                        <span className="material-symbols-rounded" style={{ fontSize: "15px" }}>
-                          {showAvatar ? "account_circle" : "no_accounts"}
-                        </span>
+                        {showAvatar ? (
+                          <UserCircle2 className="size-3.5" />
+                        ) : (
+                          <UserX className="size-3.5" />
+                        )}
                         {showAvatar ? "头像" : "无头像"}
                       </button>
                     )}
@@ -1412,8 +1430,8 @@ export function ResumeBuilderView({
                               setIsEditing((v) => !v);
                             }}
                           >
-                            <span slot="icon" className="material-symbols-rounded text-[18px]">
-                              {isEditing ? "check" : "edit"}
+                            <span slot="icon" className="inline-flex items-center">
+                              {isEditing ? <Check className="size-4" /> : <Pencil className="size-4" />}
                             </span>
                             {isEditing ? (savingEdit ? "保存中" : "保存") : "编辑"}
                           </md-filled-tonal-button>
@@ -1427,9 +1445,11 @@ export function ResumeBuilderView({
                           if (nextMode === "latex") setIsEditing(false);
                         }}
                       >
-                        <span className="material-symbols-rounded text-[20px]">
-                          {viewMode === "outline" ? "code" : "article"}
-                        </span>
+                        {viewMode === "outline" ? (
+                          <Code2 className="size-4" />
+                        ) : (
+                          <FileText className="size-4" />
+                        )}
                       </md-icon-button>
                       <md-icon-button
                         aria-label="复制内容"
@@ -1441,13 +1461,11 @@ export function ResumeBuilderView({
                           setTimeout(() => setCopied(false), 1500);
                         }}
                       >
-                        <span className="material-symbols-rounded text-[20px]">
-                          {copied ? "check" : "content_copy"}
-                        </span>
+                        {copied ? <Check className="size-4" /> : <Copy className="size-4" />}
                       </md-icon-button>
                       <md-filled-button onClick={exportPdf}>
-                        <span slot="icon" className="material-symbols-rounded text-[18px]">
-                          print
+                        <span slot="icon" className="inline-flex items-center">
+                          <Printer className="size-4" />
                         </span>
                         PDF
                       </md-filled-button>
@@ -1571,9 +1589,11 @@ export function ResumeBuilderView({
                             disabled={aiEditing || !aiEditPrompt.trim()}
                             className="inline-flex size-8 shrink-0 items-center justify-center rounded-full bg-[var(--md-sys-color-primary)] text-white transition-opacity hover:opacity-90 disabled:bg-[var(--md-sys-color-surface-container)] disabled:text-[var(--md-sys-color-on-surface-variant)]/45"
                           >
-                            <span className="material-symbols-rounded text-[18px]">
-                              {aiEditing ? "progress_activity" : "arrow_upward"}
-                            </span>
+                            {aiEditing ? (
+                              <Loader2 className="size-4 animate-spin" />
+                            ) : (
+                              <ArrowUp className="size-4" />
+                            )}
                           </button>
                         </form>
                       </div>

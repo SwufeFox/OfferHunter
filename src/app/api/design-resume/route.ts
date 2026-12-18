@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { guardApiRequest, isWebsiteCaptureSupported } from "@/lib/security/access";
+import { recordBetaTokenUsage, type LlmUsagePayload } from "@/lib/security/beta-budget";
 import { buildResumeDocumentHtml, sanitizeResumeCss } from "@/lib/resume-html";
 import { readStore, updateStore } from "@/lib/storage/db";
 import { recordTelemetryEvent } from "@/lib/telemetry/events";
@@ -230,6 +231,7 @@ export async function POST(req: Request) {
           body: JSON.stringify({
             model: captured ? visionModel : textModel,
             stream: true,
+            stream_options: { include_usage: true },
             temperature: 0.45,
             max_tokens: maxTokens,
             messages: [
@@ -265,7 +267,9 @@ export async function POST(req: Request) {
             try {
               const json = JSON.parse(payload) as {
                 choices?: Array<{ delta?: { content?: string } }>;
+                usage?: LlmUsagePayload;
               };
+              if (json.usage) recordBetaTokenUsage(json.usage);
               const delta = json.choices?.[0]?.delta?.content;
               if (!delta) continue;
               fullText += delta;
@@ -360,7 +364,9 @@ export async function POST(req: Request) {
               if (reviewRes.ok) {
                 const reviewData = (await reviewRes.json()) as {
                   choices?: Array<{ message?: { content?: string } }>;
+                  usage?: LlmUsagePayload;
                 };
+                recordBetaTokenUsage(reviewData.usage);
                 const reviewText = (reviewData.choices?.[0]?.message?.content ?? "")
                   .replace(/<think>[\s\S]*?<\/think>/gi, "")
                   .trim();

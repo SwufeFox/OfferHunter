@@ -22,8 +22,16 @@ const jetbrainsMono = JetBrains_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "OfferHunt 求职工作台",
-  description: "整理个人经历，按目标岗位修改简历，跟进投递进度。",
+  title: "OfferHunt · AI 校招与实习求职工作台",
+  description:
+    "专为大学生与工程师打造的 AI 求职工作台：零散素材建档、STAR 深度复盘、A4 视觉定制简历、国内大厂与独立团队真实岗位开猎与一键打招呼攻略。",
+  openGraph: {
+    title: "OfferHunt · AI 校招与实习求职工作台",
+    description:
+      "上传旧简历或 GitHub 链接，AI 帮你深挖经历、定制一页 A4 简历、实时抓取真实校招/实习岗位并生成投递话术。",
+    type: "website",
+    locale: "zh_CN",
+  },
 };
 
 export default function RootLayout({
@@ -37,12 +45,6 @@ export default function RootLayout({
       suppressHydrationWarning
       className={`${robotoFlex.variable} ${newsreader.variable} ${jetbrainsMono.variable} scroll-smooth`}
     >
-      <head>
-        <link
-          rel="stylesheet"
-          href="https://fonts.googleapis.com/css2?family=Material+Symbols+Rounded:opsz,wght,FILL,GRAD@20..48,400..600,0..1,-50..200"
-        />
-      </head>
       <body className="min-h-screen antialiased">
         <MaterialProvider>{children}</MaterialProvider>
       </body>

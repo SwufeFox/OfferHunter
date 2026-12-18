@@ -10,6 +10,7 @@ import {
   ArrowUp,
   Paperclip,
   ArrowUpRight,
+  CloudUpload,
   Loader2,
   Check,
 } from "lucide-react";
@@ -742,9 +743,7 @@ export function ProfileMentorView({
       >
         {draggingOver && (
           <div className="pointer-events-none absolute inset-3 z-20 flex flex-col items-center justify-center gap-2 rounded-[22px] border-2 border-dashed border-[var(--md-sys-color-primary)] bg-[var(--md-sys-color-primary-container)]/85 text-[var(--md-sys-color-on-primary-container)] backdrop-blur-[2px]">
-            <span className="material-symbols-rounded" style={{ fontSize: 32 }}>
-              cloud_upload
-            </span>
+            <CloudUpload className="size-8" />
             <p className="text-sm font-semibold">松手上传文件或截图</p>
           </div>
         )}

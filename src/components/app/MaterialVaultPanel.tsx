@@ -1,6 +1,21 @@
 "use client";
 
 import { useRef, useState } from "react";
+import {
+  AlertCircle,
+  Braces,
+  CloudUpload,
+  Code2,
+  FileCode2,
+  FileSpreadsheet,
+  FileText,
+  FileUp,
+  Image as ImageIcon,
+  NotebookPen,
+  StickyNote,
+  Trash2,
+  X,
+} from "lucide-react";
 import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
 import { buildMaterialsFormData } from "@/lib/client/extract-material";
 import type { MaterialFormat, MaterialItem, OfferHuntDatabase } from "@/lib/storage/db";
@@ -11,23 +26,23 @@ interface MaterialVaultPanelProps {
   onStoreUpdated: (nextStore: OfferHuntDatabase) => void;
 }
 
-function formatIcon(format: MaterialFormat): string {
+function renderFormatIcon(format: MaterialFormat) {
   switch (format) {
     case "note":
-      return "sticky_note_2";
+      return <StickyNote className="size-4" />;
     case "pdf":
-      return "picture_as_pdf";
+      return <FileText className="size-4" />;
     case "image":
-      return "image";
+      return <ImageIcon className="size-4" />;
     case "csv":
-      return "table_chart";
+      return <FileSpreadsheet className="size-4" />;
     case "json":
-      return "data_object";
+      return <Braces className="size-4" />;
     case "tex":
     case "html":
-      return "code";
+      return <Code2 className="size-4" />;
     default:
-      return "description";
+      return <FileCode2 className="size-4" />;
   }
 }
 
@@ -180,8 +195,8 @@ export function MaterialVaultPanel({
             type="button"
             onClick={() => setAddingNote((v) => !v)}
           >
-            <span slot="icon" className="material-symbols-rounded" style={{ fontSize: "17px" }}>
-              {addingNote ? "close" : "edit_note"}
+            <span slot="icon" className="inline-flex items-center">
+              {addingNote ? <X className="size-4" /> : <NotebookPen className="size-4" />}
             </span>
             {addingNote ? "收起笔记" : "零散笔记"}
           </md-outlined-button>
@@ -191,8 +206,8 @@ export function MaterialVaultPanel({
             disabled={uploading}
             onClick={() => inputRef.current?.click()}
           >
-            <span slot="icon" className="material-symbols-rounded" style={{ fontSize: "17px" }}>
-              upload_file
+            <span slot="icon" className="inline-flex items-center">
+              <FileUp className="size-4" />
             </span>
             上传文件
           </md-filled-tonal-button>
@@ -246,9 +261,7 @@ export function MaterialVaultPanel({
           {uploading ? (
             <md-circular-progress indeterminate style={{ width: "20px", height: "20px" }} />
           ) : (
-            <span className="material-symbols-rounded" style={{ fontSize: "20px" }}>
-              cloud_upload
-            </span>
+            <CloudUpload className="size-5" />
           )}
         </div>
         <div className="relative z-10 space-y-0.5">
@@ -265,12 +278,7 @@ export function MaterialVaultPanel({
       {addingNote && (
         <div className="space-y-3 rounded-[20px] bg-[var(--md-sys-color-surface-container-low)] p-4">
           <div className="flex items-center gap-2 text-xs font-semibold text-[var(--md-sys-color-on-surface)]">
-            <span
-              className="material-symbols-rounded text-[var(--md-sys-color-primary)]"
-              style={{ fontSize: "18px" }}
-            >
-              sticky_note_2
-            </span>
+            <StickyNote className="size-4 text-[var(--md-sys-color-primary)]" />
             记一条零散素材
           </div>
           <input
@@ -307,9 +315,7 @@ export function MaterialVaultPanel({
       {/* Error / Warning Notice */}
       {error && (
         <div className="flex items-start gap-2 rounded-[16px] bg-[var(--md-sys-color-error-container)] px-3.5 py-2.5 text-xs text-[var(--md-sys-color-error)]">
-          <span className="material-symbols-rounded mt-0.5 shrink-0" style={{ fontSize: "16px" }}>
-            error_outline
-          </span>
+          <AlertCircle className="mt-0.5 size-4 shrink-0" />
           <span className="leading-relaxed">{error}</span>
         </div>
       )}
@@ -353,9 +359,7 @@ export function MaterialVaultPanel({
                           : "bg-[var(--md-sys-color-primary-container)]/75 text-[var(--md-sys-color-on-primary-container)]"
                       }`}
                     >
-                      <span className="material-symbols-rounded" style={{ fontSize: "17px" }}>
-                        {formatIcon(m.format)}
-                      </span>
+                      {renderFormatIcon(m.format)}
                     </span>
                   )}
                   <div className="min-w-0 flex-1">
@@ -395,12 +399,7 @@ export function MaterialVaultPanel({
                   aria-label={`删除 ${m.name}`}
                   onClick={() => deleteMaterial(m.id)}
                 >
-                  <span
-                    className="material-symbols-rounded text-[var(--md-sys-color-on-surface-variant)]"
-                    style={{ fontSize: "18px" }}
-                  >
-                    delete_outline
-                  </span>
+                  <Trash2 className="size-4 text-[var(--md-sys-color-on-surface-variant)]" />
                 </md-icon-button>
               </li>
             ))}
