@@ -767,12 +767,18 @@ export function ResumeBuilderView({
   const [error, setError] = useState<string | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(store.generatedResumes[0]?.id ?? null);
   const [viewMode, setViewMode] = useState<"outline" | "latex">("outline");
+  const [handoffKey, setHandoffKey] = useState(0);
+  const [handoffGlow, setHandoffGlow] = useState(false);
 
   useEffect(() => {
     if (!focusResumeId) return;
     setSelectedId(focusResumeId);
     setViewMode("outline");
+    setHandoffKey((k) => k + 1);
+    setHandoffGlow(true);
     onFocusResumeConsumed?.();
+    const timer = window.setTimeout(() => setHandoffGlow(false), 1100);
+    return () => window.clearTimeout(timer);
   }, [focusResumeId, onFocusResumeConsumed]);
   const [isEditing, setIsEditing] = useState(false);
   const editor = useRef<HTMLTextAreaElement>(null);
@@ -1145,10 +1151,10 @@ export function ResumeBuilderView({
         </div>
       )}
 
-      <div className="grid grid-cols-1 gap-4 xl:grid-cols-12">
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
         {/* Left: Only show History List when there are multiple versions */}
         {store.generatedResumes.length > 1 && (
-          <aside className="xl:col-span-3">
+          <aside className="lg:col-span-3">
             <div className="overflow-hidden rounded-[24px] bg-[var(--md-sys-color-surface-container-lowest)] shadow-xs">
               <div className="flex items-center justify-between border-b border-[var(--md-sys-color-outline-variant)]/60 px-4 py-3">
                 <div className="flex items-center gap-2 text-xs font-semibold text-[var(--md-sys-color-on-surface)]">
@@ -1216,7 +1222,7 @@ export function ResumeBuilderView({
         )}
 
         {/* Right: Dynamic Live HTML Outline Canvas */}
-        <section className={store.generatedResumes.length > 1 ? "xl:col-span-9" : "xl:col-span-12"}>
+        <section className={store.generatedResumes.length > 1 ? "lg:col-span-9" : "lg:col-span-12"}>
           {!selected && !streaming ? (
             <div className="mx-auto max-w-[780px] rounded-[20px] bg-white p-8 sm:p-12">
               <h2 className="text-xl font-semibold">{store.profile.name || "简历预览"}</h2>
@@ -1610,13 +1616,23 @@ export function ResumeBuilderView({
                     avatarUrl={effectiveAvatarUrl}
                   />
                 ) : (
-                  <div className="relative mx-auto w-full max-w-[820px]">
+                  <motion.div
+                    key={handoffKey > 0 ? `handoff-${handoffKey}` : selected?.id ?? "preview"}
+                    initial={handoffKey > 0 ? { opacity: 0.35, y: 12, scale: 0.986 } : false}
+                    animate={{ opacity: 1, y: 0, scale: 1 }}
+                    transition={{ type: "spring", stiffness: 360, damping: 30 }}
+                    className={`relative w-full rounded-[20px] transition-shadow duration-700 ${
+                      handoffGlow
+                        ? "ring-2 ring-[var(--md-sys-color-primary)]/45 shadow-[0_8px_32px_rgba(11,87,208,0.14)]"
+                        : ""
+                    }`}
+                  >
                     <iframe
                       ref={iframeRef}
                       title={selected ? `${selected.targetRole} 简历预览` : "简历预览"}
                       sandbox="allow-same-origin allow-modals"
                       srcDoc={liveResumeDocHtml}
-                      className="h-[min(1080px,calc(100dvh-210px))] min-h-[680px] w-full rounded-[20px] border border-[var(--md-sys-color-outline-variant)] bg-white shadow-xs"
+                      className="h-[min(1080px,calc(100dvh-210px))] min-h-[680px] w-full rounded-[20px] border border-[var(--md-sys-color-outline-variant)]/60 bg-white shadow-xs"
                     />
                     <AnimatePresence>
                       {designing && (
@@ -1627,7 +1643,7 @@ export function ResumeBuilderView({
                         />
                       )}
                     </AnimatePresence>
-                  </div>
+                  </motion.div>
                 )
               ) : (
                 <pre className="font-code max-h-[620px] overflow-auto rounded-[24px] border border-[var(--md-sys-color-outline-variant)] bg-[var(--md-sys-color-surface-container-lowest)] p-6 text-xs leading-relaxed text-[var(--md-sys-color-on-surface)]">

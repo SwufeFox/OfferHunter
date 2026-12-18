@@ -194,7 +194,7 @@ export default function OfferHuntApp() {
     <MotionConfig reducedMotion="user">
       <div className="flex h-dvh flex-col overflow-hidden">
         <header className="shrink-0">
-          <div className="mx-auto flex h-14 max-w-[1440px] items-center justify-between px-3 sm:h-16 sm:px-6">
+          <div className="mx-auto flex h-14 max-w-7xl items-center justify-between px-3 sm:h-16 sm:px-6">
             <div className="relative flex items-center">
               <button
                 type="button"
@@ -293,7 +293,7 @@ export default function OfferHuntApp() {
           </div>
         </header>
         <main className="min-h-0 flex-1">
-          <div hidden={view !== "mentor"} className="mx-auto h-full max-w-[1440px] sm:px-4 sm:pb-4">
+          <div hidden={view !== "mentor"} className="mx-auto h-full max-w-7xl px-3 pb-4 sm:px-6">
             <ProfileMentorView
               store={store}
               onStoreUpdated={setStore}
@@ -307,7 +307,7 @@ export default function OfferHuntApp() {
             />
           </div>
           <div hidden={view !== "builder"} className="h-full overflow-y-auto px-3 pb-6 sm:px-6">
-            <div className="mx-auto max-w-5xl">
+            <div className="mx-auto max-w-7xl">
               <ResumeBuilderView
                 store={store}
                 onStoreUpdated={setStore}
@@ -318,7 +318,7 @@ export default function OfferHuntApp() {
             </div>
           </div>
           <div hidden={view !== "radar"} className="h-full overflow-y-auto px-3 pb-6 sm:px-6">
-            <div className="mx-auto max-w-6xl">
+            <div className="mx-auto max-w-7xl">
               <OfferHuntWorkspace
                 active={view === "radar"}
                 store={store}
