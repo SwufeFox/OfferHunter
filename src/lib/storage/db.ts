@@ -1,8 +1,14 @@
 import { createHash } from "node:crypto";
-import { getCloudflareContext } from "@opennextjs/cloudflare";
 import { mkdir, readFile, rename, stat, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
+import {
+  cfStoreDelete,
+  cfStoreGet,
+  cfStoreHead,
+  cfStorePut,
+  usesCloudStorage,
+} from "@/lib/storage/cf-store";
 import type { EvidenceSnapshot } from "@/lib/resume-evidence";
 import type { BatchApplyPlaybook, CritiqueRedFlag, DiscoveredOfferPackage } from "@/lib/types";
 
@@ -141,36 +147,11 @@ function getR2StoreKey(workspaceId: string): string {
   return `workspaces/${assertWorkspaceId(workspaceId)}/store.json`;
 }
 
-interface R2ObjectLike {
-  etag: string;
-  text(): Promise<string>;
-}
-
-interface R2BucketLike {
-  head(key: string): Promise<{ etag: string } | null>;
-  get(key: string): Promise<R2ObjectLike | null>;
-  put(
-    key: string,
-    value: string,
-    options?: {
-      httpMetadata?: { contentType?: string };
-      onlyIf?: { etagMatches?: string; etagDoesNotMatch?: string };
-    },
-  ): Promise<{ etag: string } | null>;
-  delete(key: string): Promise<void>;
-}
-
 export function usesR2Storage(): boolean {
   return (
-    process.env.OFFERHUNT_STORAGE === "r2" ||
+    usesCloudStorage() ||
     (typeof navigator !== "undefined" && navigator.userAgent === "Cloudflare-Workers")
   );
-}
-
-function getR2Bucket(): R2BucketLike {
-  const env = getCloudflareContext().env as unknown as { STORE_BUCKET?: R2BucketLike };
-  if (!env.STORE_BUCKET) throw new Error("Cloudflare R2 绑定 STORE_BUCKET 缺失。");
-  return env.STORE_BUCKET;
 }
 
 export interface StoreSnapshot {
@@ -348,9 +329,8 @@ function freezeStore<T>(value: T): T {
 
 async function storeFingerprint(workspaceId: string): Promise<string> {
   if (usesR2Storage()) {
-    const bucket = getR2Bucket();
-    const head = await bucket.head(getR2StoreKey(workspaceId));
-    return head?.etag ?? "missing";
+    const etag = await cfStoreHead(getR2StoreKey(workspaceId));
+    return etag ?? "missing";
   }
   try {
     const info = await stat(getLocalDbPath(workspaceId), { bigint: true });
@@ -387,19 +367,13 @@ async function persistRaw(
   expectedFingerprint?: string,
 ): Promise<string | null> {
   if (usesR2Storage()) {
-    const bucket = getR2Bucket();
-    const onlyIf =
-      expectedFingerprint === undefined
-        ? undefined
-        : expectedFingerprint === "missing"
-          ? { etagDoesNotMatch: "*" }
-          : { etagMatches: expectedFingerprint };
-    const result = await bucket.put(getR2StoreKey(workspaceId), raw, {
-      httpMetadata: { contentType: "application/json; charset=utf-8" },
-      ...(onlyIf ? { onlyIf } : {}),
+    return cfStorePut(getR2StoreKey(workspaceId), raw, {
+      ...(expectedFingerprint === "missing"
+        ? { onlyIfMissing: true }
+        : expectedFingerprint
+          ? { expectedEtag: expectedFingerprint }
+          : {}),
     });
-    if (!result) return null;
-    return result.etag;
   }
   const lock = getStoreLock(workspaceId);
   const dbPath = getLocalDbPath(workspaceId);
@@ -469,9 +443,9 @@ async function loadSnapshotFromDisk(
     if (fingerprint === "missing") {
       db = createEmptyDatabase();
     } else {
-      const object = await getR2Bucket().get(getR2StoreKey(workspaceId));
+      const object = await cfStoreGet(getR2StoreKey(workspaceId));
       if (object) {
-        db = parseStore(await object.text());
+        db = parseStore(object.text);
         fingerprint = object.etag;
       } else {
         db = createEmptyDatabase();
@@ -601,7 +575,7 @@ export async function deleteStore(workspaceId: string): Promise<OfferHuntDatabas
   const release = await acquireStoreLock(id, "write");
   try {
     if (usesR2Storage()) {
-      await getR2Bucket().delete(getR2StoreKey(id));
+      await cfStoreDelete(getR2StoreKey(id));
     } else {
       await unlink(getLocalDbPath(id)).catch((err) => {
         if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;

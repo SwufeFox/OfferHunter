@@ -4,6 +4,12 @@
   "main": ".open-next/worker.js",
   "compatibility_date": "2026-12-10",
   "compatibility_flags": ["nodejs_compat", "global_fetch_strictly_public"],
+  "routes": [
+    {
+      "pattern": "offerhunt.swufefox.com",
+      "custom_domain": true,
+    },
+  ],
   "cache": {
     "enabled": true,
   },
@@ -17,13 +23,17 @@
       "service": "offerhunt",
     },
   ],
-  "r2_buckets": [
+  "d1_databases": [
     {
-      "binding": "STORE_BUCKET",
-      "bucket_name": "offerhunt-store",
+      "binding": "STORE_DB",
+      "database_name": "offerhunt-db",
+      "database_id": "62cea53c-c2b9-4dab-ad32-b0a88799a3bc",
     },
   ],
   "vars": {
-    "OFFERHUNT_STORAGE": "r2",
+    "OFFERHUNT_STORAGE": "d1",
+    "OPENAI_BASE_URL": "https://opencode.ai/zen/go/v1",
+    "LLM_MODEL": "deepseek-v4.1-flash",
+    "OFFERHUNT_BETA_BUDGET_USD": "100",
   },
 }

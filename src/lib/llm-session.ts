@@ -7,6 +7,20 @@ export interface BasePrefixMessage {
 }
 
 /**
+ * Standard headers for OpenAI-compatible & OpenCode Go endpoints.
+ * Sending an honest User-Agent and a stable per-workspace `x-opencode-session`
+ * satisfies OpenCode Go routing requirements and maximizes KV-cache locality.
+ */
+export function buildLlmHeaders(apiKey: string, sessionId?: string): Record<string, string> {
+  return {
+    "Content-Type": "application/json",
+    Authorization: `Bearer ${apiKey}`,
+    "User-Agent": "OfferHunt/1.0",
+    "x-opencode-session": (sessionId?.trim() || "offerhunt-default").slice(0, 64),
+  };
+}
+
+/**
  * LAYER 0 — 100% Static Global System Prompt
  * Identical byte-for-byte across ALL OfferHunt agents (mentor, build-resume, hunt, tailor-offer).
  * Never inject per-turn tone, timestamps, or mutable state here.

@@ -314,6 +314,7 @@ export async function POST(req: Request) {
           tools,
           baseSystem: UNIFIED_BASE_SYSTEM,
           basePrefix: buildCandidateBasePrefix(currentDb),
+          sessionId: wid,
         });
 
         const io = guard(world, {

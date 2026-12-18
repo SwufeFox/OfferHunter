@@ -1,3 +1,4 @@
+import { buildLlmHeaders } from "@/lib/llm-session";
 import type { EmployerAestheticDNA } from "@/lib/types";
 import { captureWebsite } from "@/lib/tools/website-capture";
 
@@ -133,7 +134,7 @@ export async function generateWebsiteMatchedCss(params: {
   try {
     const response = await fetch(`${endpoint}/chat/completions`, {
       method: "POST",
-      headers: { "Content-Type": "application/json", Authorization: `Bearer ${apiKey}` },
+      headers: buildLlmHeaders(apiKey, "offerhunt-vision"),
       signal: AbortSignal.timeout(45000),
       body: JSON.stringify({
         model,
@@ -167,7 +168,7 @@ export async function inspectEmployerWebsiteWithCss(
   const endpoint = (process.env.OPENAI_BASE_URL || "http://127.0.0.1:3425/v1").replace(/\/+$/, "");
   const response = await fetch(`${endpoint}/chat/completions`, {
     method: "POST",
-    headers: { "Content-Type": "application/json", Authorization: `Bearer ${key}` },
+    headers: buildLlmHeaders(key, "offerhunt-vision"),
     signal: AbortSignal.timeout(35000),
     body: JSON.stringify({
       model:

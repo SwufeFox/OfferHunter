@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { AGENT_SKILLS } from "@/lib/agents/skills";
-import { forkOpenAIMessages } from "@/lib/llm-session";
+import { buildLlmHeaders, forkOpenAIMessages } from "@/lib/llm-session";
 import { indexResumeSources, materialLimits } from "@/lib/resume-evidence";
 import { guardApiRequest } from "@/lib/security/access";
 import { recordBetaTokenUsage, type LlmUsagePayload } from "@/lib/security/beta-budget";
@@ -119,10 +119,7 @@ export async function POST(req: Request) {
     fetch(`${baseUrl}/chat/completions`, {
       method: "POST",
       signal: req.signal,
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${apiKey}`,
-      },
+      headers: buildLlmHeaders(apiKey, wid),
       body: JSON.stringify({
         model: modelId,
         temperature: 0.3,

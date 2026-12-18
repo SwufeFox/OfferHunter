@@ -14,7 +14,8 @@ import type {
   World,
 } from "@/lib/agent-loop-dsl/dsl";
 import { textOf } from "@/lib/agent-loop-dsl/dsl";
-import type { BasePrefixMessage } from "@/lib/llm-session";
+import { buildLlmHeaders, type BasePrefixMessage } from "@/lib/llm-session";
+import { recordBetaTokenUsage, type LlmUsagePayload } from "@/lib/security/beta-budget";
 
 export type ToolHandler = (
   args: Record<string, unknown>,
@@ -37,6 +38,8 @@ export interface OpenAIWorldOptions {
   /** Shared root system + candidate context prefix for cross-task KV cache reuse. */
   baseSystem?: string;
   basePrefix?: BasePrefixMessage[];
+  /** Stable per-workspace session ID for OpenCode Go routing & KV-cache stickiness. */
+  sessionId?: string;
 }
 
 interface OpenAIChatMessage {
@@ -158,10 +161,7 @@ export function createOpenAIWorld(opts: OpenAIWorldOptions): World {
 
       const res = await fetch(endpoint, {
         method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${opts.apiKey}`,
-        },
+        headers: buildLlmHeaders(opts.apiKey, opts.sessionId),
         body: JSON.stringify(body),
         signal,
       });
@@ -183,12 +183,11 @@ export function createOpenAIWorld(opts: OpenAIWorldOptions): World {
             }>;
           };
         }>;
-        usage?: {
-          prompt_tokens?: number;
-          completion_tokens?: number;
+        usage?: LlmUsagePayload & {
           total_tokens?: number;
         };
       };
+      recordBetaTokenUsage(data.usage);
 
       const choice = data.choices?.[0];
       const msg = choice?.message;

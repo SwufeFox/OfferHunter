@@ -4,7 +4,7 @@ import {
   renderOfferHunterMarkdown,
 } from "@/lib/templates/offerhunter-renderer";
 import { AGENT_SKILLS } from "@/lib/agents/skills";
-import { forkOpenAIMessages } from "@/lib/llm-session";
+import { buildLlmHeaders, forkOpenAIMessages } from "@/lib/llm-session";
 import { guardApiRequest } from "@/lib/security/access";
 import { recordBetaTokenUsage, type LlmUsagePayload } from "@/lib/security/beta-budget";
 import { readStore, updateStore } from "@/lib/storage/db";
@@ -218,10 +218,7 @@ export async function POST(req: Request) {
         const upstream = await fetch(endpoint, {
           method: "POST",
           signal: req.signal,
-          headers: {
-            "Content-Type": "application/json",
-            Authorization: `Bearer ${apiKey}`,
-          },
+          headers: buildLlmHeaders(apiKey, wid),
           body: JSON.stringify({
             model: modelId,
             stream: true,

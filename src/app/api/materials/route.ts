@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { buildLlmHeaders } from "@/lib/llm-session";
 import { guardApiRequest } from "@/lib/security/access";
 import { readStore, updateStore, type MaterialFormat, type MaterialItem } from "@/lib/storage/db";
 import { storeResponse } from "@/lib/storage/store-http";
@@ -93,10 +94,7 @@ async function extractTextFromImage(
 
   const response = await fetch(`${endpoint}/chat/completions`, {
     method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      Authorization: `Bearer ${apiKey}`,
-    },
+    headers: buildLlmHeaders(apiKey, "offerhunt-ocr"),
     signal: AbortSignal.timeout(45_000),
     body: JSON.stringify({
       model,

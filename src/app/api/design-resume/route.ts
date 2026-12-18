@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { buildLlmHeaders } from "@/lib/llm-session";
 import { guardApiRequest, isWebsiteCaptureSupported } from "@/lib/security/access";
 import { recordBetaTokenUsage, type LlmUsagePayload } from "@/lib/security/beta-budget";
 import { buildResumeDocumentHtml, sanitizeResumeCss } from "@/lib/resume-html";
@@ -224,10 +225,7 @@ export async function POST(req: Request) {
         const upstream = await fetch(`${baseUrl}/chat/completions`, {
           method: "POST",
           signal: req.signal,
-          headers: {
-            "Content-Type": "application/json",
-            Authorization: `Bearer ${apiKey}`,
-          },
+          headers: buildLlmHeaders(apiKey, wid),
           body: JSON.stringify({
             model: captured ? visionModel : textModel,
             stream: true,
@@ -322,10 +320,7 @@ export async function POST(req: Request) {
               const reviewRes = await fetch(`${baseUrl}/chat/completions`, {
                 method: "POST",
                 signal: req.signal,
-                headers: {
-                  "Content-Type": "application/json",
-                  Authorization: `Bearer ${apiKey}`,
-                },
+                headers: buildLlmHeaders(apiKey, wid),
                 body: JSON.stringify({
                   model: visionModel,
                   temperature: 0.2,

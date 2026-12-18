@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
-import { getCloudflareContext } from "@opennextjs/cloudflare";
 import { appendFile, mkdir, readdir, readFile } from "node:fs/promises";
 import path from "node:path";
+import { cfStoreGet, cfStoreListKeys, cfStorePut } from "@/lib/storage/cf-store";
 import { usesR2Storage } from "@/lib/storage/db";
 
 export const ALLOWED_EVENT_NAMES = new Set([
@@ -50,19 +50,7 @@ export interface TelemetryRecord {
   };
 }
 
-interface R2TelemetryBucket {
-  put(key: string, value: string, options?: { httpMetadata?: { contentType?: string } }): Promise<unknown>;
-  list(options?: { prefix?: string; limit?: number }): Promise<{ objects: Array<{ key: string }> }>;
-  get(key: string): Promise<{ text(): Promise<string> } | null>;
-}
-
 const TELEMETRY_DIR = path.join(process.cwd(), ".offerhunt-data", "telemetry");
-
-function getR2Bucket(): R2TelemetryBucket {
-  const env = getCloudflareContext().env as unknown as { STORE_BUCKET?: R2TelemetryBucket };
-  if (!env.STORE_BUCKET) throw new Error("STORE_BUCKET 缺失");
-  return env.STORE_BUCKET;
-}
 
 export function hashWorkspaceId(workspaceId: string): string {
   return createHash("sha256").update(`oh-tel:${workspaceId}`).digest("hex").slice(0, 12);
@@ -118,9 +106,7 @@ export async function recordTelemetryEvent(input: {
     if (usesR2Storage()) {
       const rand = Math.random().toString(36).slice(2, 8);
       const key = `telemetry/${date}/${ts}-${rand}.json`;
-      await getR2Bucket().put(key, JSON.stringify(record), {
-        httpMetadata: { contentType: "application/json; charset=utf-8" },
-      });
+      await cfStorePut(key, JSON.stringify(record));
     } else {
       await mkdir(TELEMETRY_DIR, { recursive: true });
       const filePath = path.join(TELEMETRY_DIR, `${date}.ndjson`);
@@ -160,18 +146,17 @@ export async function summarizeTelemetry(days = 7): Promise<{
     .slice(0, 10);
 
   if (usesR2Storage()) {
-    const bucket = getR2Bucket();
     const dates: string[] = [];
     for (let i = 0; i < clampedDays; i++) {
       dates.push(formatDateKey(Date.now() - i * 24 * 60 * 60 * 1000));
     }
     for (const date of dates) {
-      const listed = await bucket.list({ prefix: `telemetry/${date}/`, limit: 500 });
-      for (const obj of listed.objects) {
-        const item = await bucket.get(obj.key);
+      const keys = await cfStoreListKeys(`telemetry/${date}/`, 500);
+      for (const key of keys) {
+        const item = await cfStoreGet(key);
         if (!item) continue;
         try {
-          records.push(JSON.parse(await item.text()) as TelemetryRecord);
+          records.push(JSON.parse(item.text) as TelemetryRecord);
         } catch {
           // ignore malformed entry
         }

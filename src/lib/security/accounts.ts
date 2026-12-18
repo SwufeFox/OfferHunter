@@ -1,7 +1,7 @@
 import { createHash, createHmac, randomBytes, scryptSync, timingSafeEqual } from "node:crypto";
-import { getCloudflareContext } from "@opennextjs/cloudflare";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { cfStoreGet, cfStorePut } from "@/lib/storage/cf-store";
 import { usesR2Storage } from "@/lib/storage/db";
 import {
   buildCookieString,
@@ -36,18 +36,7 @@ export interface PublicAccount {
   createdAt: number;
 }
 
-interface R2AccountBucket {
-  get(key: string): Promise<{ text(): Promise<string> } | null>;
-  put(key: string, value: string, options?: { httpMetadata?: { contentType?: string } }): Promise<unknown>;
-}
-
 const ACCOUNTS_DIR = path.join(process.cwd(), ".offerhunt-data", "accounts");
-
-function getR2Bucket(): R2AccountBucket {
-  const env = getCloudflareContext().env as unknown as { STORE_BUCKET?: R2AccountBucket };
-  if (!env.STORE_BUCKET) throw new Error("STORE_BUCKET 缺失");
-  return env.STORE_BUCKET;
-}
 
 function getSigningSecret(): string {
   return (
@@ -93,10 +82,10 @@ function verifySignedToken(token: string | undefined): string | null {
 
 async function readJsonFile<T>(relKey: string): Promise<T | null> {
   if (usesR2Storage()) {
-    const obj = await getR2Bucket().get(`accounts/${relKey}`);
+    const obj = await cfStoreGet(`accounts/${relKey}`);
     if (!obj) return null;
     try {
-      return JSON.parse(await obj.text()) as T;
+      return JSON.parse(obj.text) as T;
     } catch {
       return null;
     }
@@ -112,9 +101,7 @@ async function readJsonFile<T>(relKey: string): Promise<T | null> {
 async function writeJsonFile(relKey: string, value: unknown): Promise<void> {
   const raw = JSON.stringify(value);
   if (usesR2Storage()) {
-    await getR2Bucket().put(`accounts/${relKey}`, raw, {
-      httpMetadata: { contentType: "application/json; charset=utf-8" },
-    });
+    await cfStorePut(`accounts/${relKey}`, raw);
     return;
   }
   const fullPath = path.join(ACCOUNTS_DIR, relKey);

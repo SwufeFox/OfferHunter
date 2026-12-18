@@ -1,6 +1,6 @@
-import { getCloudflareContext } from "@opennextjs/cloudflare";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { cfStoreGet, cfStorePut } from "@/lib/storage/cf-store";
 import { usesR2Storage } from "@/lib/storage/db";
 
 export interface BetaBudgetSnapshot {
@@ -48,11 +48,6 @@ interface BudgetState {
   pendingCompletionTokens: number;
   lastSyncedAt: number;
   syncing: Promise<void> | null;
-}
-
-interface R2BudgetBucket {
-  get(key: string): Promise<{ text(): Promise<string> } | null>;
-  put(key: string, value: string, options?: { httpMetadata?: { contentType?: string } }): Promise<unknown>;
 }
 
 const BUDGET_FILE = path.join(process.cwd(), ".offerhunt-data", "beta-budget.json");
@@ -106,18 +101,12 @@ function getTokenRatesPerMillion(): { input: number; cachedInput: number; output
   };
 }
 
-function getR2Bucket(): R2BudgetBucket {
-  const env = getCloudflareContext().env as unknown as { STORE_BUCKET?: R2BudgetBucket };
-  if (!env.STORE_BUCKET) throw new Error("STORE_BUCKET 缺失");
-  return env.STORE_BUCKET;
-}
-
 async function readRemoteBudget(): Promise<PersistedBudget | null> {
   try {
     let raw: string | null = null;
     if (usesR2Storage()) {
-      const obj = await getR2Bucket().get(R2_BUDGET_KEY);
-      raw = obj ? await obj.text() : null;
+      const obj = await cfStoreGet(R2_BUDGET_KEY);
+      raw = obj ? obj.text : null;
     } else {
       raw = await readFile(BUDGET_FILE, "utf-8");
     }
@@ -140,9 +129,7 @@ async function writeRemoteBudget(data: PersistedBudget): Promise<void> {
   const body = JSON.stringify(data);
   try {
     if (usesR2Storage()) {
-      await getR2Bucket().put(R2_BUDGET_KEY, body, {
-        httpMetadata: { contentType: "application/json; charset=utf-8" },
-      });
+      await cfStorePut(R2_BUDGET_KEY, body);
     } else {
       await mkdir(path.dirname(BUDGET_FILE), { recursive: true });
       await writeFile(BUDGET_FILE, body, "utf-8");
