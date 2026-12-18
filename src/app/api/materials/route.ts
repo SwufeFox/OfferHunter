@@ -1,6 +1,4 @@
 import { NextResponse } from "next/server";
-import mammoth from "mammoth";
-import { extractText } from "unpdf";
 import { guardApiRequest } from "@/lib/security/access";
 import { readStore, updateStore, type MaterialFormat, type MaterialItem } from "@/lib/storage/db";
 import { storeResponse } from "@/lib/storage/store-http";
@@ -158,16 +156,8 @@ async function parseFileContent(
     }
   }
 
-  if (format === "pdf") {
-    const result = await extractText(new Uint8Array(buf), { mergePages: true });
-    return {
-      text: (Array.isArray(result.text) ? result.text.join("\n") : String(result.text ?? "")).trim(),
-    };
-  }
-
-  if (format === "docx") {
-    const result = await mammoth.extractRawText({ buffer: Buffer.from(buf) });
-    return { text: (result.value ?? "").trim() };
+  if (format === "pdf" || format === "docx") {
+    throw new Error("PDF/DOCX 现已在浏览器端本地解析，请通过网页端上传或直接粘贴文本");
   }
 
   const text = new TextDecoder("utf-8").decode(buf);
@@ -272,13 +262,17 @@ export async function POST(req: Request) {
     return storeResponse({ workspaceId: wid, session: guard.session, request: req, db });
   }
 
-  // Case 2: Multi-file upload (PDF, DOCX, Images, MD, TXT, RTF, CSV, JSON, TEX, HTML, YAML, XML...)
+  // Case 2: Multi-file upload (browser-pre-extracted PDF/DOCX + direct Images, MD, TXT, RTF, CSV, JSON, TEX, HTML, YAML, XML...)
   const formData = await req.formData();
   const files = formData.getAll("files").filter((f): f is File => f instanceof File);
-  if (files.length === 0) {
+  const preExtractedRaw = formData
+    .getAll("preExtracted")
+    .filter((v): v is string => typeof v === "string" && v.trim().length > 0);
+  const totalIncomingCount = files.length + preExtractedRaw.length;
+  if (totalIncomingCount === 0) {
     return NextResponse.json({ error: "请选择至少一个文件" }, { status: 400 });
   }
-  if (files.length > maxFilesPerUpload) {
+  if (totalIncomingCount > maxFilesPerUpload) {
     return NextResponse.json(
       { error: `当前 ${guard.tierConfig.name} 档位单次最多上传 ${maxFilesPerUpload} 个文件。` },
       { status: 400 },
@@ -306,7 +300,49 @@ export async function POST(req: Request) {
   const errors: string[] = [];
   let detectedAvatarUrl: string | undefined;
 
-  for (const file of files.slice(0, availableSlots)) {
+  for (const rawJson of preExtractedRaw) {
+    if (parsedItems.length >= availableSlots) break;
+    try {
+      const payload = JSON.parse(rawJson) as {
+        name?: string;
+        format?: string;
+        sizeBytes?: number;
+        text?: string;
+      };
+      const format = payload.format === "pdf" || payload.format === "docx" ? payload.format : null;
+      const name = String(payload.name ?? "").trim().slice(0, 120) || `文档.${format ?? "pdf"}`;
+      const text = String(payload.text ?? "").trim();
+      const sizeBytes = Math.max(0, Math.floor(Number(payload.sizeBytes) || Buffer.byteLength(text, "utf-8")));
+      if (!format) {
+        errors.push(`${name}: 不支持的预解析格式`);
+        continue;
+      }
+      if (sizeBytes > maxFileBytes) {
+        errors.push(
+          `${name} 超过当前 ${guard.tierConfig.name} 档位单文件 ${Math.round(maxFileBytes / 1024 / 1024)} MB 限制`,
+        );
+        continue;
+      }
+      if (!text) {
+        errors.push(`${name} 未提取到可读文字`);
+        continue;
+      }
+      parsedItems.push({
+        id: `mat-${now}-${Math.random().toString(36).slice(2, 6)}`,
+        name,
+        format,
+        sizeBytes,
+        extractedText: text.slice(0, 30_000),
+        enabled: true,
+        addedAt: now,
+      });
+    } catch {
+      errors.push("预解析文档数据格式无效");
+    }
+  }
+
+  const remainingFileSlots = Math.max(0, availableSlots - parsedItems.length);
+  for (const file of files.slice(0, remainingFileSlots)) {
     if (file.size === 0) {
       errors.push(`${file.name} 为空文件`);
       continue;
@@ -352,7 +388,7 @@ export async function POST(req: Request) {
     }
   }
 
-  if (files.length > availableSlots) {
+  if (totalIncomingCount > availableSlots) {
     errors.push(`素材库剩余空间仅可容纳 ${availableSlots} 份，其余文件未导入`);
   }
 
@@ -360,7 +396,7 @@ export async function POST(req: Request) {
     await recordTelemetryEvent({
       workspaceId: wid,
       event: "material_uploaded",
-      meta: { ok: false, count: files.length },
+      meta: { ok: false, count: totalIncomingCount },
     });
     return NextResponse.json({ error: errors.join("；") || "文件解析失败" }, { status: 400 });
   }

@@ -811,6 +811,7 @@ export function ResumeBuilderView({
     if (!selected || aiEditing) return;
     const instruction = (customInstruction ?? aiEditPrompt).trim();
     if (!instruction) return;
+    const targetId = selected.id;
     setAiEditing(true);
     setAiEditError(null);
     try {
@@ -818,26 +819,94 @@ export function ResumeBuilderView({
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          resumeId: selected.id,
+          resumeId: targetId,
           instruction,
           currentMarkdown: activeMarkdown,
         }),
       });
-      const data = (await res.json().catch(() => ({}))) as {
-        store?: OfferHuntDatabase;
-        error?: string;
-      };
-      if (!res.ok || !data.store) {
-        setAiEditError(data.error || "AI 精修失败，请重试。");
+
+      const contentType = res.headers.get("content-type") ?? "";
+      if (!res.ok || !contentType.includes("text/event-stream") || !res.body) {
+        const data = (await res.json().catch(() => ({}))) as {
+          store?: OfferHuntDatabase;
+          error?: string;
+        };
+        if (!res.ok || !data.store) {
+          setAiEditError(data.error || "AI 精修失败，请重试。");
+          return;
+        }
+        onStoreUpdated(data.store);
+        setEditedById((prev) => {
+          const next = { ...prev };
+          delete next[targetId];
+          return next;
+        });
+        if (!customInstruction) setAiEditPrompt("");
         return;
       }
-      onStoreUpdated(data.store);
-      setEditedById((prev) => {
-        const next = { ...prev };
-        delete next[selected.id];
-        return next;
-      });
-      if (!customInstruction) setAiEditPrompt("");
+
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder();
+      let buf = "";
+      let liveRaw = "";
+      let currentEvent = "message";
+      let completed = false;
+
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buf += decoder.decode(value, { stream: true });
+        const lines = buf.split("\n");
+        buf = lines.pop() ?? "";
+
+        for (const rawLine of lines) {
+          const line = rawLine.trimEnd();
+          if (line.startsWith("event:")) {
+            currentEvent = line.slice(6).trim();
+          } else if (line.startsWith("data:")) {
+            const payloadStr = line.slice(5).trim();
+            if (!payloadStr) continue;
+            try {
+              const payload = JSON.parse(payloadStr) as {
+                text?: string;
+                store?: OfferHuntDatabase;
+                error?: string;
+              };
+              if (currentEvent === "delta" && payload.text) {
+                liveRaw += payload.text;
+                const cleaned = liveRaw
+                  .replace(/<think>[\s\S]*?(?:<\/think>|$)/gi, "")
+                  .replace(/^```(?:markdown|md)?\s*/i, "")
+                  .replace(/```$/i, "");
+                if (cleaned.trim()) {
+                  setEditedById((prev) => ({ ...prev, [targetId]: cleaned }));
+                }
+              } else if (currentEvent === "done" && payload.store) {
+                completed = true;
+                onStoreUpdated(payload.store);
+                setEditedById((prev) => {
+                  const next = { ...prev };
+                  delete next[targetId];
+                  return next;
+                });
+                if (!customInstruction) setAiEditPrompt("");
+              } else if (currentEvent === "error") {
+                setAiEditError(payload.error || "AI 精修失败，请重试。");
+              }
+            } catch {
+              // ignore malformed frame
+            }
+          }
+        }
+      }
+
+      if (!completed) {
+        setEditedById((prev) => {
+          const next = { ...prev };
+          delete next[targetId];
+          return next;
+        });
+      }
     } catch {
       setAiEditError("网络中断，AI 精修失败。");
     } finally {

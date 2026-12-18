@@ -3,6 +3,7 @@ import { AGENT_SKILLS } from "@/lib/agents/skills";
 import { forkOpenAIMessages } from "@/lib/llm-session";
 import { indexResumeSources, materialLimits } from "@/lib/resume-evidence";
 import { guardApiRequest } from "@/lib/security/access";
+import { recordBetaTokenUsage, type LlmUsagePayload } from "@/lib/security/beta-budget";
 import { readStore, updateStore } from "@/lib/storage/db";
 import { storeResponse } from "@/lib/storage/store-http";
 import {
@@ -143,7 +144,9 @@ export async function POST(req: Request) {
 
   const data = (await upstream.json()) as {
     choices?: Array<{ message?: { content?: string } }>;
+    usage?: LlmUsagePayload;
   };
+  recordBetaTokenUsage(data.usage);
   const raw = (data.choices?.[0]?.message?.content ?? "")
     .replace(/<think>[\s\S]*?<\/think>/gi, "")
     .trim();

@@ -13,6 +13,7 @@ import {
   Loader2,
   Check,
 } from "lucide-react";
+import { buildMaterialsFormData } from "@/lib/client/extract-material";
 import { streamPostSse } from "@/lib/sse";
 import type { MentorMessage, OfferHuntDatabase, ProfileExperience } from "@/lib/storage/db";
 import { trackEvent } from "@/lib/telemetry/client";
@@ -378,17 +379,27 @@ export function ProfileMentorView({
     const list = Array.from(files);
     if (list.length === 0) return;
     setError(null);
-    const form = new FormData();
-    list.forEach((f) => form.append("files", f));
     setUploading(true);
     try {
-      const res = await fetch("/api/materials", { method: "POST", body: form });
+      const prepared = await buildMaterialsFormData(list);
+      if (!prepared.hasItems) {
+        setError(prepared.clientErrors.join("；") || "文件解析失败");
+        return;
+      }
+      const res = await fetch("/api/materials", { method: "POST", body: prepared.formData });
       const data = await res.json();
       if (!res.ok) {
         setError(data.error || "上传失败");
         return;
       }
       onStoreUpdated(data as OfferHuntDatabase);
+      const warnings = [
+        ...prepared.clientErrors,
+        ...(Array.isArray(data.warnings) ? (data.warnings as string[]) : []),
+      ];
+      if (warnings.length > 0) {
+        setError(warnings.join("；"));
+      }
       setLeftTab("materials");
       setShowReview(false);
     } catch {

@@ -3,11 +3,16 @@ import type { VerifiableLinkAudit } from "@/lib/types";
 const USER_AGENT =
   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 
-async function fetchWithTimeout(url: string, timeoutMs = 6500): Promise<Response> {
+async function fetchWithTimeout(
+  url: string,
+  timeoutMs = 6500,
+  method: "GET" | "HEAD" = "GET",
+): Promise<Response> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
     return await fetch(url, {
+      method,
       headers: {
         "User-Agent": USER_AGENT,
         Accept: "text/html,application/json;q=0.9,*/*;q=0.8",
@@ -76,22 +81,29 @@ export async function auditUrlsAccessibility(urls: string[]): Promise<Verifiable
       }
 
       try {
-        const res = await fetchWithTimeout(url, 5000);
-        if (res.ok) {
+        let res = await fetchWithTimeout(url, 4500, "HEAD");
+        if (res.status === 405 || res.status === 403 || res.status === 501) {
+          void res.body?.cancel().catch(() => undefined);
+          res = await fetchWithTimeout(url, 4500, "GET");
+        }
+        const status = res.status;
+        const ok = res.ok;
+        void res.body?.cancel().catch(() => undefined);
+        if (ok) {
           return {
             url,
             label,
             status: "reachable",
-            httpStatus: res.status,
-            note: `公开可访问（HTTP ${res.status}），招聘方可直接核验。`,
+            httpStatus: status,
+            note: `公开可访问（HTTP ${status}），招聘方可直接核验。`,
           };
         }
         return {
           url,
           label,
           status: "unreachable",
-          httpStatus: res.status,
-          note: `返回 HTTP ${res.status}，请确认仓库/站点是否已设为公开或链接拼写有误。`,
+          httpStatus: status,
+          note: `返回 HTTP ${status}，请确认仓库/站点是否已设为公开或链接拼写有误。`,
         };
       } catch (err) {
         return {
@@ -3278,6 +3290,20 @@ async function enrichShortPostingSnippets(offers: RawWebOffer[]): Promise<RawWeb
   return offers;
 }
 
+const LIVE_FEED_CACHE_TTL_MS = 5 * 60 * 1000;
+const LIVE_FEED_CACHE_MAX = 64;
+
+interface CachedLiveFeed {
+  expiresAt: number;
+  offers: RawWebOffer[];
+}
+
+function getLiveFeedCache(): Map<string, CachedLiveFeed> {
+  const g = globalThis as unknown as { __offerhuntLiveFeedCache?: Map<string, CachedLiveFeed> };
+  if (!g.__offerhuntLiveFeedCache) g.__offerhuntLiveFeedCache = new Map();
+  return g.__offerhuntLiveFeedCache;
+}
+
 export async function searchInternetOffers(params: {
   query: string;
   targetCompanies?: string[];
@@ -3351,62 +3377,83 @@ export async function searchInternetOffers(params: {
   if (process.env.TAVILY_API_KEY?.trim()) sourcesTried.push("tavily.com/search");
   if (process.env.SEARXNG_URL?.trim()) sourcesTried.push("searxng/meta-search");
 
-  const [
-    nowcoder,
-    xiaohongshu,
-    kuaishou,
-    tencent,
-    v2ex,
-    eleduck,
-    primaryRemotive,
-    arbeitnow,
-    remoteok,
-    jobicy,
-    himalayas,
-    wwr,
-    greenhouse,
-    tavily,
-    searxng,
-  ] = await Promise.all([
-    fetchNowcoderJobOffers(plan.originalQuery, fetchLimit),
-    scale === "startup" ? Promise.resolve([]) : fetchXiaohongshuJobOffers(plan.originalQuery, fetchLimit),
-    scale === "startup" ? Promise.resolve([]) : fetchKuaishouJobOffers(plan.originalQuery, fetchLimit),
-    scale === "startup" ? Promise.resolve([]) : fetchTencentJobOffers(plan.originalQuery, fetchLimit),
-    fetchV2exJobOffers(plan.filterTerms, fetchLimit),
-    fetchEleduckJobOffers(plan.filterTerms, fetchLimit),
-    fetchRemotiveOffers(plan.englishQueries[0] ?? plan.originalQuery, plan.filterTerms, fetchLimit),
-    fetchArbeitnowOffers(plan.filterTerms, fetchLimit),
-    fetchRemoteOkOffers(plan.filterTerms, fetchLimit),
-    fetchJobicyOffers(plan.filterTerms, fetchLimit),
-    fetchHimalayasOffers(plan.filterTerms, fetchLimit),
-    fetchWwrOffers(plan.filterTerms, fetchLimit),
-    fetchGreenhouseOffers(plan.filterTerms, fetchLimit, scale),
-    fetchTavilyOffers(plan.originalQuery, fetchLimit),
-    fetchSearxngOffers(plan.originalQuery, fetchLimit),
-  ]);
-  const remotive =
-    primaryRemotive.length > 0 || !plan.englishQueries[1]
-      ? primaryRemotive
-      : await fetchRemotiveOffers(plan.englishQueries[1], plan.filterTerms, fetchLimit, 3500);
-
   const allowedSizes =
     scale === "startup" ? ["早期创业", "精品小厂"] : scale === "bigtech" ? ["独角兽", "大厂"] : null;
-  const domesticLive = [...nowcoder, ...xiaohongshu, ...kuaishou, ...tencent, ...v2ex, ...eleduck];
-  const globalLive = [
-    ...tavily,
-    ...searxng,
-    ...remotive,
-    ...arbeitnow,
-    ...remoteok,
-    ...jobicy,
-    ...himalayas,
-    ...wwr,
-    ...greenhouse,
-  ];
-  const isChineseQuery = /[\u4e00-\u9fa5]/.test(plan.originalQuery);
-  const liveOffers = (isChineseQuery ? [...domesticLive, ...globalLive] : [...globalLive, ...domesticLive])
-    .map(withKnownCompanySize)
-    .filter((offer) => !allowedSizes || !offer.companySize || allowedSizes.includes(offer.companySize));
+  const feedCacheKey = `${plan.originalQuery.trim().toLowerCase()}|${scale}`;
+  const feedCache = getLiveFeedCache();
+  const cachedFeed = feedCache.get(feedCacheKey);
+  let liveOffers: RawWebOffer[];
+
+  if (cachedFeed && cachedFeed.expiresAt > Date.now()) {
+    liveOffers = cachedFeed.offers;
+    sourcesTried.push("edge-cache-hit");
+  } else {
+    const [
+      nowcoder,
+      xiaohongshu,
+      kuaishou,
+      tencent,
+      v2ex,
+      eleduck,
+      primaryRemotive,
+      arbeitnow,
+      remoteok,
+      jobicy,
+      himalayas,
+      wwr,
+      greenhouse,
+      tavily,
+      searxng,
+    ] = await Promise.all([
+      fetchNowcoderJobOffers(plan.originalQuery, fetchLimit),
+      scale === "startup" ? Promise.resolve([]) : fetchXiaohongshuJobOffers(plan.originalQuery, fetchLimit),
+      scale === "startup" ? Promise.resolve([]) : fetchKuaishouJobOffers(plan.originalQuery, fetchLimit),
+      scale === "startup" ? Promise.resolve([]) : fetchTencentJobOffers(plan.originalQuery, fetchLimit),
+      fetchV2exJobOffers(plan.filterTerms, fetchLimit),
+      fetchEleduckJobOffers(plan.filterTerms, fetchLimit),
+      fetchRemotiveOffers(plan.englishQueries[0] ?? plan.originalQuery, plan.filterTerms, fetchLimit),
+      fetchArbeitnowOffers(plan.filterTerms, fetchLimit),
+      fetchRemoteOkOffers(plan.filterTerms, fetchLimit),
+      fetchJobicyOffers(plan.filterTerms, fetchLimit),
+      fetchHimalayasOffers(plan.filterTerms, fetchLimit),
+      fetchWwrOffers(plan.filterTerms, fetchLimit),
+      fetchGreenhouseOffers(plan.filterTerms, fetchLimit, scale),
+      fetchTavilyOffers(plan.originalQuery, fetchLimit),
+      fetchSearxngOffers(plan.originalQuery, fetchLimit),
+    ]);
+    const remotive =
+      primaryRemotive.length > 0 || !plan.englishQueries[1]
+        ? primaryRemotive
+        : await fetchRemotiveOffers(plan.englishQueries[1], plan.filterTerms, fetchLimit, 3500);
+
+    const domesticLive = [...nowcoder, ...xiaohongshu, ...kuaishou, ...tencent, ...v2ex, ...eleduck];
+    const globalLive = [
+      ...tavily,
+      ...searxng,
+      ...remotive,
+      ...arbeitnow,
+      ...remoteok,
+      ...jobicy,
+      ...himalayas,
+      ...wwr,
+      ...greenhouse,
+    ];
+    const isChineseQuery = /[\u4e00-\u9fa5]/.test(plan.originalQuery);
+    liveOffers = (isChineseQuery ? [...domesticLive, ...globalLive] : [...globalLive, ...domesticLive])
+      .map(withKnownCompanySize)
+      .filter((offer) => !allowedSizes || !offer.companySize || allowedSizes.includes(offer.companySize));
+
+    if (liveOffers.length > 0) {
+      if (feedCache.size >= LIVE_FEED_CACHE_MAX) {
+        const oldestKey = feedCache.keys().next().value;
+        if (oldestKey) feedCache.delete(oldestKey);
+      }
+      feedCache.set(feedCacheKey, {
+        expiresAt: Date.now() + LIVE_FEED_CACHE_TTL_MS,
+        offers: liveOffers,
+      });
+    }
+  }
 
   const indie = scale === "bigtech" ? [] : buildStartupIndieTargets(plan, limit, salt, excludeCompanies);
   const large = scale === "startup" ? [] : buildHighSignalTargets(plan, limit, salt, excludeCompanies);

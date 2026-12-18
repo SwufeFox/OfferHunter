@@ -4,6 +4,7 @@ import { forkOpenAIMessages } from "@/lib/llm-session";
 import { indexResumeSources, materialLimits } from "@/lib/resume-evidence";
 import { buildResumeDocumentHtml } from "@/lib/resume-html";
 import { guardApiRequest } from "@/lib/security/access";
+import { recordBetaTokenUsage, type LlmUsagePayload } from "@/lib/security/beta-budget";
 import { readStore, updateStore } from "@/lib/storage/db";
 
 export const runtime = "nodejs";
@@ -19,6 +20,13 @@ ${AGENT_SKILLS.CURATION}
 底线：
 1. 只做用户指令要求的调整（如精简篇幅、强化技术深度、转译为产品/业务视角、改写为地道英文、调整某段项目等），保留未要求改动部分的真实事实与原始分工。
 2. 严禁虚构经历、指标或链接。`;
+
+function cleanResumeMarkdown(raw: string): string {
+  let nextMd = raw.replace(/<think>[\s\S]*?<\/think>/gi, "").trim();
+  const fenced = nextMd.match(/^```(?:markdown|md)?\s*([\s\S]*?)```$/i);
+  if (fenced?.[1]) nextMd = fenced[1].trim();
+  return nextMd;
+}
 
 export async function POST(req: Request) {
   const access = guardApiRequest(req, { rateLimit: "ai" });
@@ -60,76 +68,130 @@ export async function POST(req: Request) {
     `当前简历 Markdown：\n${baseMd}`,
   ].join("\n\n");
 
-  const upstream = await fetch(`${baseUrl}/chat/completions`, {
-    method: "POST",
-    signal: req.signal,
-    headers: {
-      "Content-Type": "application/json",
-      Authorization: `Bearer ${apiKey}`,
-    },
-    body: JSON.stringify({
-      model: modelId,
-      temperature: 0.25,
-      max_tokens: maxTokens,
-      messages: forkOpenAIMessages(db, childPrompt),
-    }),
-  });
+  const encoder = new TextEncoder();
+  const stream = new ReadableStream<Uint8Array>({
+    async start(controller) {
+      const send = (event: string, data: unknown) => {
+        try {
+          controller.enqueue(encoder.encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`));
+        } catch {
+          // stream closed
+        }
+      };
 
-  if (!upstream.ok) {
-    return NextResponse.json(
-      { error: `AI 精修失败（HTTP ${upstream.status}），请重试。` },
-      { status: 502 },
-    );
-  }
+      try {
+        const upstream = await fetch(`${baseUrl}/chat/completions`, {
+          method: "POST",
+          signal: req.signal,
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${apiKey}`,
+          },
+          body: JSON.stringify({
+            model: modelId,
+            stream: true,
+            stream_options: { include_usage: true },
+            temperature: 0.25,
+            max_tokens: maxTokens,
+            messages: forkOpenAIMessages(db, childPrompt),
+          }),
+        });
 
-  const data = (await upstream.json()) as {
-    choices?: Array<{ message?: { content?: string } }>;
-  };
-  let nextMd = (data.choices?.[0]?.message?.content ?? "")
-    .replace(/<think>[\s\S]*?<\/think>/gi, "")
-    .trim();
-  const fenced = nextMd.match(/^```(?:markdown|md)?\s*([\s\S]*?)```$/i);
-  if (fenced?.[1]) nextMd = fenced[1].trim();
+        if (!upstream.ok || !upstream.body) {
+          send("error", { error: `AI 精修失败（HTTP ${upstream.status}），请重试。` });
+          return;
+        }
 
-  if (!nextMd || nextMd.length < 60) {
-    return NextResponse.json({ error: "模型未返回有效简历正文，请重试。" }, { status: 422 });
-  }
+        const reader = upstream.body.getReader();
+        const decoder = new TextDecoder();
+        let sseBuf = "";
+        let fullText = "";
 
-  const evidence = indexResumeSources(db, materialLimits.builder).snapshot(nextMd);
-  const now = Date.now();
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          sseBuf += decoder.decode(value, { stream: true });
+          const lines = sseBuf.split("\n");
+          sseBuf = lines.pop() ?? "";
 
-  const updated = await updateStore(wid, (draft) => {
-    const target = draft.generatedResumes.find((r) => r.id === resumeId);
-    if (!target) return;
-    target.markdown = nextMd;
-    target.evidence = evidence;
-    target.syncedProfileAt = draft.profile.updatedAt;
-    target.html = buildResumeDocumentHtml(nextMd, {
-      title: `${target.targetRole} - 定制简历`,
-      avatarUrl: draft.profile.avatarUrl,
-      customCss: target.customCss,
-    });
-    // Bidirectional sync back to linked offer in 投递
-    if (target.sourceOfferId) {
-      const linkedOffer = draft.offers.find((o) => o.id === target.sourceOfferId);
-      if (linkedOffer) {
-        linkedOffer.tailoredResume.markdown = nextMd;
-        linkedOffer.tailoredResume.html = target.html;
-        linkedOffer.evidence = evidence;
-        linkedOffer.updatedAt = now;
-        linkedOffer.syncedProfileAt = draft.profile.updatedAt;
+          for (const rawLine of lines) {
+            const line = rawLine.trim();
+            if (!line.startsWith("data:")) continue;
+            const payload = line.slice(5).trim();
+            if (!payload || payload === "[DONE]") continue;
+            try {
+              const json = JSON.parse(payload) as {
+                choices?: Array<{ delta?: { content?: string } }>;
+                usage?: LlmUsagePayload;
+              };
+              if (json.usage) recordBetaTokenUsage(json.usage);
+              const delta = json.choices?.[0]?.delta?.content;
+              if (delta) {
+                fullText += delta;
+                send("delta", { text: delta });
+              }
+            } catch {
+              // ignore partial chunk
+            }
+          }
+        }
+
+        const nextMd = cleanResumeMarkdown(fullText);
+        if (!nextMd || nextMd.length < 60) {
+          send("error", { error: "模型未返回有效简历正文，请重试。" });
+          return;
+        }
+
+        const evidence = indexResumeSources(db, materialLimits.builder).snapshot(nextMd);
+        const now = Date.now();
+
+        const updated = await updateStore(wid, (draft) => {
+          const target = draft.generatedResumes.find((r) => r.id === resumeId);
+          if (!target) return;
+          target.markdown = nextMd;
+          target.evidence = evidence;
+          target.syncedProfileAt = draft.profile.updatedAt;
+          target.html = buildResumeDocumentHtml(nextMd, {
+            title: `${target.targetRole} - 定制简历`,
+            avatarUrl: draft.profile.avatarUrl,
+            customCss: target.customCss,
+          });
+          // Bidirectional sync back to linked offer in 投递
+          if (target.sourceOfferId) {
+            const linkedOffer = draft.offers.find((o) => o.id === target.sourceOfferId);
+            if (linkedOffer) {
+              linkedOffer.tailoredResume.markdown = nextMd;
+              linkedOffer.tailoredResume.html = target.html;
+              linkedOffer.evidence = evidence;
+              linkedOffer.updatedAt = now;
+              linkedOffer.syncedProfileAt = draft.profile.updatedAt;
+            }
+          }
+          // Feed concise editing preference back to profile
+          const pref = `简历精修偏好：${instruction.slice(0, 50)}`;
+          const prev = (draft.profile.preferences ?? []).filter((p) => p !== pref);
+          draft.profile.preferences = [...prev, pref].slice(-12);
+        });
+
+        send("done", { store: updated, markdown: nextMd });
+      } catch (err) {
+        const message = err instanceof Error ? err.message : "AI 精修中断，请重试。";
+        send("error", { error: message });
+      } finally {
+        try {
+          controller.close();
+        } catch {
+          // already closed
+        }
       }
-    }
-    // Feed concise editing preference back to profile
-    const pref = `简历精修偏好：${instruction.slice(0, 50)}`;
-    const prev = (draft.profile.preferences ?? []).filter((p) => p !== pref);
-    draft.profile.preferences = [...prev, pref].slice(-12);
+    },
   });
 
-  const res = NextResponse.json(
-    { store: updated, markdown: nextMd },
-    { headers: { "Cache-Control": "private, no-store" } },
-  );
-  if (access.workspaceCookie) res.headers.append("Set-Cookie", access.workspaceCookie);
-  return res;
+  const headers = new Headers({
+    "Content-Type": "text/event-stream; charset=utf-8",
+    "Cache-Control": "private, no-cache, no-transform",
+    Connection: "keep-alive",
+  });
+  if (access.workspaceCookie) headers.append("Set-Cookie", access.workspaceCookie);
+  return new Response(stream, { headers });
 }

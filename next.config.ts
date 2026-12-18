@@ -4,11 +4,20 @@ const nextConfig: NextConfig = {
   serverExternalPackages: [
     "@earendil-works/pi-ai",
     "@earendil-works/pi-agent-core",
-    "unpdf",
-    "mammoth",
     "playwright-core",
     "sharp",
   ],
+  webpack: (config, { isServer }) => {
+    if (isServer) {
+      config.resolve = config.resolve || {};
+      config.resolve.alias = {
+        ...(config.resolve.alias || {}),
+        unpdf: false,
+        mammoth: false,
+      };
+    }
+    return config;
+  },
 };
 
 export default nextConfig;

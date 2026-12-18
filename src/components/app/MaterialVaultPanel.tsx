@@ -2,6 +2,7 @@
 
 import { useRef, useState } from "react";
 import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
+import { buildMaterialsFormData } from "@/lib/client/extract-material";
 import type { MaterialFormat, MaterialItem, OfferHuntDatabase } from "@/lib/storage/db";
 
 interface MaterialVaultPanelProps {
@@ -76,16 +77,23 @@ export function MaterialVaultPanel({
     setUploading(true);
     setError(null);
     try {
-      const form = new FormData();
-      for (const f of files) form.append("files", f);
-      const res = await fetch("/api/materials", { method: "POST", body: form });
+      const prepared = await buildMaterialsFormData(files);
+      if (!prepared.hasItems) {
+        setError(prepared.clientErrors.join("；") || "文件解析失败");
+        return;
+      }
+      const res = await fetch("/api/materials", { method: "POST", body: prepared.formData });
       const data = await res.json();
       if (!res.ok) {
         setError(data.error || "导入失败，请稍后重试");
       } else {
         onStoreUpdated(data as OfferHuntDatabase);
-        if (Array.isArray(data.warnings) && data.warnings.length > 0) {
-          setError(data.warnings.join("；"));
+        const warnings = [
+          ...prepared.clientErrors,
+          ...(Array.isArray(data.warnings) ? (data.warnings as string[]) : []),
+        ];
+        if (warnings.length > 0) {
+          setError(warnings.join("；"));
         }
       }
     } catch {

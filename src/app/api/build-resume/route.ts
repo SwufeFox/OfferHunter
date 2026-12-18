@@ -6,6 +6,7 @@ import {
 import { AGENT_SKILLS } from "@/lib/agents/skills";
 import { forkOpenAIMessages } from "@/lib/llm-session";
 import { guardApiRequest } from "@/lib/security/access";
+import { recordBetaTokenUsage, type LlmUsagePayload } from "@/lib/security/beta-budget";
 import { readStore, updateStore } from "@/lib/storage/db";
 import { indexResumeSources, materialLimits } from "@/lib/resume-evidence";
 import { recordTelemetryEvent } from "@/lib/telemetry/events";
@@ -224,6 +225,7 @@ export async function POST(req: Request) {
           body: JSON.stringify({
             model: modelId,
             stream: true,
+            stream_options: { include_usage: true },
             max_tokens: maxTokens,
             temperature: 0.3,
             messages: forkOpenAIMessages(db, childPrompt),
@@ -254,7 +256,9 @@ export async function POST(req: Request) {
             try {
               const json = JSON.parse(payload) as {
                 choices?: Array<{ delta?: { content?: string } }>;
+                usage?: LlmUsagePayload;
               };
+              if (json.usage) recordBetaTokenUsage(json.usage);
               const delta = json.choices?.[0]?.delta?.content;
               if (delta) {
                 fullText += delta;
