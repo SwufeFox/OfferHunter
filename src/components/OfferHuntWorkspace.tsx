@@ -9,6 +9,7 @@ import { ResumeEvidence } from "@/components/app/ResumeEvidence";
 import { WebsiteStyle } from "@/components/app/WebsiteStyle";
 import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
 import { AgentStageTimeline, type AgentStageItem } from "@/components/ui/AgentStageTimeline";
+import { DinoRunnerGame } from "@/components/ui/DinoRunnerGame";
 import { TactileStepSlider, type StepSliderOption } from "@/components/ui/TactileStepSlider";
 import {
   buildMailtoUrl,
@@ -142,6 +143,8 @@ export function OfferHuntWorkspace({
   const isUltra = userTier === "ultra";
   const [running, setRunning] = useState(false);
   const [tailoringIds, setTailoringIds] = useState<string[]>([]);
+  const [tailorProgress, setTailorProgress] = useState<Record<string, string>>({});
+  const [tailorElapsedSec, setTailorElapsedSec] = useState(0);
   const [elapsedSec, setElapsedSec] = useState(0);
   const [traceSteps, setTraceSteps] = useState<ProgressStepEvent[]>([]);
   const [query, setQuery] = useState(
@@ -178,6 +181,15 @@ export function OfferHuntWorkspace({
     const timer = setInterval(() => setElapsedSec((s) => s + 1), 1000);
     return () => clearInterval(timer);
   }, [running]);
+
+  useEffect(() => {
+    if (tailoringIds.length === 0) {
+      setTailorElapsedSec(0);
+      return;
+    }
+    const timer = setInterval(() => setTailorElapsedSec((s) => s + 1), 1000);
+    return () => clearInterval(timer);
+  }, [tailoringIds.length]);
 
   const handleStopHunt = useCallback(() => {
     abortRef.current?.abort();
@@ -249,27 +261,42 @@ export function OfferHuntWorkspace({
     if (tailoringIds.includes(offerId)) return;
     setError(null);
     setTailoringIds((prev) => [...prev, offerId]);
+    setTailorProgress((prev) => ({ ...prev, [offerId]: "已锁定岗位，正在分析匹配度…" }));
     trackEvent("offer_tailor_started", {
       tier: userTier,
       readyCount: store.offers.filter((o) => o.packageReady !== false).length,
     });
     try {
-      const res = await fetch("/api/tailor-offer", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ offerId }),
-      });
-      const data = (await res.json().catch(() => ({}))) as OfferHuntDatabase & { error?: string };
-      if (!res.ok) {
-        setError(data.error || "定制生成失败，请重试。");
-        return;
-      }
-      onStoreUpdated(data);
-      trackEvent("offer_tailor_completed", { tier: userTier });
+      await streamPostSse<{ store: OfferHuntDatabase }>(
+        "/api/tailor-offer",
+        { offerId },
+        {
+          onTrace(ev) {
+            const step = ev as ProgressStepEvent;
+            if (step.label) {
+              setTailorProgress((prev) => ({ ...prev, [offerId]: step.label }));
+            }
+          },
+          onResult(data) {
+            if (data.store) {
+              onStoreUpdated(data.store);
+              trackEvent("offer_tailor_completed", { tier: userTier });
+            }
+          },
+          onError(msg) {
+            setError(msg || "定制生成失败，请重试。");
+          },
+        },
+      );
     } catch {
       setError("网络中断，定制生成失败。");
     } finally {
       setTailoringIds((prev) => prev.filter((id) => id !== offerId));
+      setTailorProgress((prev) => {
+        const next = { ...prev };
+        delete next[offerId];
+        return next;
+      });
     }
   }
 
@@ -426,12 +453,15 @@ export function OfferHuntWorkspace({
         ];
         const searchedQueries = [...new Set(scoutDone.map((s) => s.detail).filter((d): d is string => Boolean(d)))];
         return (
-          <AgentStageTimeline
-            stages={huntStages}
-            elapsedSec={elapsedSec}
-            queries={searchedQueries}
-            onStop={handleStopHunt}
-          />
+          <div>
+            <AgentStageTimeline
+              stages={huntStages}
+              elapsedSec={elapsedSec}
+              queries={searchedQueries}
+              onStop={handleStopHunt}
+            />
+            <DinoRunnerGame />
+          </div>
         );
       })()}
       {!offers.length ? (
@@ -491,7 +521,19 @@ export function OfferHuntWorkspace({
                       {offer.packageReady === false
                         ? tailoringIds.includes(offer.id)
                           ? "生成中…"
-                          : "待生成"
+                          : (
+                            <span
+                              className={
+                                offer.matchScore < 60
+                                  ? "text-amber-700"
+                                  : offer.matchScore >= 80
+                                    ? "text-emerald-700"
+                                    : ""
+                              }
+                            >
+                              {offer.matchScore}%
+                            </span>
+                          )
                         : stageLabel}
                     </span>
                   </div>
@@ -830,46 +872,90 @@ export function OfferHuntWorkspace({
               </div>
 
               {selectedOffer.packageReady === false ? (
-                <div className="rounded-[20px] border border-[var(--md-sys-color-outline-variant)]/80 bg-[var(--md-sys-color-surface-container-low)]/55 p-6 text-center">
-                  <h3 className="text-base font-semibold text-[var(--md-sys-color-on-surface)]">
-                    已发现 {selectedOffer.company} · {selectedOffer.role}
-                  </h3>
-                  {selectedOffer.jdHighlights[0] && (
-                    <p className="mx-auto mt-2 max-w-lg text-xs leading-relaxed text-[var(--md-sys-color-on-surface-variant)]">
-                      {selectedOffer.jdHighlights[0]}
-                    </p>
-                  )}
-                  <div className="mt-5 flex flex-wrap items-center justify-center gap-2.5">
-                    <button
-                      type="button"
-                      disabled={
-                        tailoringIds.includes(selectedOffer.id) ||
-                        (!isUltra && tailoringIds.length > 0)
-                      }
-                      onClick={() => void handleTailorOffer(selectedOffer.id)}
-                      className="rounded-full bg-[var(--md-sys-color-primary)] px-5 py-2.5 text-sm font-medium text-white transition-opacity hover:opacity-90 disabled:opacity-50"
-                    >
-                      {tailoringIds.includes(selectedOffer.id)
-                        ? "正在定制简历与话术…"
-                        : !isUltra && tailoringIds.length > 0
-                          ? "请等待当前公司生成完成…"
-                          : "✨ 生成定制简历与打招呼"}
-                    </button>
-                    {isUltra && offers.filter((o) => o.packageReady === false).length > 1 && (
+                <div className="rounded-[20px] border border-[var(--md-sys-color-outline-variant)]/80 bg-[var(--md-sys-color-surface-container-low)]/55 p-5 sm:p-6">
+                  <div className="text-center">
+                    <div className="mb-2 inline-flex items-center gap-2 rounded-full bg-white px-3 py-1 text-xs font-medium shadow-2xs">
+                      <span
+                        className={
+                          selectedOffer.matchScore < 60
+                            ? "text-amber-700"
+                            : selectedOffer.matchScore >= 80
+                              ? "text-emerald-700"
+                              : "text-[var(--md-sys-color-on-surface)]"
+                        }
+                      >
+                        预估匹配度 {selectedOffer.matchScore}%
+                      </span>
+                      {selectedOffer.matchScore < 60 && (
+                        <span className="text-[11px] text-amber-700">· 跨方向，不建议优先投递</span>
+                      )}
+                    </div>
+                    <h3 className="text-base font-semibold text-[var(--md-sys-color-on-surface)]">
+                      {selectedOffer.company} · {selectedOffer.role}
+                    </h3>
+                    {selectedOffer.missingGaps[0] && (
+                      <p
+                        className={`mx-auto mt-2.5 max-w-lg rounded-xl px-3.5 py-2 text-left text-xs leading-relaxed ${
+                          selectedOffer.matchScore < 60
+                            ? "bg-amber-50 text-amber-900"
+                            : "bg-white/80 text-[var(--md-sys-color-on-surface-variant)]"
+                        }`}
+                      >
+                        主要缺口：{selectedOffer.missingGaps[0]}
+                      </p>
+                    )}
+                    {selectedOffer.jdHighlights[0] && (
+                      <p className="mx-auto mt-2 max-w-lg text-xs leading-relaxed text-[var(--md-sys-color-on-surface-variant)]">
+                        {selectedOffer.jdHighlights[0]}
+                      </p>
+                    )}
+                    <div className="mt-5 flex flex-wrap items-center justify-center gap-2.5">
                       <button
                         type="button"
-                        disabled={tailoringIds.length > 0}
-                        onClick={() => void handleTailorAllParallel()}
-                        className="rounded-full bg-[#0b0d17] px-4 py-2.5 text-xs font-semibold text-amber-200 hover:opacity-90 disabled:opacity-50"
+                        disabled={
+                          tailoringIds.includes(selectedOffer.id) ||
+                          (!isUltra && tailoringIds.length > 0)
+                        }
+                        onClick={() => void handleTailorOffer(selectedOffer.id)}
+                        className={`rounded-full px-5 py-2.5 text-sm font-medium transition-opacity hover:opacity-90 disabled:opacity-50 ${
+                          selectedOffer.matchScore < 60
+                            ? "border border-[var(--md-sys-color-outline)] bg-white text-[var(--md-sys-color-on-surface)]"
+                            : "bg-[var(--md-sys-color-primary)] text-white"
+                        }`}
                       >
-                        ⚡ Ultra 并发生成全部
+                        {tailoringIds.includes(selectedOffer.id)
+                          ? `定制中 ${tailorElapsedSec}s…`
+                          : !isUltra && tailoringIds.length > 0
+                            ? "等待当前公司完成…"
+                            : selectedOffer.matchScore < 60
+                              ? "仍要生成定制简历"
+                              : "生成定制简历与打招呼"}
                       </button>
-                    )}
+                      {isUltra && offers.filter((o) => o.packageReady === false).length > 1 && (
+                        <button
+                          type="button"
+                          disabled={tailoringIds.length > 0}
+                          onClick={() => void handleTailorAllParallel()}
+                          className="rounded-full bg-[#0b0d17] px-4 py-2.5 text-xs font-semibold text-amber-200 hover:opacity-90 disabled:opacity-50"
+                        >
+                          Ultra 并发生成全部
+                        </button>
+                      )}
+                    </div>
                   </div>
-                  {!isUltra && (
-                    <p className="mt-3 text-[11px] text-[var(--md-sys-color-on-surface-variant)]">
-                      {userTier.toUpperCase()} 档位需手动逐家生成（不可并发）；升级 Ultra 可自动猎取并并发生成全部
-                    </p>
+                  {tailoringIds.includes(selectedOffer.id) && (
+                    <div className="mx-auto mt-4 max-w-lg">
+                      <div className="flex items-center justify-between gap-2 rounded-xl bg-white px-3.5 py-2.5 text-xs">
+                        <span className="inline-flex items-center gap-2 text-[var(--md-sys-color-on-surface)]">
+                          <span className="size-2 animate-pulse rounded-full bg-[var(--md-sys-color-primary)]" />
+                          <span>{tailorProgress[selectedOffer.id] || "正在定制简历与打招呼话术…"}</span>
+                        </span>
+                        <span className="shrink-0 tabular-nums text-[var(--md-sys-color-on-surface-variant)]">
+                          {tailorElapsedSec}s
+                        </span>
+                      </div>
+                      <DinoRunnerGame />
+                    </div>
                   )}
                 </div>
               ) : detailTab === "resume" ? (

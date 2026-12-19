@@ -211,9 +211,9 @@ const ROLE_EXPANSION_RULES: Array<{
   },
   {
     domainKey: "ai_eng",
-    pattern: /ai\s*工程|算法|大模型|llm|agent|机器学习|深度学习|nlp|cv|rag|多模态/i,
-    englishQueries: ["AI engineer", "machine learning engineer"],
-    filterTerms: ["ai", "ml", "machine", "learning", "llm", "agent", "python", "nlp", "data"],
+    pattern: /ai\s*(?:工程|应用|开发|研发|实习)|算法|大模型|llm|agent|机器学习|深度学习|nlp|cv|rag|多模态|人工智能/i,
+    englishQueries: ["AI engineer", "AI software engineer", "machine learning engineer"],
+    filterTerms: ["ai", "ml", "machine", "learning", "llm", "agent", "python", "nlp", "engineer", "developer", "software"],
   },
   {
     domainKey: "fullstack",
@@ -3153,6 +3153,177 @@ async function fetchTencentJobOffers(query: string, limit: number): Promise<RawW
   }
 }
 
+async function fetchDeepSeekSearchOffers(
+  query: string,
+  limit: number,
+  scale: CompanyScale,
+): Promise<RawWebOffer[]> {
+  const apiKey = process.env.DEEPSEEK_API_KEY?.trim();
+  if (!apiKey) return [];
+  const baseHost = (process.env.DEEPSEEK_BASE_URL?.trim() || "https://api.deepseek.com")
+    .replace(/\/v1\/?$/i, "")
+    .replace(/\/+$/, "");
+  const endpoint = `${baseHost}/v1/tools/search`;
+  const isChinese = /[\u4e00-\u9fa5]/.test(query);
+
+  const channelQueries: Array<{ channel: string; q: string; count: number; priority: number }> = isChinese
+    ? [
+        {
+          channel: "BOSS直聘",
+          q: `site:zhipin.com/job_detail ${query} -site:cv.zhipin.com`,
+          count: 4,
+          priority: 3,
+        },
+        ...(scale === "startup"
+          ? []
+          : [
+              {
+                channel: "国内官方校招",
+                q: `(site:jobs.bytedance.com OR site:careers.tencent.com OR site:job.xiaohongshu.com OR site:nowcoder.com/jobs/detail OR site:shixiseng.com/intern) ${query}`,
+                count: 4,
+                priority: 3,
+              },
+            ]),
+        {
+          channel: "DeepSeek全网直招",
+          q: `${query} 招聘`,
+          count: 4,
+          priority: 2,
+        },
+      ]
+    : [
+        {
+          channel: "ATS直招",
+          q: `(site:boards.greenhouse.io OR site:jobs.ashbyhq.com OR site:jobs.lever.co OR site:wellfound.com/jobs) ${query}`,
+          count: 5,
+          priority: 3,
+        },
+        {
+          channel: "DeepSeek Web Search",
+          q: `${query} jobs hiring`,
+          count: 5,
+          priority: 2,
+        },
+      ];
+
+  type DsSearchResult = {
+    rerank_score?: number;
+    title?: string;
+    url?: string;
+    snippet?: string;
+    summary?: string;
+  };
+
+  async function runOne(ch: { channel: string; q: string; count: number; priority: number }) {
+    try {
+      const res = await fetch(endpoint, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${apiKey}`,
+        },
+        signal: AbortSignal.timeout(7500),
+        body: JSON.stringify({
+          query: ch.q,
+          count: ch.count,
+          ori_question: `查找正在招聘的「${query}」真实岗位`,
+        }),
+      });
+      if (!res.ok) return [] as Array<{ ch: typeof ch; item: DsSearchResult }>;
+      const data = (await res.json()) as { results?: DsSearchResult[] };
+      return (data.results ?? []).map((item) => ({ ch, item }));
+    } catch {
+      return [] as Array<{ ch: typeof ch; item: DsSearchResult }>;
+    }
+  }
+
+  const batches = await Promise.all(channelQueries.map(runOne));
+  const seenUrls = new Set<string>();
+  const out: RawWebOffer[] = [];
+
+  for (const batch of batches) {
+    for (const { ch, item } of batch) {
+      const rawUrl = (item.url ?? "").trim().replace(/#\d+$/, "");
+      const title = (item.title ?? "").trim();
+      if (!rawUrl || !/^https?:\/\//i.test(rawUrl)) continue;
+      if (/cv\.zhipin\.com|简历模板/i.test(`${rawUrl} ${title}`)) continue;
+      const normUrl = rawUrl.toLowerCase();
+      if (seenUrls.has(normUrl)) continue;
+      seenUrls.add(normUrl);
+
+      let hostname = "";
+      try {
+        hostname = new URL(rawUrl).hostname.replace(/^www\./, "");
+      } catch {
+        continue;
+      }
+
+      const snippet = (item.summary || item.snippet || "").replace(/\s+/g, " ").trim().slice(0, 420);
+      const isBoss = /zhipin\.com/i.test(hostname);
+      const isByte = /bytedance\.com/i.test(hostname);
+      const isTencent = /tencent\.com/i.test(hostname);
+      const isXhs = /xiaohongshu\.com/i.test(hostname);
+
+      const salaryMatch = title.match(/\d+\s*[-~]\s*\d+\s*(?:元\/天|k|K|万)/);
+      const salary = salaryMatch ? salaryMatch[0] : undefined;
+
+      let company = "";
+      let role = title;
+
+      if (isBoss) {
+        company = "BOSS直聘在招团队";
+        // If title is only salary (e.g. "200-250元/天"), derive a cleaner role label from snippet or query
+        if (!title || /^\d+\s*[-~]\s*\d+/.test(title)) {
+          const roleLine = snippet.match(/(?:职位名称|岗位|招聘)[:：\s]*([^\s，,。；;]{3,28})/)?.[1];
+          role = roleLine || `${query}（BOSS直聘）`;
+        }
+      } else if (isByte) {
+        company = "字节跳动 ByteDance";
+        const roleLine = snippet.match(/([^\s。；;]{2,24}(?:实习生|工程师|开发|算法|产品)[^\s。；;]{0,16})/)?.[1];
+        role = roleLine || query;
+      } else if (isTencent) {
+        company = "腾讯 Tencent";
+        role = title.replace(/腾讯.*招聘/g, "").trim() || query;
+      } else if (isXhs) {
+        company = "小红书 Xiaohongshu";
+        role = title.replace(/小红书.*招聘/g, "").trim() || query;
+      } else {
+        const parts = title.split(/\s*[|｜–—-]\s*/).map((p) => p.trim()).filter(Boolean);
+        if (parts.length >= 2) {
+          role = parts[0]!.slice(0, 64);
+          company = parts.at(-1)!.replace(/领英职位|The Muse|Accel Job Board/gi, "").trim().slice(0, 32) || hostname.split(".")[0] || "目标公司";
+        } else {
+          role = title.slice(0, 64) || query;
+          company = hostname.split(".")[0] || "目标公司";
+        }
+      }
+
+      const platformLabel = isBoss
+        ? "BOSS直聘 (DeepSeek Search)"
+        : detectPlatformLabel(rawUrl) || `DeepSeek Search (${hostname})`;
+
+      out.push({
+        company,
+        role: role.slice(0, 64),
+        location: "",
+        ...(salary ? { salary } : {}),
+        relevance: Math.round((item.rerank_score ?? 1) * 3 + ch.priority * 2),
+        sourceKind: "posting",
+        source: platformLabel,
+        sourceUrl: rawUrl,
+        companyUrl: isBoss ? "" : isByte ? "https://www.bytedance.com" : isTencent ? "https://www.tencent.com" : isXhs ? "https://www.xiaohongshu.com" : "",
+        snippet,
+        tags: [query, ch.channel, ...(salary ? [salary] : [])],
+      });
+
+      if (out.length >= limit) break;
+    }
+    if (out.length >= limit) break;
+  }
+
+  return out;
+}
+
 async function fetchTavilyOffers(query: string, limit: number): Promise<RawWebOffer[]> {
   const apiKey = process.env.TAVILY_API_KEY?.trim();
   if (!apiKey) return [];
@@ -3374,6 +3545,7 @@ export async function searchInternetOffers(params: {
     "weworkremotely.com/remote-jobs.rss",
   );
   if (scale !== "startup") sourcesTried.push("greenhouse.io/job-boards");
+  if (process.env.DEEPSEEK_API_KEY?.trim()) sourcesTried.push("deepseek/v1/tools/search");
   if (process.env.TAVILY_API_KEY?.trim()) sourcesTried.push("tavily.com/search");
   if (process.env.SEARXNG_URL?.trim()) sourcesTried.push("searxng/meta-search");
 
@@ -3402,6 +3574,7 @@ export async function searchInternetOffers(params: {
       himalayas,
       wwr,
       greenhouse,
+      deepseekSearch,
       tavily,
       searxng,
     ] = await Promise.all([
@@ -3418,6 +3591,7 @@ export async function searchInternetOffers(params: {
       fetchHimalayasOffers(plan.filterTerms, fetchLimit),
       fetchWwrOffers(plan.filterTerms, fetchLimit),
       fetchGreenhouseOffers(plan.filterTerms, fetchLimit, scale),
+      fetchDeepSeekSearchOffers(plan.originalQuery, fetchLimit, scale),
       fetchTavilyOffers(plan.originalQuery, fetchLimit),
       fetchSearxngOffers(plan.originalQuery, fetchLimit),
     ]);
@@ -3426,17 +3600,26 @@ export async function searchInternetOffers(params: {
         ? primaryRemotive
         : await fetchRemotiveOffers(plan.englishQueries[1], plan.filterTerms, fetchLimit, 3500);
 
-    const domesticLive = [...nowcoder, ...xiaohongshu, ...kuaishou, ...tencent, ...v2ex, ...eleduck];
+    const domesticLive = [
+      ...deepseekSearch.filter((o) => /BOSS直聘|字节|腾讯|小红书|nowcoder|shixiseng/i.test(`${o.source} ${o.company} ${o.sourceUrl}`)),
+      ...nowcoder,
+      ...xiaohongshu,
+      ...kuaishou,
+      ...tencent,
+      ...v2ex,
+      ...eleduck,
+    ];
     const globalLive = [
+      ...deepseekSearch.filter((o) => !/BOSS直聘|字节|腾讯|小红书|nowcoder|shixiseng/i.test(`${o.source} ${o.company} ${o.sourceUrl}`)),
       ...tavily,
       ...searxng,
+      ...greenhouse,
       ...remotive,
       ...arbeitnow,
       ...remoteok,
       ...jobicy,
       ...himalayas,
       ...wwr,
-      ...greenhouse,
     ];
     const isChineseQuery = /[\u4e00-\u9fa5]/.test(plan.originalQuery);
     liveOffers = (isChineseQuery ? [...domesticLive, ...globalLive] : [...globalLive, ...domesticLive])

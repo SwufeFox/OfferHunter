@@ -19,9 +19,157 @@ import {
   resolveCompanyWebsiteUrl,
   searchInternetOffers,
   type CompanyScale,
+  type RawWebOffer,
 } from "@/lib/tools/web-tools";
 import type { EmployerAestheticDNA, ProgressStepEvent, RunSummary } from "@/lib/types";
 import { createOpenAIWorld } from "@/lib/world/openai-world";
+
+const ENG_QUERY_RE = /开发|研发|工程|算法|后端|前端|全栈|大模型|llm|agent|ai\s*应用|software|engineer|developer|swe|ml/i;
+const NON_ENG_ROLE_RE = /\b(?:brand|graphic|visual|ui|ux|product)\s+designer\b|\b(?:sales|account\s+executive|recruiter|talent\s+acquisition|legal|counsel|copywriter|marketing\s+manager|hr)\b|品牌设计|平面设计|视觉设计|销售|招聘专员|法务/i;
+
+function heuristicScoreOffer(
+  raw: RawWebOffer,
+  searchQuery: string,
+  skills: string[],
+): { score: number; gap: string } {
+  const roleLower = raw.role.toLowerCase();
+  const textLower = `${raw.role} ${raw.snippet} ${(raw.tags ?? []).join(" ")}`.toLowerCase();
+  const isEngQuery = ENG_QUERY_RE.test(searchQuery);
+
+  if (isEngQuery && NON_ENG_ROLE_RE.test(raw.role)) {
+    return {
+      score: 32,
+      gap: `岗位偏向非研发方向（${raw.role}），与「${searchQuery}」跨界较大，不建议优先投递。`,
+    };
+  }
+
+  let score = raw.sourceKind === "posting" ? 68 : 60;
+  const queryTokens = searchQuery
+    .toLowerCase()
+    .split(/[\s,/、·\-()（）]+/)
+    .filter((t) => t.length >= 2);
+  let roleHits = 0;
+  for (const token of queryTokens) {
+    if (roleLower.includes(token)) roleHits++;
+  }
+  score += Math.min(20, roleHits * 8);
+
+  let skillHits = 0;
+  for (const s of skills.slice(0, 8)) {
+    const k = s.trim().toLowerCase();
+    if (k.length >= 2 && textLower.includes(k)) skillHits++;
+  }
+  score += Math.min(10, skillHits * 3);
+
+  if (typeof raw.relevance === "number" && raw.relevance >= 3) {
+    score += 4;
+  }
+
+  return { score: Math.min(96, Math.max(25, Math.round(score))), gap: "" };
+}
+
+async function rerankDiscoveredOffers(params: {
+  offers: RawWebOffer[];
+  searchQuery: string;
+  targetRoles: string[];
+  skills: string[];
+  fallbackApiKey: string;
+  fallbackBaseUrl: string;
+  fallbackModel: string;
+}): Promise<Array<{ raw: RawWebOffer; matchScore: number; gap: string }>> {
+  const { offers, searchQuery, targetRoles, skills } = params;
+  const baseline = offers.map((raw) => {
+    const h = heuristicScoreOffer(raw, searchQuery, skills);
+    return { raw, matchScore: h.score, gap: h.gap };
+  });
+
+  const dsKey = process.env.DEEPSEEK_API_KEY?.trim();
+  const apiKey = dsKey || params.fallbackApiKey;
+  const baseUrl = (
+    dsKey
+      ? process.env.DEEPSEEK_BASE_URL?.trim() || "https://api.deepseek.com/v1"
+      : params.fallbackBaseUrl
+  ).replace(/\/+$/, "");
+  const model = dsKey
+    ? process.env.DEEPSEEK_MODEL?.trim() || "deepseek-flash"
+    : params.fallbackModel;
+
+  if (!apiKey || offers.length <= 1) {
+    return baseline.sort((a, b) => b.matchScore - a.matchScore);
+  }
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 8000);
+  try {
+    const listing = offers
+      .map(
+        (o, idx) =>
+          `${idx}. ${o.company} | ${o.role}${o.location ? ` (${o.location})` : ""}${o.snippet ? ` — ${o.snippet.slice(0, 100)}` : ""}`,
+      )
+      .join("\n");
+
+    const prompt = [
+      `候选人搜索目标：${searchQuery}`,
+      targetRoles.length ? `目标方向：${targetRoles.slice(0, 4).join("、")}` : "",
+      skills.length ? `已有技能：${skills.slice(0, 8).join("、")}` : "",
+      "请为下列岗位打相关性分（0-100整数）。规则：方向高度匹配给75-95；相邻方向给55-74；明显跨方向（如搜开发却出现品牌设计/销售/招聘/标注等）必须低于45分，并在 gap 里用一句简短中文说明主要缺口或不建议优先投递的原因。",
+      '仅返回严格 JSON：{"scores":[{"index":0,"score":85,"gap":""}]}',
+      listing,
+    ]
+      .filter(Boolean)
+      .join("\n");
+
+    const res = await fetch(`${baseUrl}/chat/completions`, {
+      method: "POST",
+      signal: controller.signal,
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${apiKey}`,
+      },
+      body: JSON.stringify({
+        model,
+        temperature: 0.1,
+        max_tokens: 700,
+        response_format: { type: "json_object" },
+        messages: [{ role: "user", content: prompt }],
+      }),
+    });
+
+    if (!res.ok) return baseline.sort((a, b) => b.matchScore - a.matchScore);
+    const json = (await res.json()) as {
+      choices?: Array<{ message?: { content?: string } }>;
+    };
+    const content = (json.choices?.[0]?.message?.content ?? "")
+      .replace(/<think>[\s\S]*?<\/think>/gi, "")
+      .trim();
+    const s = content.indexOf("{");
+    const e = content.lastIndexOf("}");
+    if (s < 0 || e <= s) return baseline.sort((a, b) => b.matchScore - a.matchScore);
+
+    const parsed = JSON.parse(content.slice(s, e + 1)) as {
+      scores?: Array<{ index?: number; score?: number; gap?: string }>;
+    };
+    if (!Array.isArray(parsed.scores)) {
+      return baseline.sort((a, b) => b.matchScore - a.matchScore);
+    }
+
+    const merged = baseline.map((item) => ({ ...item }));
+    for (const row of parsed.scores) {
+      if (typeof row.index !== "number" || row.index < 0 || row.index >= merged.length) continue;
+      if (typeof row.score === "number" && Number.isFinite(row.score)) {
+        merged[row.index]!.matchScore = Math.min(100, Math.max(0, Math.round(row.score)));
+      }
+      if (typeof row.gap === "string" && row.gap.trim()) {
+        merged[row.index]!.gap = row.gap.trim().slice(0, 120);
+      }
+    }
+    return merged.sort((a, b) => b.matchScore - a.matchScore);
+  } catch {
+    return baseline.sort((a, b) => b.matchScore - a.matchScore);
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 export const runtime = "nodejs";
 export const maxDuration = 180;
@@ -182,7 +330,7 @@ export async function POST(req: Request) {
             salt: huntSalt,
             excludeCompanies: existingCompanies,
             targetCompanies,
-            limit: 4,
+            limit: 8,
           });
 
           send("trace", {
@@ -199,17 +347,37 @@ export async function POST(req: Request) {
             return;
           }
 
+          send("trace", {
+            id: "rerank",
+            timestamp: Date.now(),
+            status: "running",
+            label: "正在按岗位相关性排序并筛查跨方向岗位…",
+            badge: "排序",
+          } satisfies ProgressStepEvent);
+
+          const ranked = await rerankDiscoveredOffers({
+            offers: primaryRes.offers.slice(0, 8),
+            searchQuery,
+            targetRoles: currentDb.profile.targetRoles,
+            skills: currentDb.profile.skills,
+            fallbackApiKey: apiKey,
+            fallbackBaseUrl: baseUrl,
+            fallbackModel: modelId,
+          });
+
           const now = Date.now();
-          const topRaw = primaryRes.offers.slice(0, 4);
+          const topRanked = ranked.slice(0, 4);
           const resolvedUrls = await Promise.all(
-            topRaw.map((raw) =>
+            topRanked.map(({ raw }) =>
               raw.companyUrl
                 ? Promise.resolve(raw.companyUrl)
                 : resolveCompanyWebsiteUrl(raw.company, raw.sourceUrl).catch(() => ""),
             ),
           );
-          const discovered = topRaw.map((raw, idx) => {
+          const discovered = topRanked.map(({ raw, matchScore, gap }, idx) => {
             const companyUrl = resolvedUrls[idx] || raw.companyUrl || "";
+            const tier: "S" | "A" | "B" =
+              matchScore >= 85 ? "S" : matchScore >= 65 ? "A" : "B";
             return {
               id: `off-${now}-${idx}-${Math.random().toString(36).slice(2, 5)}`,
               company: raw.company,
@@ -220,10 +388,10 @@ export async function POST(req: Request) {
               sourceUrl: raw.sourceUrl,
               companyUrl,
               companySize: raw.companySize,
-              matchScore: raw.sourceKind === "posting" ? 78 : 70,
-              tier: (raw.sourceKind === "posting" ? "A" : "B") as "S" | "A" | "B",
+              matchScore,
+              tier,
               jdHighlights: raw.snippet ? [raw.snippet.slice(0, 220)] : (raw.tags ?? []),
-              missingGaps: [],
+              missingGaps: gap ? [gap] : [],
               aestheticDna: neutralAesthetic(companyUrl || raw.sourceUrl, "点击下方按钮生成专属定制投递包"),
               tailoredResume: {
                 adaptationNotes: [],
@@ -243,23 +411,23 @@ export async function POST(req: Request) {
           });
 
           const updatedDb = await updateStore(wid, (draft) => {
-            for (const offer of discovered) {
-              const stableKey = `${offer.company.toLowerCase()}::${offer.role.toLowerCase()}`;
-              const exists = draft.offers.some(
-                (o) => `${o.company.toLowerCase()}::${o.role.toLowerCase()}` === stableKey,
-              );
-              if (!exists) {
-                draft.offers.unshift({
-                  ...offer,
-                  packageReady: false,
-                  stage: "saved",
-                  notes: "",
-                  savedAt: now,
-                  updatedAt: now,
-                  huntQuery: searchQuery,
-                });
-              }
-            }
+            const freshOffers = discovered
+              .filter((offer) => {
+                const stableKey = `${offer.company.toLowerCase()}::${offer.role.toLowerCase()}`;
+                return !draft.offers.some(
+                  (o) => `${o.company.toLowerCase()}::${o.role.toLowerCase()}` === stableKey,
+                );
+              })
+              .map((offer) => ({
+                ...offer,
+                packageReady: false,
+                stage: "saved" as const,
+                notes: "",
+                savedAt: now,
+                updatedAt: now,
+                huntQuery: searchQuery,
+              }));
+            draft.offers = [...freshOffers, ...draft.offers];
           });
 
           const summary: RunSummary = { turns: 1, durationMs: Date.now() - startedAt };

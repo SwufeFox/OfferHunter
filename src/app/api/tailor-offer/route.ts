@@ -17,7 +17,7 @@ import {
   neutralAesthetic,
 } from "@/lib/tools/employer-vision";
 import { resolveCompanyWebsiteUrl } from "@/lib/tools/web-tools";
-import type { TailoredProject } from "@/lib/types";
+import type { ProgressStepEvent, TailoredProject } from "@/lib/types";
 
 export const runtime = "nodejs";
 export const maxDuration = 120;
@@ -85,172 +85,228 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: "服务端未配置模型密钥。" }, { status: 500 });
   }
 
-  const childPrompt = [
-    `【当前分支任务：单家公司定制投递包】\n${TAILOR_OFFER_PROMPT}`,
-    `目标公司：${target.company}`,
-    `目标岗位：${target.role}`,
-    `来源平台：${target.source}（${target.sourceKind === "posting" ? "真实在招岗位" : "潜在公司线索"}）`,
-    target.sourceUrl ? `岗位/来源链接：${target.sourceUrl}` : "",
-    target.companyUrl ? `公司官网链接：${target.companyUrl}` : "",
-    `岗位摘要/线索说明：${target.jdHighlights.join("；") || "无额外摘要"}`,
-  ].join("\n\n");
+  const wantsSse = (req.headers.get("accept") ?? "").includes("text/event-stream");
 
-  // Resolve official company homepage if feed omitted it, then inspect + generate website-matched CSS in parallel
-  const resolvedCompanyUrl =
-    target.companyUrl || (await resolveCompanyWebsiteUrl(target.company, target.sourceUrl));
+  async function executeTailor(emit?: (step: ProgressStepEvent) => void) {
+    const step = (id: string, badge: string, label: string, status: ProgressStepEvent["status"] = "running") => {
+      emit?.({ id, timestamp: Date.now(), status, label, badge });
+    };
 
-  const aestheticPromise =
-    resolvedCompanyUrl && !target.aestheticDna.liveInspected
-      ? inspectEmployerWebsiteWithCss(resolvedCompanyUrl, { generateCss: true }).catch(() => ({
-          dna: neutralAesthetic(resolvedCompanyUrl, "使用标准清爽排版"),
-          customCss: null as string | null,
-        }))
-      : target.aestheticDna.website?.thumbnail
-        ? generateWebsiteMatchedCss({
-            dna: target.aestheticDna,
-            imageDataUrls: [target.aestheticDna.website.thumbnail],
-          })
-            .then((customCss) => ({ dna: target.aestheticDna, customCss }))
-            .catch(() => ({ dna: target.aestheticDna, customCss: null as string | null }))
-        : Promise.resolve({ dna: target.aestheticDna, customCss: null as string | null });
+    step("init", "分析", `已锁定 ${target!.company} · ${target!.role}，正在分析匹配度与官网风格…`);
 
-  const [visualResult, upstream] = await Promise.all([
-    aestheticPromise,
-    fetch(`${baseUrl}/chat/completions`, {
-      method: "POST",
-      signal: req.signal,
-      headers: buildLlmHeaders(apiKey, wid),
-      body: JSON.stringify({
-        model: modelId,
-        temperature: 0.3,
-        max_tokens: maxTokens,
-        response_format: { type: "json_object" },
-        messages: forkOpenAIMessages(db, childPrompt),
+    const childPrompt = [
+      `【当前分支任务：单家公司定制投递包】\n${TAILOR_OFFER_PROMPT}`,
+      `目标公司：${target!.company}`,
+      `目标岗位：${target!.role}`,
+      `来源平台：${target!.source}（${target!.sourceKind === "posting" ? "真实在招岗位" : "潜在公司线索"}）`,
+      target!.sourceUrl ? `岗位/来源链接：${target!.sourceUrl}` : "",
+      target!.companyUrl ? `公司官网链接：${target!.companyUrl}` : "",
+      `岗位摘要/线索说明：${target!.jdHighlights.join("；") || "无额外摘要"}`,
+    ].join("\n\n");
+
+    const resolvedCompanyUrl =
+      target!.companyUrl || (await resolveCompanyWebsiteUrl(target!.company, target!.sourceUrl));
+
+    const aestheticPromise = (
+      resolvedCompanyUrl && !target!.aestheticDna.liveInspected
+        ? inspectEmployerWebsiteWithCss(resolvedCompanyUrl, { generateCss: true }).catch(() => ({
+            dna: neutralAesthetic(resolvedCompanyUrl, "使用标准清爽排版"),
+            customCss: null as string | null,
+          }))
+        : target!.aestheticDna.website?.thumbnail
+          ? generateWebsiteMatchedCss({
+              dna: target!.aestheticDna,
+              imageDataUrls: [target!.aestheticDna.website.thumbnail],
+            })
+              .then((customCss) => ({ dna: target!.aestheticDna, customCss }))
+              .catch(() => ({ dna: target!.aestheticDna, customCss: null as string | null }))
+          : Promise.resolve({ dna: target!.aestheticDna, customCss: null as string | null })
+    ).then((res) => {
+      step("visual", "视觉", res.dna.liveInspected ? "官网风格分析完成，正在生成定制简历与话术…" : "正在生成定制简历与打招呼话术…", "done");
+      return res;
+    });
+
+    const [visualResult, upstream] = await Promise.all([
+      aestheticPromise,
+      fetch(`${baseUrl}/chat/completions`, {
+        method: "POST",
+        signal: req.signal,
+        headers: buildLlmHeaders(apiKey, wid),
+        body: JSON.stringify({
+          model: modelId,
+          temperature: 0.3,
+          max_tokens: maxTokens,
+          response_format: { type: "json_object" },
+          messages: forkOpenAIMessages(db, childPrompt),
+        }),
       }),
-    }),
-  ]);
-  const aesthetic = visualResult.dna;
-  const customCss = visualResult.customCss;
+    ]);
+    const aesthetic = visualResult.dna;
+    const customCss = visualResult.customCss;
 
-  if (!upstream.ok) {
+    if (!upstream.ok) {
+      throw new Error(`定制生成失败（HTTP ${upstream.status}），请重试。`);
+    }
+
+    step("render", "排版", "正在排版定制简历并写入投递包…");
+
+    const data = (await upstream.json()) as {
+      choices?: Array<{ message?: { content?: string } }>;
+      usage?: LlmUsagePayload;
+    };
+    recordBetaTokenUsage(data.usage);
+    const raw = (data.choices?.[0]?.message?.content ?? "")
+      .replace(/<think>[\s\S]*?<\/think>/gi, "")
+      .trim();
+    const s = raw.indexOf("{");
+    const e = raw.lastIndexOf("}");
+    if (s < 0 || e <= s) {
+      throw new Error("模型未返回有效定制内容，请重试。");
+    }
+
+    let parsed: {
+      matchScore?: number;
+      whyMatch?: string;
+      jdHighlights?: string[];
+      missingGaps?: string[];
+      tailoringNotes?: string[];
+      candidateHighlight?: string;
+      oneLineIntro?: string;
+      projects?: TailoredProject[];
+      bossGreeting?: string;
+      greetingSteps?: string[];
+      coldEmailSubject?: string;
+      coldEmailBody?: string;
+      applySteps?: string[];
+    };
+    try {
+      parsed = JSON.parse(raw.slice(s, e + 1));
+    } catch {
+      throw new Error("定制内容解析失败，请重试。");
+    }
+
+    const header = {
+      name: db.profile.name || "候选人",
+      highlight: (parsed.candidateHighlight || `${target!.role} 候选人`).trim(),
+      contact: db.profile.contact,
+      targetRole: target!.role,
+      avatarUrl: db.profile.avatarUrl,
+      links: db.profile.links.map(({ label, url }) => ({ label, url })),
+      oneLineIntro: (parsed.oneLineIntro || "").trim(),
+      education: db.profile.education,
+    };
+    const projects: TailoredProject[] = Array.isArray(parsed.projects)
+      ? parsed.projects.map((p) => ({
+          title: String(p.title ?? ""),
+          contextLine: String(p.contextLine ?? ""),
+          situation: String(p.situation ?? ""),
+          task: String(p.task ?? ""),
+          action: Array.isArray(p.action) ? p.action.map(String) : [],
+          result: String(p.result ?? ""),
+        }))
+      : [];
+
+    const baseHtml = renderOfferHunterHtml({ header, projects, aesthetic });
+    const html = customCss ? applyCustomCssToOfferHtml(baseHtml, customCss) : baseHtml;
+    const markdown = renderOfferHunterMarkdown({ header, projects });
+    const evidence = indexResumeSources(db, materialLimits.hunt).snapshot(markdown);
+
+    const updated = await updateStore(wid, (draft) => {
+      const rec = draft.offers.find((o) => o.id === offerId);
+      if (!rec) return;
+      rec.packageReady = true;
+      const score =
+        typeof parsed.matchScore === "number"
+          ? Math.min(100, Math.max(0, Math.round(parsed.matchScore)))
+          : rec.matchScore;
+      rec.matchScore = score;
+      rec.tier = score >= 85 ? "S" : score >= 70 ? "A" : "B";
+      rec.jdHighlights = Array.isArray(parsed.jdHighlights) && parsed.jdHighlights.length > 0
+        ? parsed.jdHighlights.map(String)
+        : rec.jdHighlights;
+      rec.missingGaps = Array.isArray(parsed.missingGaps) ? parsed.missingGaps.map(String) : [];
+      if (resolvedCompanyUrl && !rec.companyUrl) {
+        rec.companyUrl = resolvedCompanyUrl;
+      }
+      rec.aestheticDna = aesthetic;
+      rec.tailoredResume = {
+        adaptationNotes: Array.isArray(parsed.tailoringNotes) ? parsed.tailoringNotes.map(String) : [],
+        highlight: header.highlight,
+        oneLineIntro: header.oneLineIntro,
+        projects,
+        markdown,
+        html,
+      };
+      rec.evidence = evidence;
+      rec.outreach = {
+        bossGreeting: String(parsed.bossGreeting || "").trim(),
+        coldEmailSubject: String(parsed.coldEmailSubject || `${target!.role} - ${header.name}`).trim(),
+        coldEmailBody: String(parsed.coldEmailBody || "").trim(),
+        applyChannel: target!.sourceUrl || target!.companyUrl || "官网直投",
+        greetingSteps: Array.isArray(parsed.greetingSteps)
+          ? parsed.greetingSteps.map((st) => String(st).trim()).filter(Boolean).slice(0, 4)
+          : [],
+        applySteps: Array.isArray(parsed.applySteps)
+          ? parsed.applySteps.map((st) => String(st).trim()).filter(Boolean).slice(0, 4)
+          : [],
+      };
+      rec.updatedAt = Date.now();
+      rec.syncedProfileAt = draft.profile.updatedAt;
+      const linkedResume = draft.generatedResumes.find((r) => r.sourceOfferId === rec.id);
+      if (linkedResume) {
+        linkedResume.markdown = markdown;
+        linkedResume.html = html;
+        linkedResume.highlight = header.highlight;
+        linkedResume.evidence = evidence;
+        linkedResume.syncedProfileAt = draft.profile.updatedAt;
+      }
+    });
+
+    step("done", "完成", "定制投递包已生成", "done");
+    return updated;
+  }
+
+  if (wantsSse) {
+    const encoder = new TextEncoder();
+    const stream = new ReadableStream({
+      async start(controller) {
+        const send = (event: string, payload: unknown) => {
+          try {
+            controller.enqueue(encoder.encode(`event: ${event}\ndata: ${JSON.stringify(payload)}\n\n`));
+          } catch {
+            // client disconnected
+          }
+        };
+        try {
+          const updated = await executeTailor((ev) => send("trace", ev));
+          send("result", { store: updated });
+        } catch (err) {
+          send("error", { message: err instanceof Error ? err.message : "定制生成失败，请重试。" });
+        } finally {
+          try {
+            controller.close();
+          } catch {
+            // already closed
+          }
+        }
+      },
+    });
+    const headers = new Headers({
+      "Content-Type": "text/event-stream; charset=utf-8",
+      "Cache-Control": "private, no-cache, no-transform",
+      Connection: "keep-alive",
+    });
+    if (access.workspaceCookie) headers.append("Set-Cookie", access.workspaceCookie);
+    return new Response(stream, { headers });
+  }
+
+  try {
+    const updated = await executeTailor();
+    return storeResponse({ workspaceId: wid, session: access.session, request: req, db: updated });
+  } catch (err) {
     return NextResponse.json(
-      { error: `定制生成失败（HTTP ${upstream.status}），请重试。` },
+      { error: err instanceof Error ? err.message : "定制生成失败，请重试。" },
       { status: 502 },
     );
   }
-
-  const data = (await upstream.json()) as {
-    choices?: Array<{ message?: { content?: string } }>;
-    usage?: LlmUsagePayload;
-  };
-  recordBetaTokenUsage(data.usage);
-  const raw = (data.choices?.[0]?.message?.content ?? "")
-    .replace(/<think>[\s\S]*?<\/think>/gi, "")
-    .trim();
-  const s = raw.indexOf("{");
-  const e = raw.lastIndexOf("}");
-  if (s < 0 || e <= s) {
-    return NextResponse.json({ error: "模型未返回有效定制内容，请重试。" }, { status: 422 });
-  }
-
-  let parsed: {
-    matchScore?: number;
-    whyMatch?: string;
-    jdHighlights?: string[];
-    missingGaps?: string[];
-    tailoringNotes?: string[];
-    candidateHighlight?: string;
-    oneLineIntro?: string;
-    projects?: TailoredProject[];
-    bossGreeting?: string;
-    greetingSteps?: string[];
-    coldEmailSubject?: string;
-    coldEmailBody?: string;
-    applySteps?: string[];
-  };
-  try {
-    parsed = JSON.parse(raw.slice(s, e + 1));
-  } catch {
-    return NextResponse.json({ error: "定制内容解析失败，请重试。" }, { status: 422 });
-  }
-
-  const header = {
-    name: db.profile.name || "候选人",
-    highlight: (parsed.candidateHighlight || `${target.role} 候选人`).trim(),
-    contact: db.profile.contact,
-    targetRole: target.role,
-    avatarUrl: db.profile.avatarUrl,
-    links: db.profile.links.map(({ label, url }) => ({ label, url })),
-    oneLineIntro: (parsed.oneLineIntro || "").trim(),
-    education: db.profile.education,
-  };
-  const projects: TailoredProject[] = Array.isArray(parsed.projects)
-    ? parsed.projects.map((p) => ({
-        title: String(p.title ?? ""),
-        contextLine: String(p.contextLine ?? ""),
-        situation: String(p.situation ?? ""),
-        task: String(p.task ?? ""),
-        action: Array.isArray(p.action) ? p.action.map(String) : [],
-        result: String(p.result ?? ""),
-      }))
-    : [];
-
-  const baseHtml = renderOfferHunterHtml({ header, projects, aesthetic });
-  const html = customCss ? applyCustomCssToOfferHtml(baseHtml, customCss) : baseHtml;
-  const markdown = renderOfferHunterMarkdown({ header, projects });
-  const evidence = indexResumeSources(db, materialLimits.hunt).snapshot(markdown);
-
-  const updated = await updateStore(wid, (draft) => {
-    const rec = draft.offers.find((o) => o.id === offerId);
-    if (!rec) return;
-    rec.packageReady = true;
-    const score =
-      typeof parsed.matchScore === "number"
-        ? Math.min(100, Math.max(0, Math.round(parsed.matchScore)))
-        : rec.matchScore;
-    rec.matchScore = score;
-    rec.tier = score >= 85 ? "S" : score >= 70 ? "A" : "B";
-    rec.jdHighlights = Array.isArray(parsed.jdHighlights) && parsed.jdHighlights.length > 0
-      ? parsed.jdHighlights.map(String)
-      : rec.jdHighlights;
-    rec.missingGaps = Array.isArray(parsed.missingGaps) ? parsed.missingGaps.map(String) : [];
-    if (resolvedCompanyUrl && !rec.companyUrl) {
-      rec.companyUrl = resolvedCompanyUrl;
-    }
-    rec.aestheticDna = aesthetic;
-    rec.tailoredResume = {
-      adaptationNotes: Array.isArray(parsed.tailoringNotes) ? parsed.tailoringNotes.map(String) : [],
-      highlight: header.highlight,
-      oneLineIntro: header.oneLineIntro,
-      projects,
-      markdown,
-      html,
-    };
-    rec.evidence = evidence;
-    rec.outreach = {
-      bossGreeting: String(parsed.bossGreeting || "").trim(),
-      coldEmailSubject: String(parsed.coldEmailSubject || `${target.role} - ${header.name}`).trim(),
-      coldEmailBody: String(parsed.coldEmailBody || "").trim(),
-      applyChannel: target.sourceUrl || target.companyUrl || "官网直投",
-      greetingSteps: Array.isArray(parsed.greetingSteps)
-        ? parsed.greetingSteps.map((s) => String(s).trim()).filter(Boolean).slice(0, 4)
-        : [],
-      applySteps: Array.isArray(parsed.applySteps)
-        ? parsed.applySteps.map((s) => String(s).trim()).filter(Boolean).slice(0, 4)
-        : [],
-    };
-    rec.updatedAt = Date.now();
-    rec.syncedProfileAt = draft.profile.updatedAt;
-    // If this offer was already imported into 简历, keep the synced copy fresh too
-    const linkedResume = draft.generatedResumes.find((r) => r.sourceOfferId === rec.id);
-    if (linkedResume) {
-      linkedResume.markdown = markdown;
-      linkedResume.html = html;
-      linkedResume.highlight = header.highlight;
-      linkedResume.evidence = evidence;
-      linkedResume.syncedProfileAt = draft.profile.updatedAt;
-    }
-  });
-
-  return storeResponse({ workspaceId: wid, session: access.session, request: req, db: updated });
 }
