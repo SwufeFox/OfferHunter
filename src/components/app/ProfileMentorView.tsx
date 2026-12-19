@@ -13,7 +13,6 @@ import {
   CloudUpload,
   Loader2,
   Check,
-  Sparkles,
 } from "lucide-react";
 import { buildMaterialsFormData } from "@/lib/client/extract-material";
 import { streamPostSse } from "@/lib/sse";
@@ -32,53 +31,53 @@ const MENTOR_TONES: readonly StepSliderOption<MentorTone>[] = [
 const QUICK_START_PROMPTS = [
   {
     id: "ask_me",
-    label: "开始补全档案 · 我不知道从哪说起，AI 先问我",
+    label: "不知道从哪说起，帮我问",
     primary: true,
-    userText: "我不知道从哪说起，先问我一个简单的问题吧。",
+    userText: "不知道从哪说起，先问我一个问题吧。",
     assistantQuestion:
-      "好，那我们一步步来。先聊一个最轻松的：你最近做过印象最深的一件事是什么？课程项目、比赛、社团活动或实习都算，不用讲究格式，想到哪说到哪。",
+      "先说一件最近做过的事：课程项目、比赛、社团或实习都行，大概做了什么？",
     followUpQuestions: [
-      "我做过一个课程项目 / 毕业设计",
-      "我参加过比赛、社团或学生工作",
-      "我有一段实习或兼职经历",
+      "课程项目 / 毕设",
+      "比赛或社团经历",
+      "实习或兼职",
     ],
   },
   {
     id: "campus_start",
-    label: "从我的课程、比赛和社团经历开始",
+    label: "从课程、比赛或社团开始",
     primary: false,
-    userText: "我想从课程、比赛或社团经历开始聊。",
+    userText: "我想从课程、比赛或社团经历开始。",
     assistantQuestion:
-      "没问题，校园经历完全可以写出含金量！先挑 1 个你花精力最多的课程项目、比赛或社团活动：它大概是做什么的？你在里面主要负责哪一块？",
+      "挑一个你花精力最多的课程项目、比赛或社团：做了什么，你主要负责哪一块？",
     followUpQuestions: [
-      "是一个课程大作业 / 毕业设计",
-      "是一个竞赛项目（如建模、创新创业、编程赛）",
-      "是社团 / 学生会里负责过的活动或项目",
+      "课程大作业 / 毕设",
+      "竞赛项目",
+      "社团或学生工作",
     ],
   },
   {
     id: "blank_resume",
-    label: "我只有一份空白简历，带我一步步补全",
+    label: "只有空白简历，一步步来",
     primary: false,
-    userText: "我目前只有一份空白简历，带我一步步补全吧。",
+    userText: "我只有空白简历，一步步来吧。",
     assistantQuestion:
-      "完全没关系，我们从 0 开始搭！先告诉我两件最简单的事：你目前在读什么专业（或已毕业），以及大概想找什么方向的岗位？",
+      "从头来。你现在什么专业，大概想找什么方向的岗位？",
     followUpQuestions: [
-      "我还不确定具体岗位，先说说我的专业",
-      "我有大概想投的岗位方向",
+      "还没定具体岗位，先说专业",
+      "有大概想投的方向",
     ],
   },
   {
     id: "three_questions",
     label: "先问我 3 个问题",
     primary: false,
-    userText: "先问我 3 个问题吧。",
+    userText: "先问我 3 个问题。",
     assistantQuestion:
-      "好的，先回答下面任意 1 到 3 个问题就行，想到多少说多少：\n1. 你目前什么专业 / 年级，大概想找什么方向？\n2. 最近一年最花时间做过的一个项目、作业或活动是什么？\n3. 你最顺手的工具或技能有哪些？",
+      "挑一两个答就行：\n1. 专业和想找的方向\n2. 最近做过的一件事（项目 / 比赛 / 活动）\n3. 常用的工具或技能",
     followUpQuestions: [
-      "我先回答第 1 题：专业和意向方向",
-      "我先回答第 2 题：最近做过的项目或活动",
-      "我先回答第 3 题：我常用的技能和工具",
+      "先答第 1 题：专业和方向",
+      "先答第 2 题：做过的事",
+      "先答第 3 题：常用工具和技能",
     ],
   },
 ] as const;
@@ -856,7 +855,7 @@ export function ProfileMentorView({
           </div>
         )}
         <header className="flex shrink-0 items-center justify-between gap-2 px-5 py-2 sm:px-8 lg:min-h-14">
-          <h2 className="hidden text-base font-semibold lg:block">AI 建档对话</h2>
+          <h2 className="hidden text-base font-semibold lg:block">建档对话</h2>
           <div className="ml-auto flex items-center gap-2">
             {analyze}
           </div>
@@ -864,47 +863,21 @@ export function ProfileMentorView({
         <div ref={conversation} className="min-h-0 flex-1 overflow-y-auto px-5 sm:px-8">
           <div className="mx-auto flex min-h-full max-w-[44rem] flex-col gap-5 py-5">
             {recentChat.length === 0 && !instantStarter && (
-              <div className={isFirstVisitOnboarding ? "my-auto space-y-5 py-2" : "space-y-4"}>
-                {isFirstVisitOnboarding && (
-                  <div className="flex flex-wrap items-center gap-2 text-xs text-[var(--md-sys-color-on-surface-variant)]">
-                    <span className="inline-flex items-center gap-1.5 rounded-full bg-[var(--md-sys-color-primary-container)]/65 px-3 py-1 font-medium text-[var(--md-sys-color-on-primary-container)]">
-                      <span>1</span>
-                      <span>随便说一件事</span>
-                    </span>
-                    <span aria-hidden className="opacity-40">→</span>
-                    <span className="inline-flex items-center gap-1.5 rounded-full bg-[var(--md-sys-color-surface-container-low)] px-3 py-1">
-                      <span>2</span>
-                      <span>AI 追问挖亮点</span>
-                    </span>
-                    <span aria-hidden className="opacity-40">→</span>
-                    <span className="inline-flex items-center gap-1.5 rounded-full bg-[var(--md-sys-color-surface-container-low)] px-3 py-1">
-                      <span>3</span>
-                      <span>自动生成求职档案</span>
-                    </span>
-                  </div>
-                )}
+              <div className={isFirstVisitOnboarding ? "my-auto space-y-4 py-2" : "space-y-4"}>
                 <div className="rounded-2xl rounded-tl-md bg-[var(--md-sys-color-surface-container-low)]/75 px-5 py-5 sm:px-6">
-                  <div className="mb-2.5 flex items-center gap-1.5 text-xs font-medium text-[var(--md-sys-color-primary)]">
-                    <Sparkles className="size-3.5" aria-hidden />
-                    <span>OfferHunt AI 教练</span>
-                  </div>
                   <h3 className="text-lg font-semibold leading-snug text-[var(--md-sys-color-on-surface)] sm:text-xl">
-                    不用自己整理，直接告诉我你做过什么
+                    直接说说你做过什么
                   </h3>
-                  <p className="mt-2 text-[14px] leading-[1.8] text-[var(--md-sys-color-on-surface)] sm:text-[15px]">
-                    哪怕只记得个大概，我也会通过提问帮你拆成能写进简历的项目经历，并实时整理到你的求职档案里。
-                  </p>
-                  <p className="mt-2 text-xs leading-relaxed text-[var(--md-sys-color-on-surface-variant)] sm:text-sm">
-                    点下面主按钮立刻由 AI 主动发问，或选一个最贴近你的起点：
+                  <p className="mt-2 text-sm leading-relaxed text-[var(--md-sys-color-on-surface-variant)] sm:text-[15px]">
+                    不用整理格式，课程项目、比赛、社团或实习都行，我来帮你拆成简历经历。
                   </p>
                   {!pendingUserText && !busy && (
                     <div className="mt-4 space-y-2.5">
                       <button
                         type="button"
                         onClick={() => startGuidedConversation(QUICK_START_PROMPTS[0])}
-                        className="inline-flex w-full items-center justify-center gap-2 rounded-full bg-[var(--md-sys-color-primary)] px-5 py-3 text-sm font-medium text-white shadow-xs transition-opacity hover:opacity-90 sm:w-auto"
+                        className="inline-flex w-full items-center justify-center gap-2 rounded-full bg-[var(--md-sys-color-primary)] px-5 py-2.5 text-sm font-medium text-white transition-opacity hover:opacity-90 sm:w-auto"
                       >
-                        <Sparkles className="size-4 shrink-0" aria-hidden />
                         <span>{QUICK_START_PROMPTS[0].label}</span>
                         <CornerDownLeft className="size-4 shrink-0 opacity-80" aria-hidden />
                       </button>
@@ -914,10 +887,9 @@ export function ProfileMentorView({
                             key={item.id}
                             type="button"
                             onClick={() => startGuidedConversation(item)}
-                            className="inline-flex items-center gap-1.5 rounded-full border border-[var(--md-sys-color-outline-variant)] bg-white px-3.5 py-2 text-left text-xs font-medium text-[var(--md-sys-color-on-surface)] transition-colors hover:border-[var(--md-sys-color-primary)] hover:text-[var(--md-sys-color-primary)] sm:text-[13px]"
+                            className="inline-flex items-center gap-1.5 rounded-full border border-[var(--md-sys-color-outline-variant)] bg-white px-3.5 py-1.5 text-left text-xs font-medium text-[var(--md-sys-color-on-surface)] transition-colors hover:border-[var(--md-sys-color-primary)] hover:text-[var(--md-sys-color-primary)] sm:text-[13px]"
                           >
                             <span>{item.label}</span>
-                            <CornerDownLeft className="size-3.5 shrink-0 opacity-75" aria-hidden />
                           </button>
                         ))}
                       </div>
@@ -925,17 +897,17 @@ export function ProfileMentorView({
                   )}
                 </div>
                 {!pendingUserText && !busy && (
-                  <div className="flex flex-wrap items-center gap-x-2 gap-y-1 px-1 text-xs text-[var(--md-sys-color-on-surface-variant)]">
-                    <span>已有现成简历或笔记？</span>
+                  <p className="px-1 text-xs text-[var(--md-sys-color-on-surface-variant)]">
+                    有现成简历？
                     <button
                       type="button"
                       onClick={() => quickFileRef.current?.click()}
-                      className="font-medium text-[var(--md-sys-color-primary)] hover:underline"
+                      className="ml-1 font-medium text-[var(--md-sys-color-primary)] hover:underline"
                     >
-                      直接上传文件
+                      上传文件
                     </button>
-                    <span>，或拖入 / Ctrl+V 粘贴截图</span>
-                  </div>
+                    ，或直接拖入 / Ctrl+V 粘贴截图。
+                  </p>
                 )}
               </div>
             )}
@@ -947,18 +919,11 @@ export function ProfileMentorView({
                   </div>
                 </div>
                 <div className="rounded-2xl rounded-tl-md bg-[var(--md-sys-color-surface-container-low)]/75 px-5 py-4">
-                  <div className="mb-2 flex items-center gap-1.5 text-xs font-medium text-[var(--md-sys-color-primary)]">
-                    <Sparkles className="size-3.5" aria-hidden />
-                    <span>OfferHunt AI 教练</span>
-                  </div>
                   <p className="whitespace-pre-line text-[15px] leading-[1.85] text-[var(--md-sys-color-on-surface)]">
                     {instantStarter.assistantQuestion}
                   </p>
                   {!pendingUserText && !busy && (
-                    <div className="mt-4 space-y-1">
-                      <h3 className="mb-1.5 text-xs font-semibold text-[var(--md-sys-color-on-surface-variant)]">
-                        点一句作为开头，或直接在下方输入
-                      </h3>
+                    <div className="mt-3 space-y-1">
                       {instantStarter.followUpQuestions.map((q) => (
                         <button
                           key={q}
@@ -1028,29 +993,29 @@ export function ProfileMentorView({
                 enabledMatCount > 0 || profile.links.length > 0 || Boolean(linkDone);
               const notes = [
                 {
-                  who: "✍️ 理解你的回答",
+                  who: "整理经历",
                   done: elapsedSec >= 2 || Boolean(linkDone) || Boolean(commitDone),
                   active: elapsedSec < 2 && !linkDone && !commitDone,
                   text:
                     elapsedSec >= 2 || linkDone || commitDone
-                      ? "已提炼你刚提到的关键经历与信息"
-                      : "正在把你刚说的内容整理成结构化要点…",
+                      ? "已提取关键信息"
+                      : "提取经历要点…",
                 },
                 ...(hasLinksOrMaterials
                   ? [
                       {
-                        who: "🔗 核对素材",
+                        who: "核对素材",
                         done: Boolean(linkDone) || Boolean(commitDone),
                         active: elapsedSec >= 2 && !linkDone && !commitDone,
-                        text: linkDone?.label || "正在结合已有素材与链接补充细节…",
+                        text: linkDone?.label || "读取已有素材与链接…",
                       },
                     ]
                   : []),
                 {
-                  who: "💬 准备下一问",
+                  who: "更新档案",
                   done: Boolean(commitDone),
                   active: (hasLinksOrMaterials ? Boolean(linkDone) : elapsedSec >= 2) && !commitDone,
-                  text: commitDone?.label || "正在更新求职档案并构思下一个追问…",
+                  text: commitDone?.label || "写入档案并生成下一问…",
                 },
               ];
 
@@ -1062,7 +1027,7 @@ export function ProfileMentorView({
                   <div className="mb-2 flex items-center justify-between gap-3">
                     <span className="inline-flex items-center gap-2 font-medium text-[var(--md-sys-color-on-surface)]">
                       <span className="size-2 animate-pulse rounded-full bg-[#5b4ce6]" />
-                      正在整理你刚说的内容…
+                      整理中…
                       <span className="tabular-nums text-[var(--md-sys-color-on-surface-variant)]">
                         {elapsedSec}s
                       </span>
@@ -1139,10 +1104,10 @@ export function ProfileMentorView({
                 disabled={running}
                 placeholder={
                   answeringQuestion
-                    ? "直接回复这个问题，不用讲究格式…"
+                    ? "直接回答，想到什么说什么…"
                     : recentChat.length === 0
-                      ? "不用整理格式，像聊天一样告诉我你做过什么…"
-                      : "继续回复或补充细节，也可 Ctrl+V 粘贴截图 / 拖入文件…"
+                      ? "说说你做过什么，或拖入简历 / 粘贴截图…"
+                      : "继续补充，或 Ctrl+V 粘贴截图 / 拖入文件…"
                 }
                 onChange={(e) => setMessage(e.target.value)}
                 onKeyDown={(e) => {
@@ -1178,16 +1143,6 @@ export function ProfileMentorView({
                   <Paperclip size={15} aria-hidden />
                   <span>上传<span className="hidden sm:inline">素材</span></span>
                 </button>
-                {recentChat.length === 0 && !instantStarter && !message.trim() && !busy && (
-                  <button
-                    type="button"
-                    onClick={() => startGuidedConversation(QUICK_START_PROMPTS[0], "composer_ask_me")}
-                    className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[var(--md-sys-color-primary-container)]/75 px-2.5 py-1.5 text-xs font-medium text-[var(--md-sys-color-on-primary-container)] transition-opacity hover:opacity-90"
-                  >
-                    <Sparkles size={13} aria-hidden />
-                    <span>帮我问</span>
-                  </button>
-                )}
                 {profile.experiences.length > 0 && !busy && (
                   <button
                     type="button"
