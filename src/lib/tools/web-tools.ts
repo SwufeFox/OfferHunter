@@ -3271,7 +3271,10 @@ async function fetchDeepSeekSearchOffers(
       let role = title;
 
       if (isBoss) {
-        company = "BOSS直聘在招团队";
+        const companyFromSnippet =
+          snippet.match(/(?:公司|团队|企业)[:：\s]*([^\s，,。；;]{2,18})/)?.[1] ||
+          snippet.match(/([\u4e00-\u9fa5A-Za-z0-9]{2,14}(?:科技|网络|信息|软件|智能|互联网|数据|集团)(?:有限)?(?:公司)?)/)?.[1];
+        company = companyFromSnippet || "BOSS直聘在招团队";
         // If title is only salary (e.g. "200-250元/天"), derive a cleaner role label from snippet or query
         if (!title || /^\d+\s*[-~]\s*\d+/.test(title)) {
           const roleLine = snippet.match(/(?:职位名称|岗位|招聘)[:：\s]*([^\s，,。；;]{3,28})/)?.[1];
@@ -3315,13 +3318,12 @@ async function fetchDeepSeekSearchOffers(
         snippet,
         tags: [query, ch.channel, ...(salary ? [salary] : [])],
       });
-
-      if (out.length >= limit) break;
     }
-    if (out.length >= limit) break;
   }
 
-  return out;
+  return out
+    .sort((a, b) => (b.relevance ?? 0) - (a.relevance ?? 0))
+    .slice(0, limit);
 }
 
 async function fetchTavilyOffers(query: string, limit: number): Promise<RawWebOffer[]> {
@@ -3488,7 +3490,7 @@ export async function searchInternetOffers(params: {
   sourcesTried: string[];
   expandedQueries: string[];
 }> {
-  const limit = Math.min(Math.max(params.limit ?? 8, 1), 8);
+  const limit = Math.min(Math.max(params.limit ?? 8, 1), 16);
   const scale: CompanyScale = params.companyScale ?? "all";
   const salt = params.salt || `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
   const excludeCompanies = params.excludeCompanies ?? [];

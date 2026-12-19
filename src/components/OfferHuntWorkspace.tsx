@@ -144,7 +144,7 @@ export function OfferHuntWorkspace({
   const [running, setRunning] = useState(false);
   const [tailoringIds, setTailoringIds] = useState<string[]>([]);
   const [tailorProgress, setTailorProgress] = useState<Record<string, string>>({});
-  const [tailorElapsedSec, setTailorElapsedSec] = useState(0);
+  const [tailorElapsedById, setTailorElapsedById] = useState<Record<string, number>>({});
   const [elapsedSec, setElapsedSec] = useState(0);
   const [traceSteps, setTraceSteps] = useState<ProgressStepEvent[]>([]);
   const [query, setQuery] = useState(
@@ -184,12 +184,20 @@ export function OfferHuntWorkspace({
 
   useEffect(() => {
     if (tailoringIds.length === 0) {
-      setTailorElapsedSec(0);
+      setTailorElapsedById({});
       return;
     }
-    const timer = setInterval(() => setTailorElapsedSec((s) => s + 1), 1000);
+    const timer = setInterval(() => {
+      setTailorElapsedById((prev) => {
+        const next: Record<string, number> = {};
+        for (const id of tailoringIds) {
+          next[id] = (prev[id] ?? 0) + 1;
+        }
+        return next;
+      });
+    }, 1000);
     return () => clearInterval(timer);
-  }, [tailoringIds.length]);
+  }, [tailoringIds]);
 
   const handleStopHunt = useCallback(() => {
     abortRef.current?.abort();
@@ -261,6 +269,7 @@ export function OfferHuntWorkspace({
     if (tailoringIds.includes(offerId)) return;
     setError(null);
     setTailoringIds((prev) => [...prev, offerId]);
+    setTailorElapsedById((prev) => ({ ...prev, [offerId]: 0 }));
     setTailorProgress((prev) => ({ ...prev, [offerId]: "已锁定岗位，正在分析匹配度…" }));
     trackEvent("offer_tailor_started", {
       tier: userTier,
@@ -924,7 +933,7 @@ export function OfferHuntWorkspace({
                         }`}
                       >
                         {tailoringIds.includes(selectedOffer.id)
-                          ? `定制中 ${tailorElapsedSec}s…`
+                          ? `定制中 ${tailorElapsedById[selectedOffer.id] ?? 0}s…`
                           : !isUltra && tailoringIds.length > 0
                             ? "等待当前公司完成…"
                             : selectedOffer.matchScore < 60
@@ -951,7 +960,7 @@ export function OfferHuntWorkspace({
                           <span>{tailorProgress[selectedOffer.id] || "正在定制简历与打招呼话术…"}</span>
                         </span>
                         <span className="shrink-0 tabular-nums text-[var(--md-sys-color-on-surface-variant)]">
-                          {tailorElapsedSec}s
+                          {tailorElapsedById[selectedOffer.id] ?? 0}s
                         </span>
                       </div>
                       <DinoRunnerGame />

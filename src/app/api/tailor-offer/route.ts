@@ -295,6 +295,7 @@ export async function POST(req: Request) {
       "Content-Type": "text/event-stream; charset=utf-8",
       "Cache-Control": "private, no-cache, no-transform",
       Connection: "keep-alive",
+      "X-Accel-Buffering": "no",
     });
     if (access.workspaceCookie) headers.append("Set-Cookie", access.workspaceCookie);
     return new Response(stream, { headers });
