@@ -34,27 +34,56 @@ const QUICK_START_PROMPTS = [
     id: "ask_me",
     label: "开始补全档案 · 我不知道从哪说起，AI 先问我",
     primary: true,
-    message: "我不知道从哪说起，请先问我几个简单的问题，带我一步步回忆并补全求职档案。",
+    userText: "我不知道从哪说起，先问我一个简单的问题吧。",
+    assistantQuestion:
+      "好，那我们一步步来。先聊一个最轻松的：你最近做过印象最深的一件事是什么？课程项目、比赛、社团活动或实习都算，不用讲究格式，想到哪说到哪。",
+    followUpQuestions: [
+      "我做过一个课程项目 / 毕业设计",
+      "我参加过比赛、社团或学生工作",
+      "我有一段实习或兼职经历",
+    ],
   },
   {
     id: "campus_start",
     label: "从我的课程、比赛和社团经历开始",
     primary: false,
-    message: "我还没什么正式实习，请从我的课程项目、比赛和社团经历开始问起，帮我挖出能写进简历的亮点。",
+    userText: "我想从课程、比赛或社团经历开始聊。",
+    assistantQuestion:
+      "没问题，校园经历完全可以写出含金量！先挑 1 个你花精力最多的课程项目、比赛或社团活动：它大概是做什么的？你在里面主要负责哪一块？",
+    followUpQuestions: [
+      "是一个课程大作业 / 毕业设计",
+      "是一个竞赛项目（如建模、创新创业、编程赛）",
+      "是社团 / 学生会里负责过的活动或项目",
+    ],
   },
   {
     id: "blank_resume",
     label: "我只有一份空白简历，带我一步步补全",
     primary: false,
-    message: "我目前只有一份空白简历，请带我从头开始一步步补全求职档案。",
+    userText: "我目前只有一份空白简历，带我一步步补全吧。",
+    assistantQuestion:
+      "完全没关系，我们从 0 开始搭！先告诉我两件最简单的事：你目前在读什么专业（或已毕业），以及大概想找什么方向的岗位？",
+    followUpQuestions: [
+      "我还不确定具体岗位，先说说我的专业",
+      "我有大概想投的岗位方向",
+    ],
   },
   {
     id: "three_questions",
     label: "先问我 3 个问题",
     primary: false,
-    message: "请先问我 3 个最容易回答的问题，帮我开启求职档案补全。",
+    userText: "先问我 3 个问题吧。",
+    assistantQuestion:
+      "好的，先回答下面任意 1 到 3 个问题就行，想到多少说多少：\n1. 你目前什么专业 / 年级，大概想找什么方向？\n2. 最近一年最花时间做过的一个项目、作业或活动是什么？\n3. 你最顺手的工具或技能有哪些？",
+    followUpQuestions: [
+      "我先回答第 1 题：专业和意向方向",
+      "我先回答第 2 题：最近做过的项目或活动",
+      "我先回答第 3 题：我常用的技能和工具",
+    ],
   },
 ] as const;
+
+type QuickStartPrompt = (typeof QUICK_START_PROMPTS)[number];
 
 function profileRankBadge(completeness: number): { emoji: string; label: string } {
   if (completeness >= 85) return { emoji: "🏆", label: "Offer 磁铁" };
@@ -304,6 +333,8 @@ export function ProfileMentorView({
   const [tonePopoverOpen, setTonePopoverOpen] = useState(false);
   const tonePopoverRef = useRef<HTMLDivElement>(null);
   const openingQuestionTrackedRef = useRef(false);
+  const conversationStartedRef = useRef(false);
+  const [instantStarter, setInstantStarter] = useState<QuickStartPrompt | null>(null);
   const [answeringQuestion, setAnsweringQuestion] = useState<string | null>(null);
   const [activeRelatedOffer, setActiveRelatedOffer] = useState<{
     id: string;
@@ -369,12 +400,13 @@ export function ProfileMentorView({
   useEffect(() => {
     const pane = conversation.current;
     if (pane) pane.scrollTop = pane.scrollHeight;
-  }, [lastMessage?.id, running, pendingUserText, traceSteps.length, error]);
+  }, [lastMessage?.id, instantStarter?.id, running, pendingUserText, traceSteps.length, error]);
 
   useEffect(() => {
     if (dialog.length > 0 || openingQuestionTrackedRef.current) return;
     openingQuestionTrackedRef.current = true;
     trackEvent("assistant_question_shown", {
+      stage: "welcome",
       isEmptyProfile: !profile.name && profile.experiences.length === 0,
       materialsCount: materials.length,
     });
@@ -457,43 +489,62 @@ export function ProfileMentorView({
     trackEvent("mentor_aborted");
   }
 
-  async function runMentor(opts?: { customMessage?: string; promptId?: string }) {
+  function startGuidedConversation(prompt: QuickStartPrompt, sourceId?: string) {
+    if (running || uploading) return;
+    const isEmptyProfile = !profile.name && profile.experiences.length === 0;
+    setError(null);
+    setInstantStarter(prompt);
+    setShowReview(true);
+
+    if (dialog.length === 0 && !conversationStartedRef.current) {
+      conversationStartedRef.current = true;
+      trackEvent("conversation_started", {
+        source: "quick_prompt",
+        promptId: sourceId ?? prompt.id,
+        isEmptyProfile,
+      });
+    }
+    trackEvent("assistant_question_shown", {
+      stage: "starter_question",
+      promptId: sourceId ?? prompt.id,
+      isEmptyProfile,
+    });
+
+    requestAnimationFrame(() => inputRef.current?.focus());
+  }
+
+  async function runMentor(opts?: { customMessage?: string }) {
     const text = (opts?.customMessage ?? message).trim();
-    const isQuickPrompt = Boolean(opts?.promptId);
     const isTypedReply = opts?.customMessage === undefined;
     if (running || uploading || (!text && (isTypedReply || !enabledMatCount))) return;
 
-    const isFirstConversationTurn = dialog.length === 0;
-    const source = isQuickPrompt
-      ? "quick_prompt"
-      : text
-        ? "typed"
-        : "analyze_materials";
-
-    if (isFirstConversationTurn) {
+    const isEmptyProfile = !profile.name && profile.experiences.length === 0;
+    if (dialog.length === 0 && !conversationStartedRef.current) {
+      conversationStartedRef.current = true;
       trackEvent("conversation_started", {
-        source,
-        ...(opts?.promptId ? { promptId: opts.promptId } : {}),
-        isEmptyProfile: !profile.name && profile.experiences.length === 0,
+        source: text ? "typed" : "analyze_materials",
+        isEmptyProfile,
       });
     }
 
-    if (text) {
+    if (isTypedReply && text) {
       const userTurnCount = dialog.filter((m) => m.role === "user").length;
       trackEvent("user_replied", {
         turn: userTurnCount + 1,
-        source: isQuickPrompt ? "quick_prompt" : "typed",
-        hasAnsweringQuestion: Boolean(isTypedReply && answeringQuestion),
+        source: "typed",
+        afterStarter: Boolean(instantStarter),
+        hasAnsweringQuestion: Boolean(answeringQuestion),
         chars: text.length,
-        ...(opts?.promptId ? { promptId: opts.promptId } : {}),
       });
     }
 
     const controller = new AbortController();
     abortRef.current = controller;
-    const activeQuestion = isTypedReply ? answeringQuestion : null;
+    const activeQuestion = isTypedReply
+      ? answeringQuestion ?? instantStarter?.assistantQuestion ?? null
+      : null;
     if (text) {
-      setPendingUserText(activeQuestion ? `「${activeQuestion}」\n${text}` : text);
+      setPendingUserText(answeringQuestion ? `「${answeringQuestion}」\n${text}` : text);
       if (isTypedReply) {
         setMessage("");
         setAnsweringQuestion(null);
@@ -522,6 +573,7 @@ export function ProfileMentorView({
           onResult(data) {
             setPendingUserText(null);
             setActiveRelatedOffer(null);
+            setInstantStarter(null);
             onStoreUpdated(data.store);
             setLeftTab("profile");
           },
@@ -811,7 +863,7 @@ export function ProfileMentorView({
         </header>
         <div ref={conversation} className="min-h-0 flex-1 overflow-y-auto px-5 sm:px-8">
           <div className="mx-auto flex min-h-full max-w-[44rem] flex-col gap-5 py-5">
-            {recentChat.length === 0 && (
+            {recentChat.length === 0 && !instantStarter && (
               <div className={isFirstVisitOnboarding ? "my-auto space-y-5 py-2" : "space-y-4"}>
                 {isFirstVisitOnboarding && (
                   <div className="flex flex-wrap items-center gap-2 text-xs text-[var(--md-sys-color-on-surface-variant)]">
@@ -849,12 +901,7 @@ export function ProfileMentorView({
                     <div className="mt-4 space-y-2.5">
                       <button
                         type="button"
-                        onClick={() =>
-                          void runMentor({
-                            customMessage: QUICK_START_PROMPTS[0].message,
-                            promptId: QUICK_START_PROMPTS[0].id,
-                          })
-                        }
+                        onClick={() => startGuidedConversation(QUICK_START_PROMPTS[0])}
                         className="inline-flex w-full items-center justify-center gap-2 rounded-full bg-[var(--md-sys-color-primary)] px-5 py-3 text-sm font-medium text-white shadow-xs transition-opacity hover:opacity-90 sm:w-auto"
                       >
                         <Sparkles className="size-4 shrink-0" aria-hidden />
@@ -866,9 +913,7 @@ export function ProfileMentorView({
                           <button
                             key={item.id}
                             type="button"
-                            onClick={() =>
-                              void runMentor({ customMessage: item.message, promptId: item.id })
-                            }
+                            onClick={() => startGuidedConversation(item)}
                             className="inline-flex items-center gap-1.5 rounded-full border border-[var(--md-sys-color-outline-variant)] bg-white px-3.5 py-2 text-left text-xs font-medium text-[var(--md-sys-color-on-surface)] transition-colors hover:border-[var(--md-sys-color-primary)] hover:text-[var(--md-sys-color-primary)] sm:text-[13px]"
                           >
                             <span>{item.label}</span>
@@ -893,6 +938,43 @@ export function ProfileMentorView({
                   </div>
                 )}
               </div>
+            )}
+            {recentChat.length === 0 && instantStarter && (
+              <>
+                <div className="flex justify-end">
+                  <div className="max-w-[85%] whitespace-pre-wrap rounded-2xl rounded-tr-md bg-[var(--md-sys-color-primary-container)]/75 px-4 py-2.5 text-sm leading-relaxed text-[var(--md-sys-color-on-primary-container)]">
+                    {instantStarter.userText}
+                  </div>
+                </div>
+                <div className="rounded-2xl rounded-tl-md bg-[var(--md-sys-color-surface-container-low)]/75 px-5 py-4">
+                  <div className="mb-2 flex items-center gap-1.5 text-xs font-medium text-[var(--md-sys-color-primary)]">
+                    <Sparkles className="size-3.5" aria-hidden />
+                    <span>OfferHunt AI 教练</span>
+                  </div>
+                  <p className="whitespace-pre-line text-[15px] leading-[1.85] text-[var(--md-sys-color-on-surface)]">
+                    {instantStarter.assistantQuestion}
+                  </p>
+                  {!pendingUserText && !busy && (
+                    <div className="mt-4 space-y-1">
+                      <h3 className="mb-1.5 text-xs font-semibold text-[var(--md-sys-color-on-surface-variant)]">
+                        点一句作为开头，或直接在下方输入
+                      </h3>
+                      {instantStarter.followUpQuestions.map((q) => (
+                        <button
+                          key={q}
+                          type="button"
+                          aria-pressed={answeringQuestion === q}
+                          onClick={() => answer(q)}
+                          className="flex w-full items-center justify-between gap-3 rounded-xl px-3 py-2 text-left text-sm text-[var(--md-sys-color-primary)] transition-colors hover:bg-white/80 aria-pressed:bg-[var(--md-sys-color-primary-container)]"
+                        >
+                          <span>{q}</span>
+                          <CornerDownLeft aria-hidden className="size-4 shrink-0" />
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </>
             )}
             {recentChat.length > 0 && (
               <>
@@ -942,26 +1024,33 @@ export function ProfileMentorView({
                 .reverse()
                 .find((s) => s.badge === "查阅" || s.badge === "链接" || s.badge === "整理");
               const commitDone = traceSteps.find((s) => s.badge === "已入库" || s.badge === "完成");
+              const hasLinksOrMaterials =
+                enabledMatCount > 0 || profile.links.length > 0 || Boolean(linkDone);
               const notes = [
                 {
-                  who: "📂 档案整理",
+                  who: "✍️ 理解你的回答",
                   done: elapsedSec >= 2 || Boolean(linkDone) || Boolean(commitDone),
+                  active: elapsedSec < 2 && !linkDone && !commitDone,
                   text:
                     elapsedSec >= 2 || linkDone || commitDone
-                      ? "已消化你的新输入与素材上下文"
-                      : "正在把你刚说的内容对齐到已有经历…",
+                      ? "已提炼你刚提到的关键经历与信息"
+                      : "正在把你刚说的内容整理成结构化要点…",
                 },
+                ...(hasLinksOrMaterials
+                  ? [
+                      {
+                        who: "🔗 核对素材",
+                        done: Boolean(linkDone) || Boolean(commitDone),
+                        active: elapsedSec >= 2 && !linkDone && !commitDone,
+                        text: linkDone?.label || "正在结合已有素材与链接补充细节…",
+                      },
+                    ]
+                  : []),
                 {
-                  who: "🔗 证据核验",
-                  done: Boolean(linkDone) || Boolean(commitDone),
-                  active: elapsedSec >= 2 && !linkDone && !commitDone,
-                  text: linkDone?.label || "正在检查公开链接与职责边界…",
-                },
-                {
-                  who: "🎯 面试官",
+                  who: "💬 准备下一问",
                   done: Boolean(commitDone),
-                  active: Boolean(linkDone) || (elapsedSec >= 4 && !commitDone),
-                  text: commitDone?.label || "正在评估硬伤并构思下一轮追问…",
+                  active: (hasLinksOrMaterials ? Boolean(linkDone) : elapsedSec >= 2) && !commitDone,
+                  text: commitDone?.label || "正在更新求职档案并构思下一个追问…",
                 },
               ];
 
@@ -973,7 +1062,7 @@ export function ProfileMentorView({
                   <div className="mb-2 flex items-center justify-between gap-3">
                     <span className="inline-flex items-center gap-2 font-medium text-[var(--md-sys-color-on-surface)]">
                       <span className="size-2 animate-pulse rounded-full bg-[#5b4ce6]" />
-                      专家小组内部讨论中…
+                      正在整理你刚说的内容…
                       <span className="tabular-nums text-[var(--md-sys-color-on-surface-variant)]">
                         {elapsedSec}s
                       </span>
@@ -1089,15 +1178,10 @@ export function ProfileMentorView({
                   <Paperclip size={15} aria-hidden />
                   <span>上传<span className="hidden sm:inline">素材</span></span>
                 </button>
-                {recentChat.length === 0 && !message.trim() && !busy && (
+                {recentChat.length === 0 && !instantStarter && !message.trim() && !busy && (
                   <button
                     type="button"
-                    onClick={() =>
-                      void runMentor({
-                        customMessage: QUICK_START_PROMPTS[0].message,
-                        promptId: "composer_ask_me",
-                      })
-                    }
+                    onClick={() => startGuidedConversation(QUICK_START_PROMPTS[0], "composer_ask_me")}
                     className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[var(--md-sys-color-primary-container)]/75 px-2.5 py-1.5 text-xs font-medium text-[var(--md-sys-color-on-primary-container)] transition-opacity hover:opacity-90"
                   >
                     <Sparkles size={13} aria-hidden />
