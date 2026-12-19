@@ -73,26 +73,17 @@ async function rerankDiscoveredOffers(params: {
   searchQuery: string;
   targetRoles: string[];
   skills: string[];
-  fallbackApiKey: string;
-  fallbackBaseUrl: string;
-  fallbackModel: string;
+  apiKey: string;
+  baseUrl: string;
+  model: string;
 }): Promise<Array<{ raw: RawWebOffer; matchScore: number; gap: string }>> {
-  const { offers, searchQuery, targetRoles, skills } = params;
+  const { offers, searchQuery, targetRoles, skills, apiKey, model } = params;
   const baseline = offers.map((raw) => {
     const h = heuristicScoreOffer(raw, searchQuery, skills);
     return { raw, matchScore: h.score, gap: h.gap };
   });
 
-  const dsKey = process.env.DEEPSEEK_API_KEY?.trim();
-  const apiKey = dsKey || params.fallbackApiKey;
-  const baseUrl = (
-    dsKey
-      ? process.env.DEEPSEEK_BASE_URL?.trim() || "https://api.deepseek.com/v1"
-      : params.fallbackBaseUrl
-  ).replace(/\/+$/, "");
-  const model = dsKey
-    ? process.env.DEEPSEEK_MODEL?.trim() || "deepseek-flash"
-    : params.fallbackModel;
+  const baseUrl = params.baseUrl.replace(/\/+$/, "");
 
   if (!apiKey || offers.length <= 1) {
     return baseline.sort((a, b) => b.matchScore - a.matchScore);
@@ -360,9 +351,9 @@ export async function POST(req: Request) {
             searchQuery,
             targetRoles: currentDb.profile.targetRoles,
             skills: currentDb.profile.skills,
-            fallbackApiKey: apiKey,
-            fallbackBaseUrl: baseUrl,
-            fallbackModel: modelId,
+            apiKey,
+            baseUrl,
+            model: modelId,
           });
 
           const now = Date.now();
