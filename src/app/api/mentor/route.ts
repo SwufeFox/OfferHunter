@@ -135,7 +135,7 @@ function sanitizeFollowUpQuestions(questions: string[]): string[] {
       .trim();
     if (!cleaned || out.includes(cleaned)) continue;
     out.push(cleaned);
-    if (out.length >= 2) break;
+    if (out.length >= 3) break;
   }
   return out;
 }
@@ -316,7 +316,7 @@ export async function POST(req: Request) {
           relatedOfferNote,
           recentDialog ? `最近对话记录：\n${recentDialog}` : "",
           firstProfile
-            ? "首次建档。请先从根会话素材提取姓名、求职意向和每段经历，写入 profileUpdate，再按当前角色风格给出点评。没有提供的资料不要猜测。"
+            ? "首次建档。如果素材或用户本轮输入里包含个人资料/经历，请提取姓名、求职意向和每段经历写入 profileUpdate；如果用户尚未提供具体经历（例如请求你先提问或引导），请勿编造任何字段（留空字符串或空数组），直接友好回应并在 followUpQuestions 提出 2–3 个具体易答的问题。"
             : "",
           body.answeringQuestion
             ? `用户正在回答你上一轮的追问「${body.answeringQuestion}」：\n${userMessage}`
@@ -335,33 +335,48 @@ export async function POST(req: Request) {
 
         const commit = state.commit;
         const now = Date.now();
+        const patchedFields = new Set<string>();
 
         const updatedDb = await updateStore(wid, (draft) => {
           if (/头像|证件照|简历照/.test(userMessage)) {
             const imgMat = draft.materials.find((m) => m.enabled && m.format === "image" && m.dataUrl);
             if (imgMat?.dataUrl) {
               draft.profile.avatarUrl = imgMat.dataUrl;
+              patchedFields.add("avatarUrl");
             }
           }
           const u = commit.profileUpdate ?? {};
-          if (u.name) draft.profile.name = u.name.trim();
+          if (u.name && u.name.trim() !== draft.profile.name) {
+            draft.profile.name = u.name.trim();
+            patchedFields.add("name");
+          }
 
           const rawContact = u.contact ?? draft.profile.contact;
           if (rawContact) {
+            const prevContact = draft.profile.contact;
+            const prevLinksCount = draft.profile.links.length;
             const { contact, extractedLinks } = sanitizeContactAndExtractLinks(rawContact);
             draft.profile.contact = contact;
             for (const link of extractedLinks) {
               upsertProfileLink(draft.profile.links, link);
             }
+            if (u.contact && contact !== prevContact) patchedFields.add("contact");
+            if (draft.profile.links.length > prevLinksCount) patchedFields.add("links");
           }
 
-          if (u.education) draft.profile.education = u.education.trim();
+          if (u.education && u.education.trim() !== draft.profile.education) {
+            draft.profile.education = u.education.trim();
+            patchedFields.add("education");
+          }
           if (Array.isArray(u.targetRoles) && u.targetRoles.length > 0) {
+            const prevLen = draft.profile.targetRoles.length;
             draft.profile.targetRoles = [
               ...new Set([...draft.profile.targetRoles, ...u.targetRoles.map((r) => r.trim()).filter(Boolean)]),
             ].slice(0, 6);
+            if (draft.profile.targetRoles.length > prevLen) patchedFields.add("targetRoles");
           }
           if (Array.isArray(u.links) && u.links.length > 0) {
+            const prevLinksCount = draft.profile.links.length;
             for (const link of u.links) {
               if (link?.url) {
                 upsertProfileLink(draft.profile.links, {
@@ -370,13 +385,17 @@ export async function POST(req: Request) {
                 });
               }
             }
+            if (draft.profile.links.length > prevLinksCount) patchedFields.add("links");
           }
           if (Array.isArray(u.skills) && u.skills.length > 0) {
+            const prevSkills = draft.profile.skills.join("|");
             draft.profile.skills = sanitizeSkillList([...u.skills, ...draft.profile.skills]);
+            if (draft.profile.skills.join("|") !== prevSkills) patchedFields.add("skills");
           } else if (draft.profile.skills.length > 0) {
             draft.profile.skills = sanitizeSkillList(draft.profile.skills);
           }
           if (Array.isArray(u.experiences) && u.experiences.length > 0) {
+            patchedFields.add("experiences");
             for (const exp of u.experiences) {
               const idx = draft.profile.experiences.findIndex(
                 (e) =>
@@ -426,6 +445,7 @@ export async function POST(req: Request) {
                 answer: a,
                 addedAt: now,
               });
+              patchedFields.add("facts");
             }
           }
 
@@ -434,17 +454,20 @@ export async function POST(req: Request) {
               .map((p) => String(p ?? "").trim().slice(0, 80))
               .filter(Boolean);
             if (cleanedPrefs.length > 0) {
+              const prevLen = (draft.profile.preferences ?? []).length;
               const merged = [...(draft.profile.preferences ?? [])];
               for (const p of cleanedPrefs) {
                 if (!merged.includes(p)) merged.push(p);
               }
               draft.profile.preferences = merged.slice(-12);
+              if (draft.profile.preferences.length > prevLen) patchedFields.add("preferences");
             }
           }
 
           const nextAgentMd = (state.agentNotesMarkdown ?? u.agentNotesMarkdown ?? "").trim();
-          if (nextAgentMd) {
+          if (nextAgentMd && nextAgentMd !== draft.profile.agentNotesMarkdown) {
             draft.profile.agentNotesMarkdown = nextAgentMd.slice(0, 8000);
+            patchedFields.add("agentNotesMarkdown");
           }
 
           if (userMessage) {
@@ -486,6 +509,18 @@ export async function POST(req: Request) {
         } satisfies ProgressStepEvent);
 
         send("result", { store: updatedDb, summary });
+        if (patchedFields.size > 0) {
+          void recordTelemetryEvent({
+            workspaceId: wid,
+            event: "profile_patch_created",
+            meta: {
+              fieldsCount: patchedFields.size,
+              fields: [...patchedFields].slice(0, 6).join(","),
+              completeness: updatedDb.profile.completeness,
+              experiences: updatedDb.profile.experiences.length,
+            },
+          });
+        }
         void recordTelemetryEvent({
           workspaceId: wid,
           event: "mentor_completed",
@@ -493,6 +528,7 @@ export async function POST(req: Request) {
             durationMs: summary.durationMs,
             turns: summary.turns,
             completeness: updatedDb.profile.completeness,
+            patched: patchedFields.size > 0,
           },
         });
       } catch (err) {

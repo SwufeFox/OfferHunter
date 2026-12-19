@@ -6,8 +6,13 @@ import { usesR2Storage } from "@/lib/storage/db";
 
 export const ALLOWED_EVENT_NAMES = new Set([
   "app_loaded",
+  "workspace_entered",
   "view_changed",
   "auth_unlocked",
+  "assistant_question_shown",
+  "conversation_started",
+  "user_replied",
+  "profile_patch_created",
   "sample_loaded",
   "data_cleared",
   "material_uploaded",
@@ -124,6 +129,12 @@ export async function summarizeTelemetry(days = 7): Promise<{
   eventCounts: Record<string, number>;
   funnel: {
     visited: number;
+    authUnlocked: number;
+    workspaceEntered: number;
+    assistantQuestionShown: number;
+    conversationStarted: number;
+    userReplied: number;
+    profilePatchCreated: number;
     mentored: number;
     hunted: number;
     ahaAction: number;
@@ -185,6 +196,12 @@ export async function summarizeTelemetry(days = 7): Promise<{
   }
 
   const users = new Set<string>();
+  const authUnlockedUsers = new Set<string>();
+  const workspaceEnteredUsers = new Set<string>();
+  const assistantQuestionShownUsers = new Set<string>();
+  const conversationStartedUsers = new Set<string>();
+  const userRepliedUsers = new Set<string>();
+  const profilePatchCreatedUsers = new Set<string>();
   const mentoredUsers = new Set<string>();
   const huntedUsers = new Set<string>();
   const ahaUsers = new Set<string>();
@@ -207,6 +224,12 @@ export async function summarizeTelemetry(days = 7): Promise<{
   for (const r of records) {
     users.add(r.widHash);
     eventCounts[r.event] = (eventCounts[r.event] ?? 0) + 1;
+    if (r.event === "auth_unlocked") authUnlockedUsers.add(r.widHash);
+    if (r.event === "workspace_entered") workspaceEnteredUsers.add(r.widHash);
+    if (r.event === "assistant_question_shown") assistantQuestionShownUsers.add(r.widHash);
+    if (r.event === "conversation_started") conversationStartedUsers.add(r.widHash);
+    if (r.event === "user_replied") userRepliedUsers.add(r.widHash);
+    if (r.event === "profile_patch_created") profilePatchCreatedUsers.add(r.widHash);
     if (r.event === "mentor_completed") mentoredUsers.add(r.widHash);
     if (r.event === "hunt_completed") huntedUsers.add(r.widHash);
     if (r.event === "resume_exported" || r.event === "outreach_copied") ahaUsers.add(r.widHash);
@@ -238,6 +261,12 @@ export async function summarizeTelemetry(days = 7): Promise<{
     eventCounts,
     funnel: {
       visited: users.size,
+      authUnlocked: authUnlockedUsers.size,
+      workspaceEntered: workspaceEnteredUsers.size,
+      assistantQuestionShown: assistantQuestionShownUsers.size,
+      conversationStarted: conversationStartedUsers.size,
+      userReplied: userRepliedUsers.size,
+      profilePatchCreated: profilePatchCreatedUsers.size,
       mentored: mentoredUsers.size,
       hunted: huntedUsers.size,
       ahaAction: ahaUsers.size,

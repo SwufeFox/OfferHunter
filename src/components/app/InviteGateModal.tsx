@@ -26,13 +26,20 @@ export function InviteGateModal({ onUnlocked }: { onUnlocked: () => void }) {
         setError(data.error || "邀请码无效，请重试。");
         return;
       }
+      const isWebView =
+        typeof window !== "undefined" &&
+        (window.location.search.includes("_wv=") ||
+          /MicroMessenger|QQ\/|Weibo|DingTalk|wv\)/i.test(navigator.userAgent));
       if (cleanUrl && typeof window !== "undefined") {
         const url = new URL(window.location.href);
         url.searchParams.delete("invite");
         url.searchParams.delete("code");
         window.history.replaceState({}, "", url.pathname + url.search + url.hash);
       }
-      trackEvent("auth_unlocked");
+      trackEvent("auth_unlocked", {
+        method: cleanUrl ? "url_invite" : "manual_code",
+        isWebView,
+      });
       onUnlocked();
     } catch {
       setError("网络请求失败，请稍后重试。");

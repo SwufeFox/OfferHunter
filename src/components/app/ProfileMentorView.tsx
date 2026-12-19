@@ -13,6 +13,7 @@ import {
   CloudUpload,
   Loader2,
   Check,
+  Sparkles,
 } from "lucide-react";
 import { buildMaterialsFormData } from "@/lib/client/extract-material";
 import { streamPostSse } from "@/lib/sse";
@@ -27,6 +28,33 @@ const MENTOR_TONES: readonly StepSliderOption<MentorTone>[] = [
   { id: "sharp", label: "犀利面试官", emoji: "🎯", hint: "直击硬伤，专注挖掘高信号亮点" },
   { id: "roast", label: "魔鬼压面", emoji: "🌶️", hint: "模拟大厂压力面，专挑最难顶的追问" },
 ];
+
+const QUICK_START_PROMPTS = [
+  {
+    id: "ask_me",
+    label: "开始补全档案 · 我不知道从哪说起，AI 先问我",
+    primary: true,
+    message: "我不知道从哪说起，请先问我几个简单的问题，带我一步步回忆并补全求职档案。",
+  },
+  {
+    id: "campus_start",
+    label: "从我的课程、比赛和社团经历开始",
+    primary: false,
+    message: "我还没什么正式实习，请从我的课程项目、比赛和社团经历开始问起，帮我挖出能写进简历的亮点。",
+  },
+  {
+    id: "blank_resume",
+    label: "我只有一份空白简历，带我一步步补全",
+    primary: false,
+    message: "我目前只有一份空白简历，请带我从头开始一步步补全求职档案。",
+  },
+  {
+    id: "three_questions",
+    label: "先问我 3 个问题",
+    primary: false,
+    message: "请先问我 3 个最容易回答的问题，帮我开启求职档案补全。",
+  },
+] as const;
 
 function profileRankBadge(completeness: number): { emoji: string; label: string } {
   if (completeness >= 85) return { emoji: "🏆", label: "Offer 磁铁" };
@@ -270,9 +298,12 @@ export function ProfileMentorView({
   const [draggingOver, setDraggingOver] = useState(false);
   const dragDepthRef = useRef(0);
   const [message, setMessage] = useState("");
-  const [tone, setTone] = useState<MentorTone>("sharp");
+  const [tone, setTone] = useState<MentorTone>(() =>
+    store.dialog.length === 0 && store.profile.experiences.length === 0 ? "mild" : "sharp",
+  );
   const [tonePopoverOpen, setTonePopoverOpen] = useState(false);
   const tonePopoverRef = useRef<HTMLDivElement>(null);
+  const openingQuestionTrackedRef = useRef(false);
   const [answeringQuestion, setAnsweringQuestion] = useState<string | null>(null);
   const [activeRelatedOffer, setActiveRelatedOffer] = useState<{
     id: string;
@@ -308,7 +339,6 @@ export function ProfileMentorView({
   const quickFileRef = useRef<HTMLInputElement>(null);
   const conversation = useRef<HTMLDivElement>(null);
   const abortRef = useRef<AbortController | null>(null);
-  const [loadingSample, setLoadingSample] = useState(false);
 
   const { profile, materials, dialog } = store;
   const enabledMatCount = materials.filter((m) => m.enabled).length;
@@ -340,6 +370,15 @@ export function ProfileMentorView({
     const pane = conversation.current;
     if (pane) pane.scrollTop = pane.scrollHeight;
   }, [lastMessage?.id, running, pendingUserText, traceSteps.length, error]);
+
+  useEffect(() => {
+    if (dialog.length > 0 || openingQuestionTrackedRef.current) return;
+    openingQuestionTrackedRef.current = true;
+    trackEvent("assistant_question_shown", {
+      isEmptyProfile: !profile.name && profile.experiences.length === 0,
+      materialsCount: materials.length,
+    });
+  }, [dialog.length, profile.name, profile.experiences.length, materials.length]);
 
   const quickUploadRef = useRef<(files: FileList | File[]) => Promise<void>>(async () => {});
 
@@ -412,49 +451,53 @@ export function ProfileMentorView({
   }
   quickUploadRef.current = quickUploadFiles;
 
-  async function loadSampleProfile() {
-    if (running || uploading || loadingSample) return;
-    setError(null);
-    setLoadingSample(true);
-    try {
-      const res = await fetch("/api/store", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "load_sample" }),
-      });
-      if (!res.ok) {
-        const data = (await res.json().catch(() => ({}))) as { error?: string };
-        setError(data.error || "示例加载失败");
-        return;
-      }
-      onStoreUpdated((await res.json()) as OfferHuntDatabase);
-      setLeftTab("profile");
-      setShowReview(false);
-    } catch {
-      setError("示例加载失败，请稍后重试。");
-    } finally {
-      setLoadingSample(false);
-    }
-  }
-
   function stopMentor() {
     abortRef.current?.abort();
     abortRef.current = null;
     trackEvent("mentor_aborted");
   }
 
-  async function runMentor(opts?: { customMessage?: string }) {
+  async function runMentor(opts?: { customMessage?: string; promptId?: string }) {
     const text = (opts?.customMessage ?? message).trim();
-    const isReply = opts?.customMessage === undefined;
-    if (running || uploading || (!text && (isReply || !enabledMatCount))) return;
+    const isQuickPrompt = Boolean(opts?.promptId);
+    const isTypedReply = opts?.customMessage === undefined;
+    if (running || uploading || (!text && (isTypedReply || !enabledMatCount))) return;
+
+    const isFirstConversationTurn = dialog.length === 0;
+    const source = isQuickPrompt
+      ? "quick_prompt"
+      : text
+        ? "typed"
+        : "analyze_materials";
+
+    if (isFirstConversationTurn) {
+      trackEvent("conversation_started", {
+        source,
+        ...(opts?.promptId ? { promptId: opts.promptId } : {}),
+        isEmptyProfile: !profile.name && profile.experiences.length === 0,
+      });
+    }
+
+    if (text) {
+      const userTurnCount = dialog.filter((m) => m.role === "user").length;
+      trackEvent("user_replied", {
+        turn: userTurnCount + 1,
+        source: isQuickPrompt ? "quick_prompt" : "typed",
+        hasAnsweringQuestion: Boolean(isTypedReply && answeringQuestion),
+        chars: text.length,
+        ...(opts?.promptId ? { promptId: opts.promptId } : {}),
+      });
+    }
 
     const controller = new AbortController();
     abortRef.current = controller;
-    const activeQuestion = isReply ? answeringQuestion : null;
-    if (isReply && text) {
+    const activeQuestion = isTypedReply ? answeringQuestion : null;
+    if (text) {
       setPendingUserText(activeQuestion ? `「${activeQuestion}」\n${text}` : text);
-      setMessage("");
-      setAnsweringQuestion(null);
+      if (isTypedReply) {
+        setMessage("");
+        setAnsweringQuestion(null);
+      }
     } else {
       setPendingUserText(null);
     }
@@ -500,6 +543,11 @@ export function ProfileMentorView({
   }
 
   const recentChat = dialog.slice(-8);
+  const isFirstVisitOnboarding =
+    dialog.length === 0 &&
+    !profile.name &&
+    profile.experiences.length === 0 &&
+    materials.length === 0;
   const busy = running || uploading;
   const tabs = [
     { id: "profile", label: "个人档案" },
@@ -512,34 +560,41 @@ export function ProfileMentorView({
   );
 
   return (
-    <div className="flex h-full min-h-0 flex-col overflow-hidden bg-white [overflow-wrap:anywhere] sm:rounded-[20px] lg:grid lg:grid-cols-[minmax(300px,29%)_1fr]">
-      <nav
-        aria-label="建档视图"
-        className="flex shrink-0 justify-evenly border-b border-[var(--md-sys-color-outline-variant)]/60 lg:hidden"
-      >
-        <button
-          type="button"
-          className="pane-tab"
-          aria-pressed={showReview}
-          onClick={() => setShowReview(true)}
+    <div
+      className={`flex h-full min-h-0 flex-col overflow-hidden bg-white [overflow-wrap:anywhere] sm:rounded-[20px] ${
+        isFirstVisitOnboarding ? "" : "lg:grid lg:grid-cols-[minmax(300px,29%)_1fr]"
+      }`}
+    >
+      {!isFirstVisitOnboarding && (
+        <nav
+          aria-label="建档视图"
+          className="flex shrink-0 justify-evenly border-b border-[var(--md-sys-color-outline-variant)]/60 lg:hidden"
         >
-          简历点评
-        </button>
-        {tabs.map(({ id, label }) => (
           <button
-            key={id}
             type="button"
             className="pane-tab"
-            aria-pressed={!showReview && leftTab === id}
-            onClick={() => {
-              setLeftTab(id);
-              setShowReview(false);
-            }}
+            aria-pressed={showReview}
+            onClick={() => setShowReview(true)}
           >
-            {label}
+            AI 对话
           </button>
-        ))}
-      </nav>
+          {tabs.map(({ id, label }) => (
+            <button
+              key={id}
+              type="button"
+              className="pane-tab"
+              aria-pressed={!showReview && leftTab === id}
+              onClick={() => {
+                setLeftTab(id);
+                setShowReview(false);
+              }}
+            >
+              {label}
+            </button>
+          ))}
+        </nav>
+      )}
+      {!isFirstVisitOnboarding && (
       <section
         aria-label="个人档案和素材"
         className={`${showReview ? "hidden" : "flex"} min-h-0 flex-1 flex-col bg-[var(--md-sys-color-surface-container-low)] lg:flex lg:h-full`}
@@ -714,6 +769,7 @@ export function ProfileMentorView({
           )}
         </div>
       </section>
+      )}
       <section
         aria-label="简历点评"
         onDragEnter={(e) => {
@@ -748,34 +804,97 @@ export function ProfileMentorView({
           </div>
         )}
         <header className="flex shrink-0 items-center justify-between gap-2 px-5 py-2 sm:px-8 lg:min-h-14">
-          <h2 className="hidden text-base font-semibold lg:block">简历点评</h2>
+          <h2 className="hidden text-base font-semibold lg:block">AI 建档对话</h2>
           <div className="ml-auto flex items-center gap-2">
             {analyze}
           </div>
         </header>
         <div ref={conversation} className="min-h-0 flex-1 overflow-y-auto px-5 sm:px-8">
           <div className="mx-auto flex min-h-full max-w-[44rem] flex-col gap-5 py-5">
-            {recentChat.length === 0 && !pendingUserText && !busy ? (
-              <div className="my-auto max-w-md space-y-4 self-center">
-                <h2 className="text-2xl font-semibold leading-snug">最近做过什么项目？</h2>
-                <p className="text-sm leading-relaxed text-[var(--md-sys-color-on-surface-variant)]">
-                  写一段经历，或直接拖入 / Ctrl+V 粘贴简历与截图。
-                </p>
-                <div className="flex flex-wrap items-center gap-2.5">
-                  <md-outlined-button onClick={() => quickFileRef.current?.click()}>
-                    上传已有简历
-                  </md-outlined-button>
-                  {!profile.name && profile.experiences.length === 0 && materials.length === 0 && (
-                    <md-filled-tonal-button
-                      disabled={loadingSample}
-                      onClick={() => void loadSampleProfile()}
-                    >
-                      {loadingSample ? "正在加载…" : "一键体验示例档案"}
-                    </md-filled-tonal-button>
+            {recentChat.length === 0 && (
+              <div className={isFirstVisitOnboarding ? "my-auto space-y-5 py-2" : "space-y-4"}>
+                {isFirstVisitOnboarding && (
+                  <div className="flex flex-wrap items-center gap-2 text-xs text-[var(--md-sys-color-on-surface-variant)]">
+                    <span className="inline-flex items-center gap-1.5 rounded-full bg-[var(--md-sys-color-primary-container)]/65 px-3 py-1 font-medium text-[var(--md-sys-color-on-primary-container)]">
+                      <span>1</span>
+                      <span>随便说一件事</span>
+                    </span>
+                    <span aria-hidden className="opacity-40">→</span>
+                    <span className="inline-flex items-center gap-1.5 rounded-full bg-[var(--md-sys-color-surface-container-low)] px-3 py-1">
+                      <span>2</span>
+                      <span>AI 追问挖亮点</span>
+                    </span>
+                    <span aria-hidden className="opacity-40">→</span>
+                    <span className="inline-flex items-center gap-1.5 rounded-full bg-[var(--md-sys-color-surface-container-low)] px-3 py-1">
+                      <span>3</span>
+                      <span>自动生成求职档案</span>
+                    </span>
+                  </div>
+                )}
+                <div className="rounded-2xl rounded-tl-md bg-[var(--md-sys-color-surface-container-low)]/75 px-5 py-5 sm:px-6">
+                  <div className="mb-2.5 flex items-center gap-1.5 text-xs font-medium text-[var(--md-sys-color-primary)]">
+                    <Sparkles className="size-3.5" aria-hidden />
+                    <span>OfferHunt AI 教练</span>
+                  </div>
+                  <h3 className="text-lg font-semibold leading-snug text-[var(--md-sys-color-on-surface)] sm:text-xl">
+                    不用自己整理，直接告诉我你做过什么
+                  </h3>
+                  <p className="mt-2 text-[14px] leading-[1.8] text-[var(--md-sys-color-on-surface)] sm:text-[15px]">
+                    哪怕只记得个大概，我也会通过提问帮你拆成能写进简历的项目经历，并实时整理到你的求职档案里。
+                  </p>
+                  <p className="mt-2 text-xs leading-relaxed text-[var(--md-sys-color-on-surface-variant)] sm:text-sm">
+                    点下面主按钮立刻由 AI 主动发问，或选一个最贴近你的起点：
+                  </p>
+                  {!pendingUserText && !busy && (
+                    <div className="mt-4 space-y-2.5">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void runMentor({
+                            customMessage: QUICK_START_PROMPTS[0].message,
+                            promptId: QUICK_START_PROMPTS[0].id,
+                          })
+                        }
+                        className="inline-flex w-full items-center justify-center gap-2 rounded-full bg-[var(--md-sys-color-primary)] px-5 py-3 text-sm font-medium text-white shadow-xs transition-opacity hover:opacity-90 sm:w-auto"
+                      >
+                        <Sparkles className="size-4 shrink-0" aria-hidden />
+                        <span>{QUICK_START_PROMPTS[0].label}</span>
+                        <CornerDownLeft className="size-4 shrink-0 opacity-80" aria-hidden />
+                      </button>
+                      <div className="flex flex-wrap gap-2">
+                        {QUICK_START_PROMPTS.slice(1).map((item) => (
+                          <button
+                            key={item.id}
+                            type="button"
+                            onClick={() =>
+                              void runMentor({ customMessage: item.message, promptId: item.id })
+                            }
+                            className="inline-flex items-center gap-1.5 rounded-full border border-[var(--md-sys-color-outline-variant)] bg-white px-3.5 py-2 text-left text-xs font-medium text-[var(--md-sys-color-on-surface)] transition-colors hover:border-[var(--md-sys-color-primary)] hover:text-[var(--md-sys-color-primary)] sm:text-[13px]"
+                          >
+                            <span>{item.label}</span>
+                            <CornerDownLeft className="size-3.5 shrink-0 opacity-75" aria-hidden />
+                          </button>
+                        ))}
+                      </div>
+                    </div>
                   )}
                 </div>
+                {!pendingUserText && !busy && (
+                  <div className="flex flex-wrap items-center gap-x-2 gap-y-1 px-1 text-xs text-[var(--md-sys-color-on-surface-variant)]">
+                    <span>已有现成简历或笔记？</span>
+                    <button
+                      type="button"
+                      onClick={() => quickFileRef.current?.click()}
+                      className="font-medium text-[var(--md-sys-color-primary)] hover:underline"
+                    >
+                      直接上传文件
+                    </button>
+                    <span>，或拖入 / Ctrl+V 粘贴截图</span>
+                  </div>
+                )}
               </div>
-            ) : (
+            )}
+            {recentChat.length > 0 && (
               <>
                 {recentChat.map((msg, idx) =>
                   msg.role === "user" ? (
@@ -798,15 +917,14 @@ export function ProfileMentorView({
                     </div>
                   ),
                 )}
-
-                {pendingUserText && (
-                  <div className="flex justify-end">
-                    <div className="max-w-[85%] whitespace-pre-wrap rounded-2xl rounded-tr-md bg-[var(--md-sys-color-primary-container)]/75 px-4 py-2.5 text-sm leading-relaxed text-[var(--md-sys-color-on-primary-container)]">
-                      {pendingUserText}
-                    </div>
-                  </div>
-                )}
               </>
+            )}
+            {pendingUserText && (
+              <div className="flex justify-end">
+                <div className="max-w-[85%] whitespace-pre-wrap rounded-2xl rounded-tr-md bg-[var(--md-sys-color-primary-container)]/75 px-4 py-2.5 text-sm leading-relaxed text-[var(--md-sys-color-on-primary-container)]">
+                  {pendingUserText}
+                </div>
+              </div>
             )}
 
             {uploading && (
@@ -926,11 +1044,17 @@ export function ProfileMentorView({
               <textarea
                 ref={inputRef}
                 name="experience"
-                aria-label="补充经历"
+                aria-label="和 AI 对话补全档案"
                 rows={1}
                 value={message}
                 disabled={running}
-                placeholder={answeringQuestion ? "写下你的回答…" : "写一段经历，或 Ctrl+V 粘贴截图 / 拖入文件…"}
+                placeholder={
+                  answeringQuestion
+                    ? "直接回复这个问题，不用讲究格式…"
+                    : recentChat.length === 0
+                      ? "不用整理格式，像聊天一样告诉我你做过什么…"
+                      : "继续回复或补充细节，也可 Ctrl+V 粘贴截图 / 拖入文件…"
+                }
                 onChange={(e) => setMessage(e.target.value)}
                 onKeyDown={(e) => {
                   if (
@@ -965,6 +1089,21 @@ export function ProfileMentorView({
                   <Paperclip size={15} aria-hidden />
                   <span>上传<span className="hidden sm:inline">素材</span></span>
                 </button>
+                {recentChat.length === 0 && !message.trim() && !busy && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      void runMentor({
+                        customMessage: QUICK_START_PROMPTS[0].message,
+                        promptId: "composer_ask_me",
+                      })
+                    }
+                    className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[var(--md-sys-color-primary-container)]/75 px-2.5 py-1.5 text-xs font-medium text-[var(--md-sys-color-on-primary-container)] transition-opacity hover:opacity-90"
+                  >
+                    <Sparkles size={13} aria-hidden />
+                    <span>帮我问</span>
+                  </button>
+                )}
                 {profile.experiences.length > 0 && !busy && (
                   <button
                     type="button"

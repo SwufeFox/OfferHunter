@@ -67,6 +67,7 @@ export default function OfferHuntApp() {
   const [store, setStore] = useState<OfferHuntDatabase | null>(null);
   const [loadFailed, setLoadFailed] = useState(false);
   const [authRequired, setAuthRequired] = useState(false);
+  const workspaceEnteredRef = useRef(false);
   const [websiteCaptureSupported, setWebsiteCaptureSupported] = useState(true);
   const [accountSnapshot, setAccountSnapshot] = useState<AccountSnapshot | null>(null);
   const [accountModalOpen, setAccountModalOpen] = useState(false);
@@ -119,6 +120,26 @@ export default function OfferHuntApp() {
   useEffect(() => {
     void bootstrap();
   }, [bootstrap]);
+
+  useEffect(() => {
+    if (!store || authRequired || workspaceEnteredRef.current) return;
+    workspaceEnteredRef.current = true;
+    const isWebView =
+      typeof window !== "undefined" &&
+      (window.location.search.includes("_wv=") ||
+        /MicroMessenger|QQ\/|Weibo|DingTalk|wv\)/i.test(navigator.userAgent));
+    const isEmptyProfile =
+      !store.profile.name &&
+      store.profile.experiences.length === 0 &&
+      store.materials.length === 0;
+    trackEvent("workspace_entered", {
+      view,
+      isEmptyProfile,
+      dialogCount: store.dialog.length,
+      materialsCount: store.materials.length,
+      isWebView,
+    });
+  }, [store, authRequired, view]);
 
   async function mutateStore(payload: Record<string, unknown>) {
     const res = await fetch("/api/store", {
