@@ -1,7 +1,14 @@
-import type { Metadata } from "next";
+import type { Metadata, Viewport } from "next";
 import { JetBrains_Mono, Newsreader, Roboto_Flex } from "next/font/google";
 import { MaterialProvider } from "@/components/material/MaterialProvider";
 import "./globals.css";
+
+export const viewport: Viewport = {
+  width: "device-width",
+  initialScale: 1,
+  viewportFit: "cover",
+  interactiveWidget: "resizes-content",
+};
 
 const robotoFlex = Roboto_Flex({
   subsets: ["latin"],
@@ -45,7 +52,7 @@ export default function RootLayout({
       suppressHydrationWarning
       className={`${robotoFlex.variable} ${newsreader.variable} ${jetbrainsMono.variable} scroll-smooth`}
     >
-      <body className="min-h-screen antialiased">
+      <body className="h-dvh overflow-hidden antialiased">
         <MaterialProvider>{children}</MaterialProvider>
       </body>
     </html>

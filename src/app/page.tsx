@@ -266,7 +266,7 @@ export default function OfferHuntApp() {
 
   return (
     <MotionConfig reducedMotion="user">
-      <div className="flex h-dvh flex-col overflow-hidden">
+      <div className="fixed inset-0 flex flex-col overflow-hidden bg-[var(--md-sys-color-surface)]">
         <header className="shrink-0 [scrollbar-gutter:stable]">
           <div className="mx-auto flex h-14 max-w-7xl items-center justify-between gap-1.5 px-2.5 sm:h-16 sm:gap-3 sm:px-6">
             <div className="relative flex min-w-0 items-center">
@@ -385,7 +385,7 @@ export default function OfferHuntApp() {
                   mass: 0.82,
                   opacity: { duration: 0.2, ease: "easeOut" as const },
                 },
-                className: `absolute inset-0 h-full overflow-y-auto px-3 [scrollbar-gutter:stable] sm:px-6 ${
+                className: `absolute inset-0 h-full overflow-y-auto overscroll-contain px-3 [scrollbar-gutter:stable] sm:px-6 ${
                   isCurrent ? "z-10 pointer-events-auto" : "z-0 pointer-events-none select-none"
                 }`,
                 "aria-hidden": !isCurrent,
@@ -395,7 +395,14 @@ export default function OfferHuntApp() {
 
             return (
               <>
-                <motion.div {...tabMotion(0)} className={`${tabMotion(0).className} pb-4`}>
+                <motion.div
+                  {...tabMotion(0)}
+                  className={`absolute inset-0 h-full overflow-hidden px-0 pb-0 sm:px-6 sm:pb-4 ${
+                    activeIndex === 0
+                      ? "z-10 pointer-events-auto"
+                      : "z-0 pointer-events-none select-none"
+                  }`}
+                >
                   <div className="mx-auto h-full max-w-7xl">
                     <ProfileMentorView
                       store={store}

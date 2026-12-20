@@ -84,7 +84,7 @@ export function InviteGateModal({ onUnlocked }: { onUnlocked: () => void }) {
   }
 
   return (
-    <main className="flex min-h-dvh items-center justify-center bg-[var(--md-sys-color-surface-container-low)] p-4 sm:p-6">
+    <main className="flex h-dvh items-start justify-center overflow-y-auto overscroll-contain bg-[var(--md-sys-color-surface-container-low)] p-4 sm:items-center sm:p-6">
       <div className="grid w-full max-w-4xl overflow-hidden rounded-[28px] border border-[var(--md-sys-color-outline-variant)]/70 bg-white shadow-sm md:grid-cols-12">
         <div className="flex flex-col justify-between p-6 sm:p-8 md:col-span-7">
           <div>
