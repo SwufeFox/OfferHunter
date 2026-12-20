@@ -154,6 +154,9 @@ export function OfferHuntWorkspace({
       "",
   );
   const [error, setError] = useState<string | null>(null);
+  const [activeSearchSessionId, setActiveSearchSessionId] = useState<string | null>(
+    () => store.offers.find((o) => o.searchSessionId)?.searchSessionId ?? null,
+  );
   const [selectedOfferId, setSelectedOfferId] = useState<string | null>(store.offers[0]?.id ?? null);
   const [companyScale, setCompanyScale] = useState<CompanyScale>("all");
   const [detailTab, setDetailTab] = useState<DetailTab>("resume");
@@ -218,6 +221,7 @@ export function OfferHuntWorkspace({
         report: OfferHuntReport | null;
         summary: RunSummary;
         store?: OfferHuntDatabase;
+        searchSessionId?: string;
       }>(
         "/api/hunt",
         { companyScale, searchQuery: query.trim() },
@@ -228,11 +232,18 @@ export function OfferHuntWorkspace({
           onResult(data) {
             if (data.store) {
               onStoreUpdated(data.store);
-              const chosen = data.report?.discoveredOffers[0];
+              const nextSessionId =
+                data.searchSessionId ??
+                data.store.offers.find((o) => o.searchSessionId)?.searchSessionId ??
+                null;
+              if (nextSessionId) setActiveSearchSessionId(nextSessionId);
+              const sessionOffers = nextSessionId
+                ? data.store.offers.filter((o) => o.searchSessionId === nextSessionId)
+                : data.store.offers;
               const first =
-                data.store.offers.find(
-                  (item) => item.sourceUrl === chosen?.sourceUrl && item.role === chosen?.role,
-                ) ?? data.store.offers[0];
+                sessionOffers.find((o) => !o.isAlternate) ??
+                sessionOffers[0] ??
+                data.store.offers[0];
               setSelectedOfferId(first?.id ?? null);
               setDetailTab("resume");
               if (first?.aestheticDna.primaryColor) {
@@ -496,68 +507,120 @@ export function OfferHuntWorkspace({
                 </button>
               </div>
             )}
-            <div className="-mx-1 flex snap-x gap-2 overflow-x-auto px-1 pb-1 lg:mx-0 lg:block lg:space-y-1.5 lg:overflow-visible lg:px-0 lg:pb-0">
-            {offers.map((offer) => {
-              const active = offer.id === selectedOffer?.id;
-              const stageLabel = STAGES.find((s) => s.id === offer.stage)?.label;
-              return (
-                <button
-                  key={offer.id}
-                  aria-pressed={active}
-                  type="button"
-                  onClick={() => {
-                    setSelectedOfferId(offer.id);
-                    applyMaterialDynamicSeed(offer.aestheticDna.primaryColor);
-                  }}
-                  className={`relative block w-[210px] shrink-0 snap-start overflow-hidden rounded-xl px-3.5 py-2.5 text-left transition-colors lg:w-full lg:py-3 ${
-                    active
-                      ? "bg-[var(--md-sys-color-primary-container)]/55 ring-1.5 ring-[var(--md-sys-color-primary)]"
-                      : "bg-[var(--md-sys-color-surface-container-lowest)] hover:bg-[var(--md-sys-color-surface-container-low)]"
-                  }`}
-                >
-                  <md-ripple />
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="flex min-w-0 items-center gap-2">
-                      <span
-                        className="h-2.5 w-2.5 shrink-0 rounded-full"
-                        style={{ backgroundColor: offer.aestheticDna.primaryColor }}
-                      />
-                      <span className="truncate text-[13px] font-semibold text-[var(--md-sys-color-on-surface)]">
-                        {offer.company}
-                      </span>
-                    </span>
-                    <span className="font-code shrink-0 text-[11px] font-medium text-[var(--md-sys-color-on-surface-variant)]">
-                      {offer.packageReady === false
-                        ? tailoringIds.includes(offer.id)
-                          ? "生成中…"
-                          : (
-                            <span
-                              className={
-                                offer.matchScore < 60
-                                  ? "text-amber-700"
-                                  : offer.matchScore >= 80
-                                    ? "text-emerald-700"
-                                    : ""
-                              }
-                            >
-                              {offer.matchScore}%
-                            </span>
-                          )
-                        : stageLabel}
-                    </span>
-                  </div>
-                  <div className="mt-0.5 flex items-center justify-between gap-2 pl-4.5">
-                    <span className="truncate text-[11px] text-[var(--md-sys-color-on-surface-variant)]">
-                      {offer.role}
-                    </span>
-                    <span className="shrink-0 text-[11px] text-[var(--md-sys-color-on-surface-variant)]">
-                      {sourceLabel(offer)}
-                    </span>
-                  </div>
-                </button>
+            {(() => {
+              const hasSession = Boolean(
+                activeSearchSessionId &&
+                  offers.some((o) => o.searchSessionId === activeSearchSessionId),
               );
-            })}
-            </div>
+              const primaryOffers = hasSession
+                ? offers.filter((o) => o.searchSessionId === activeSearchSessionId && !o.isAlternate)
+                : offers.filter((o) => !o.isAlternate);
+              const alternateOffers = hasSession
+                ? offers.filter((o) => o.searchSessionId === activeSearchSessionId && o.isAlternate)
+                : offers.filter((o) => o.isAlternate);
+              const historyOffers = hasSession
+                ? offers.filter((o) => o.searchSessionId !== activeSearchSessionId)
+                : [];
+
+              const renderOfferCard = (offer: StoredOfferRecord) => {
+                const active = offer.id === selectedOffer?.id;
+                const stageLabel = STAGES.find((s) => s.id === offer.stage)?.label;
+                return (
+                  <button
+                    key={offer.id}
+                    aria-pressed={active}
+                    type="button"
+                    onClick={() => {
+                      setSelectedOfferId(offer.id);
+                      applyMaterialDynamicSeed(offer.aestheticDna.primaryColor);
+                    }}
+                    className={`relative block w-[210px] shrink-0 snap-start overflow-hidden rounded-xl px-3.5 py-2.5 text-left transition-colors lg:w-full lg:py-3 ${
+                      active
+                        ? "bg-[var(--md-sys-color-primary-container)]/55 ring-1.5 ring-[var(--md-sys-color-primary)]"
+                        : "bg-[var(--md-sys-color-surface-container-lowest)] hover:bg-[var(--md-sys-color-surface-container-low)]"
+                    }`}
+                  >
+                    <md-ripple />
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="flex min-w-0 items-center gap-2">
+                        <span
+                          className="h-2.5 w-2.5 shrink-0 rounded-full"
+                          style={{ backgroundColor: offer.aestheticDna.primaryColor }}
+                        />
+                        <span className="truncate text-[13px] font-semibold text-[var(--md-sys-color-on-surface)]">
+                          {offer.company}
+                        </span>
+                      </span>
+                      <span className="font-code shrink-0 text-[11px] font-medium text-[var(--md-sys-color-on-surface-variant)]">
+                        {offer.packageReady === false
+                          ? tailoringIds.includes(offer.id)
+                            ? "生成中…"
+                            : (
+                              <span
+                                className={
+                                  offer.isAlternate || offer.matchScore < 60
+                                    ? "text-amber-700"
+                                    : offer.matchScore >= 80
+                                      ? "text-emerald-700"
+                                      : ""
+                                }
+                              >
+                                {offer.matchScore}%
+                              </span>
+                            )
+                          : stageLabel}
+                      </span>
+                    </div>
+                    <div className="mt-0.5 flex items-center justify-between gap-2 pl-4.5">
+                      <span className="truncate text-[11px] text-[var(--md-sys-color-on-surface-variant)]">
+                        {offer.role}
+                      </span>
+                      <span className="shrink-0 text-[11px] text-[var(--md-sys-color-on-surface-variant)]">
+                        {offer.location || sourceLabel(offer)}
+                      </span>
+                    </div>
+                  </button>
+                );
+              };
+
+              return (
+                <>
+                  {primaryOffers.length > 0 ? (
+                    <div className="-mx-1 flex snap-x gap-2 overflow-x-auto px-1 pb-1 lg:mx-0 lg:block lg:space-y-1.5 lg:overflow-visible lg:px-0 lg:pb-0">
+                      {primaryOffers.map(renderOfferCard)}
+                    </div>
+                  ) : (
+                    hasSession && (
+                      <p className="rounded-xl bg-[var(--md-sys-color-surface-container-low)] px-3 py-2.5 text-xs text-[var(--md-sys-color-on-surface-variant)]">
+                        本轮暂未命中完全符合城市/类型硬约束的岗位，可展开下方备选或调整关键词。
+                      </p>
+                    )
+                  )}
+
+                  {alternateOffers.length > 0 && (
+                    <details open={primaryOffers.length === 0} className="pt-1">
+                      <summary className="cursor-pointer px-1 py-1 text-[11px] font-medium text-amber-800">
+                        跨城 / 远程备选（{alternateOffers.length}）
+                      </summary>
+                      <div className="mt-1.5 -mx-1 flex snap-x gap-2 overflow-x-auto px-1 pb-1 lg:mx-0 lg:block lg:space-y-1.5 lg:overflow-visible lg:px-0 lg:pb-0">
+                        {alternateOffers.map(renderOfferCard)}
+                      </div>
+                    </details>
+                  )}
+
+                  {historyOffers.length > 0 && (
+                    <details className="pt-1">
+                      <summary className="cursor-pointer px-1 py-1 text-[11px] font-medium text-[var(--md-sys-color-on-surface-variant)]">
+                        历史已保存（{historyOffers.length}）
+                      </summary>
+                      <div className="mt-1.5 -mx-1 flex snap-x gap-2 overflow-x-auto px-1 pb-1 lg:mx-0 lg:block lg:space-y-1.5 lg:overflow-visible lg:px-0 lg:pb-0">
+                        {historyOffers.map(renderOfferCard)}
+                      </div>
+                    </details>
+                  )}
+                </>
+              );
+            })()}
           </div>
 
           {selectedOffer && (

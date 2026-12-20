@@ -5,6 +5,12 @@ export interface ChatGptPickedOffer {
   raw: RawWebOffer;
   matchScore: number;
   gap: string;
+  isAlternate?: boolean;
+}
+
+interface SearchConstraints {
+  locations: string[];
+  employmentTypes: string[];
 }
 
 interface DsSearchItem {
@@ -33,6 +39,8 @@ interface ExtractedPick {
   salary?: string;
   summary: string;
   gap: string;
+  matchesLocation: boolean;
+  matchesEmploymentType: boolean;
 }
 
 function normalizeUrl(raw: string): string {
@@ -112,7 +120,7 @@ async function planSearchQueries(params: {
   apiKey: string;
   baseUrl: string;
   model: string;
-}): Promise<string[]> {
+}): Promise<{ queries: string[]; constraints: SearchConstraints }> {
   const { searchQuery, companyScale, db, targetCompanies, excludeCompanies, apiKey, baseUrl, model } = params;
   const scaleHint =
     companyScale === "startup"
@@ -122,7 +130,7 @@ async function planSearchQueries(params: {
         : "不限公司体量，优先真实可直投的在招岗位";
 
   const prompt = [
-    "你是求职搜索引擎的查询规划器。请模仿 ChatGPT Search 的方式，根据用户目标和背景，生成 3 条互补的高精准网页搜索 query，用来找到真实正在招聘的岗位详情页（不要简历模板、不要攻略文章）。",
+    "你是求职搜索引擎的查询规划器。请模仿 ChatGPT Search 的方式，先从用户搜索词中提取硬约束（城市 locations、岗位性质 employmentTypes 如 实习/校招/社招），再生成 3 条互补的高精准网页搜索 query，用来找到真实正在招聘的岗位详情页（不要简历模板、不要攻略文章）。",
     `用户搜索词：${searchQuery}`,
     `公司体量偏好：${scaleHint}`,
     db.profile.education ? `教育背景：${db.profile.education}` : "",
@@ -131,21 +139,38 @@ async function planSearchQueries(params: {
     targetCompanies.length ? `指定目标公司：${targetCompanies.join("、")}` : "",
     excludeCompanies.length ? `尽量避开已搜过的公司：${excludeCompanies.slice(0, 8).join("、")}` : "",
     "要求：",
-    "- 3 条 query 覆盖不同渠道：例如 1 条针对 BOSS 直聘真实岗位页（可用 site:zhipin.com/job_detail -site:cv.zhipin.com），1 条针对企业官方招聘页/大厂校招，1 条针对全网真实招聘（英文岗位可搜 Greenhouse/Ashby/Lever/Wellfound）。",
+    "- 如果用户指定了国内城市（如上海/北京/深圳/杭州等），所有 3 条 query 都必须严格带该城市名并聚焦国内招聘渠道（如 site:zhipin.com/job_detail -site:cv.zhipin.com、国内大厂校招官网、牛客/实习僧），禁止去搜海外英文站。",
+    "- 如果用户指定了实习或校招，所有 query 必须明确带上「实习」或「校招」限定词。",
     "- 每条 query 简短精准，不要堆砌过多布尔条件。",
-    '仅返回严格 JSON：{"queries":["query1","query2","query3"]}',
+    '仅返回严格 JSON：{"constraints":{"locations":["上海"],"employmentTypes":["实习"]},"queries":["query1","query2","query3"]}',
   ]
     .filter(Boolean)
     .join("\n");
 
-  const parsed = await callLlmJson<{ queries?: unknown }>({
+  const parsed = await callLlmJson<{
+    queries?: unknown;
+    constraints?: { locations?: unknown; employmentTypes?: unknown };
+  }>({
     apiKey,
     baseUrl,
     model,
     prompt,
-    maxTokens: 300,
+    maxTokens: 350,
     timeoutMs: 7000,
   });
+
+  const locations = Array.isArray(parsed?.constraints?.locations)
+    ? parsed.constraints.locations
+        .map((x) => (typeof x === "string" ? x.trim() : ""))
+        .filter(Boolean)
+        .slice(0, 4)
+    : [];
+  const employmentTypes = Array.isArray(parsed?.constraints?.employmentTypes)
+    ? parsed.constraints.employmentTypes
+        .map((x) => (typeof x === "string" ? x.trim() : ""))
+        .filter(Boolean)
+        .slice(0, 4)
+    : [];
 
   const planned = Array.isArray(parsed?.queries)
     ? parsed.queries
@@ -154,13 +179,17 @@ async function planSearchQueries(params: {
         .slice(0, 3)
     : [];
 
-  if (planned.length > 0) return planned;
-
-  return [
-    `site:zhipin.com/job_detail ${searchQuery} -site:cv.zhipin.com`,
-    `${searchQuery} 官方招聘 岗位职责`,
-    `${searchQuery} 招聘`,
-  ];
+  return {
+    constraints: { locations, employmentTypes },
+    queries:
+      planned.length > 0
+        ? planned
+        : [
+            `site:zhipin.com/job_detail ${searchQuery} -site:cv.zhipin.com`,
+            `${searchQuery} 官方招聘 岗位职责`,
+            `${searchQuery} 招聘`,
+          ],
+  };
 }
 
 async function runDeepSeekSearch(queries: string[], oriQuestion: string): Promise<RawSearchHit[]> {
@@ -223,16 +252,41 @@ async function runDeepSeekSearch(queries: string[], oriQuestion: string): Promis
   return merged.sort((a, b) => b.rerankScore - a.rerankScore).slice(0, 16);
 }
 
+function violatesLocationHardConstraint(
+  item: { location: string; title: string; snippet: string },
+  requiredLocations: string[],
+): boolean {
+  if (requiredLocations.length === 0) return false;
+  const hay = `${item.location} ${item.title} ${item.snippet}`.toLowerCase();
+  const hasRequired = requiredLocations.some((loc) => hay.includes(loc.toLowerCase()));
+  if (hasRequired) return false;
+  const asksChinaCity = requiredLocations.some((loc) => /[\u4e00-\u9fa5]/.test(loc));
+  if (
+    asksChinaCity &&
+    /\b(?:us only|united states|usa|paris|london|europe|emea|new york|san francisco|seattle|austin|boston|berlin|toronto|uk|remote\s*\(us\))\b/i.test(
+      hay,
+    )
+  ) {
+    return true;
+  }
+  // If location is explicitly stated and doesn't match any required city
+  if (item.location.trim().length > 0 && !/不限|全国/.test(item.location)) {
+    return true;
+  }
+  return false;
+}
+
 async function pickAndExtractChunk(params: {
   chunk: RawSearchHit[];
   pickLimit: number;
   searchQuery: string;
+  constraints: SearchConstraints;
   db: OfferHuntDatabase;
   apiKey: string;
   baseUrl: string;
   model: string;
 }): Promise<ExtractedPick[]> {
-  const { chunk, pickLimit, searchQuery, db, apiKey, baseUrl, model } = params;
+  const { chunk, pickLimit, searchQuery, constraints, db, apiKey, baseUrl, model } = params;
   if (chunk.length === 0) return [];
 
   const listing = chunk
@@ -244,13 +298,16 @@ async function pickAndExtractChunk(params: {
 
   const prompt = [
     `候选人搜索目标：${searchQuery}`,
+    constraints.locations.length ? `硬约束-城市：${constraints.locations.join(" / ")}` : "",
+    constraints.employmentTypes.length ? `硬约束-岗位类型：${constraints.employmentTypes.join(" / ")}` : "",
     db.profile.education ? `教育背景：${db.profile.education}` : "",
     db.profile.skills.length ? `已有技能：${db.profile.skills.slice(0, 8).join("、")}` : "",
-    `请从下面 ${chunk.length} 条真实搜索结果中，挑选最符合目标方向的最多 ${pickLimit} 个「真实在招岗位」，按推荐程度从高到低排序。`,
+    `请从下面 ${chunk.length} 条真实搜索结果中，挑选最符合目标方向的最多 ${pickLimit} 个「真实在招岗位」，优先挑选同时满足城市和岗位类型硬约束的岗位，按推荐程度从高到低排序。`,
     "严格筛选标准：",
-    "- 直接淘汰：简历模板页、求职攻略、新闻文章、明显跨方向的岗位（如搜开发却出现品牌设计/销售/招聘/标注等）。",
-    "- 不要打分，只挑选真正值得投递的岗位，并从标题和摘要里提取干净的 company（若摘要未写明则填页面平台+团队描述，不编造）、role（真实岗位名，不要把薪资当岗位名）、location、salary（可选）、summary（1-2句真实岗位职责摘要）、gap（可选：1句简短缺口提示，匹配良好留空）。",
-    '仅返回严格 JSON：{"picked":[{"index":0,"company":"公司名","role":"岗位名","location":"城市或远程","salary":"","summary":"岗位核心职责","gap":""}]}',
+    "- 直接淘汰：简历模板页、求职攻略、新闻文章、明显偏离目标方向的岗位（如搜 AI 应用开发却出现 Brand Designer、Cloud Support Engineer、纯销售/招聘等）。",
+    "- 必须如实填写 matchesLocation（是否符合硬约束城市；若无城市约束填 true）和 matchesEmploymentType（是否符合硬约束实习/校招类型；若无类型约束填 true），严禁把 Paris / US Only / 社招全职标为 true。",
+    "- 不要打分，提取干净的 company、role（真实岗位名，不要把薪资当岗位名）、location、salary（可选）、summary（1-2句职责摘要）、gap（若不满足城市或实习约束，或有明显缺口，用 1 句简短中文写明）。",
+    '仅返回严格 JSON：{"picked":[{"index":0,"company":"公司名","role":"岗位名","location":"城市","salary":"","summary":"岗位核心职责","gap":"","matchesLocation":true,"matchesEmploymentType":true}]}',
     listing,
   ]
     .filter(Boolean)
@@ -265,13 +322,15 @@ async function pickAndExtractChunk(params: {
       salary?: string;
       summary?: string;
       gap?: string;
+      matchesLocation?: boolean;
+      matchesEmploymentType?: boolean;
     }>;
   }>({
     apiKey,
     baseUrl,
     model,
     prompt,
-    maxTokens: 900,
+    maxTokens: 950,
     timeoutMs: 10000,
   });
 
@@ -284,16 +343,37 @@ async function pickAndExtractChunk(params: {
     if (seen.has(row.index)) continue;
     seen.add(row.index);
     const hit = chunk[row.index]!;
+    const location = (row.location ?? "").trim().slice(0, 32);
+    const hardLocViolation = violatesLocationHardConstraint(
+      { location, title: hit.title, snippet: hit.snippet },
+      constraints.locations,
+    );
+    const matchesLocation =
+      constraints.locations.length === 0
+        ? true
+        : row.matchesLocation !== false && !hardLocViolation;
+    const matchesEmploymentType =
+      constraints.employmentTypes.length === 0 ? true : row.matchesEmploymentType !== false;
+
+    let gap = (row.gap ?? "").trim().slice(0, 120);
+    if (!matchesLocation && !gap) {
+      gap = `地点不符（${location || "非目标城市"}，要求：${constraints.locations.join("/")}），已归入备选。`;
+    } else if (!matchesEmploymentType && !gap) {
+      gap = `岗位类型可能不符（要求：${constraints.employmentTypes.join("/")}），已归入备选。`;
+    }
+
     out.push({
       url: hit.url,
       title: hit.title,
       snippet: hit.snippet,
       company: (row.company ?? "").trim().slice(0, 40) || detectSourceLabel(hit.url),
       role: (row.role ?? "").trim().slice(0, 64) || hit.title.slice(0, 64) || searchQuery,
-      location: (row.location ?? "").trim().slice(0, 32),
+      location,
       salary: (row.salary ?? "").trim().slice(0, 32) || undefined,
       summary: (row.summary ?? "").trim().slice(0, 220) || hit.snippet.slice(0, 220),
-      gap: (row.gap ?? "").trim().slice(0, 120),
+      gap,
+      matchesLocation,
+      matchesEmploymentType,
     });
     if (out.length >= pickLimit) break;
   }
@@ -371,8 +451,8 @@ export async function runChatGptStyleJobSearch(params: {
     return { queries: [], totalHits: 0, picked: [] };
   }
 
-  params.onStep?.("规划", "正在理解岗位需求并规划检索词…");
-  const queries = await planSearchQueries({
+  params.onStep?.("规划", "正在理解硬约束并规划检索词…");
+  const { queries, constraints } = await planSearchQueries({
     searchQuery: params.searchQuery,
     companyScale: params.companyScale,
     db: params.db,
@@ -393,20 +473,21 @@ export async function runChatGptStyleJobSearch(params: {
     return { queries, totalHits: 0, picked: [] };
   }
 
-  params.onStep?.("筛选", `找到 ${hits.length} 条真实结果，正在分批精选最匹配岗位…`);
+  params.onStep?.("筛选", `找到 ${hits.length} 条真实结果，正在按硬约束分批精选…`);
   const CHUNK_SIZE = 8;
   const chunks: RawSearchHit[][] = [];
   for (let i = 0; i < hits.length; i += CHUNK_SIZE) {
     chunks.push(hits.slice(i, i + CHUNK_SIZE));
   }
 
-  const perChunkLimit = chunks.length === 1 ? pickLimit : 3;
+  const perChunkLimit = chunks.length === 1 ? pickLimit : 4;
   const chunkResults = await Promise.all(
     chunks.map((chunk) =>
       pickAndExtractChunk({
         chunk,
         pickLimit: perChunkLimit,
         searchQuery: params.searchQuery,
+        constraints,
         db: params.db,
         apiKey: params.apiKey,
         baseUrl: params.baseUrl,
@@ -415,10 +496,13 @@ export async function runChatGptStyleJobSearch(params: {
     ),
   );
 
-  let pool = chunkResults.flat();
-  if (pool.length > pickLimit) {
-    pool = await narrowPickedPool({
-      pool,
+  const allPicked = chunkResults.flat();
+  let exactPool = allPicked.filter((p) => p.matchesLocation && p.matchesEmploymentType);
+  const altPool = allPicked.filter((p) => !(p.matchesLocation && p.matchesEmploymentType));
+
+  if (exactPool.length > pickLimit) {
+    exactPool = await narrowPickedPool({
+      pool: exactPool,
       pickLimit,
       searchQuery: params.searchQuery,
       db: params.db,
@@ -428,7 +512,7 @@ export async function runChatGptStyleJobSearch(params: {
     });
   }
 
-  const picked: ChatGptPickedOffer[] = pool.slice(0, pickLimit).map((item, rank) => ({
+  const exactOffers: ChatGptPickedOffer[] = exactPool.slice(0, pickLimit).map((item, rank) => ({
     raw: {
       company: item.company,
       role: item.role,
@@ -441,9 +525,29 @@ export async function runChatGptStyleJobSearch(params: {
       snippet: item.summary,
       tags: [params.searchQuery, detectSourceLabel(item.url)],
     },
-    matchScore: Math.max(70, 92 - rank * 6),
+    matchScore: Math.max(72, 92 - rank * 5),
     gap: item.gap,
+    isAlternate: false,
   }));
 
-  return { queries, totalHits: hits.length, picked };
+  // Keep up to 2 alternate (remote/cross-city/non-intern) offers clearly separated from the main list
+  const altOffers: ChatGptPickedOffer[] = altPool.slice(0, 2).map((item, rank) => ({
+    raw: {
+      company: item.company,
+      role: item.role,
+      location: item.location,
+      ...(item.salary ? { salary: item.salary } : {}),
+      sourceKind: "posting",
+      source: detectSourceLabel(item.url),
+      sourceUrl: item.url,
+      companyUrl: "",
+      snippet: item.summary,
+      tags: [params.searchQuery, detectSourceLabel(item.url)],
+    },
+    matchScore: Math.max(40, 52 - rank * 6),
+    gap: item.gap || "未完全满足城市或岗位类型硬约束，已归入备选。",
+    isAlternate: true,
+  }));
+
+  return { queries, totalHits: hits.length, picked: [...exactOffers, ...altOffers] };
 }

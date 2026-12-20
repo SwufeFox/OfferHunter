@@ -116,6 +116,8 @@ export interface StoredOfferRecord extends DiscoveredOfferPackage {
   updatedAt: number;
   syncedProfileAt?: number;
   huntQuery: string;
+  searchSessionId?: string;
+  isAlternate?: boolean;
 }
 
 export interface OfferHuntDatabase {

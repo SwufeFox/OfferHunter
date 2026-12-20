@@ -186,7 +186,7 @@ export async function POST(req: Request) {
           } satisfies ProgressStepEvent);
 
           // Primary: ChatGPT-style search paradigm (LLM plans queries -> DeepSeek Search -> divide-and-conquer LLM pick & extract, zero regexes)
-          let picked: Array<{ raw: RawWebOffer; matchScore: number; gap: string }> = [];
+          let picked: Array<{ raw: RawWebOffer; matchScore: number; gap: string; isAlternate?: boolean }> = [];
           let usedQueries: string[] = [searchQuery];
 
           if (process.env.DEEPSEEK_API_KEY?.trim()) {
@@ -249,7 +249,7 @@ export async function POST(req: Request) {
 
           const now = Date.now();
           // Defer live company homepage probing to /api/tailor-offer so /api/hunt stays well under CF subrequest limits
-          const discovered = picked.map(({ raw, matchScore, gap }, idx) => {
+          const discovered = picked.map(({ raw, matchScore, gap, isAlternate }, idx) => {
             const companyUrl = raw.companyUrl || "";
             const tier = scoreToTier(matchScore);
             return {
@@ -266,6 +266,7 @@ export async function POST(req: Request) {
               tier,
               jdHighlights: raw.snippet ? [raw.snippet.slice(0, 220)] : (raw.tags ?? []),
               missingGaps: gap ? [gap] : [],
+              isAlternate: Boolean(isAlternate),
               aestheticDna: neutralAesthetic(companyUrl || raw.sourceUrl, "点击下方按钮生成专属定制投递包"),
               tailoredResume: {
                 adaptationNotes: [],
@@ -307,6 +308,7 @@ export async function POST(req: Request) {
                 savedAt: now,
                 updatedAt: now,
                 huntQuery: searchQuery,
+                searchSessionId: huntSalt,
               }));
             draft.offers = [...freshOffers, ...draft.offers];
           });
@@ -339,6 +341,7 @@ export async function POST(req: Request) {
             },
             summary,
             store: updatedDb,
+            searchSessionId: huntSalt,
           });
           void recordTelemetryEvent({
             workspaceId: wid,
