@@ -16,7 +16,6 @@ import { indexResumeSources, materialLimits } from "@/lib/resume-evidence";
 import { recordTelemetryEvent } from "@/lib/telemetry/events";
 import { neutralAesthetic } from "@/lib/tools/employer-vision";
 import {
-  resolveCompanyWebsiteUrl,
   searchInternetOffers,
   type CompanyScale,
   type RawWebOffer,
@@ -421,17 +420,9 @@ export async function POST(req: Request) {
           });
 
           const now = Date.now();
-          const resolvedUrls = await Promise.all(
-            picked.map(({ raw }) => {
-              if (raw.companyUrl) return Promise.resolve(raw.companyUrl);
-              if (/zhipin\.com/i.test(raw.sourceUrl) || raw.company === "BOSS直聘在招团队") {
-                return Promise.resolve("");
-              }
-              return resolveCompanyWebsiteUrl(raw.company, raw.sourceUrl).catch(() => "");
-            }),
-          );
+          // Defer live company homepage probing to /api/tailor-offer so /api/hunt stays well under CF subrequest limits
           const discovered = picked.map(({ raw, matchScore, gap }, idx) => {
-            const companyUrl = resolvedUrls[idx] || raw.companyUrl || "";
+            const companyUrl = raw.companyUrl || "";
             const tier = scoreToTier(matchScore);
             return {
               id: `off-${now}-${idx}-${Math.random().toString(36).slice(2, 5)}`,

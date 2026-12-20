@@ -2567,11 +2567,17 @@ async function fetchGreenhouseOffers(
   limit: number,
   scale: CompanyScale,
   timeoutMs = 4500,
+  maxBoards = 4,
 ): Promise<RawWebOffer[]> {
   if (scale === "startup" || filterTerms.length === 0) return [];
   const perBoard = Math.max(2, Math.ceil(limit / 2));
+  const offset = Math.floor(Date.now() / (5 * 60 * 1000)) % GREENHOUSE_BOARDS.length;
+  const selectedBoards = Array.from(
+    { length: Math.min(maxBoards, GREENHOUSE_BOARDS.length) },
+    (_, i) => GREENHOUSE_BOARDS[(offset + i) % GREENHOUSE_BOARDS.length]!,
+  );
   const groups = await Promise.all(
-    GREENHOUSE_BOARDS.map(async (board) => {
+    selectedBoards.map(async (board) => {
       const res = await fetchTextWithTimeout(
         `https://boards-api.greenhouse.io/v1/boards/${board.token}/jobs`,
         timeoutMs,
@@ -3437,10 +3443,10 @@ async function enrichShortPostingSnippets(offers: RawWebOffer[]): Promise<RawWeb
     .filter(
       (o) =>
         o.sourceKind === "posting" &&
-        o.snippet.length < 180 &&
+        o.snippet.length < 80 &&
         /^https:\/\//i.test(o.sourceUrl),
     )
-    .slice(0, 3);
+    .slice(0, 2);
   if (toEnrich.length === 0) return offers;
 
   await Promise.allSettled(
@@ -3562,6 +3568,12 @@ export async function searchInternetOffers(params: {
     liveOffers = cachedFeed.offers;
     sourcesTried.push("edge-cache-hit");
   } else {
+    const isChineseQuery = /[\u4e00-\u9fa5]/.test(plan.originalQuery);
+    const hasDeepSeek = Boolean(process.env.DEEPSEEK_API_KEY?.trim());
+    // Keep total subrequests well under Cloudflare Workers' 50-subrequest limit
+    const runGlobalBoards = !hasDeepSeek || !isChineseQuery;
+    const greenhouseLimit = hasDeepSeek ? (isChineseQuery ? 0 : 4) : isChineseQuery ? 3 : 5;
+
     const [
       nowcoder,
       xiaohongshu,
@@ -3580,25 +3592,47 @@ export async function searchInternetOffers(params: {
       tavily,
       searxng,
     ] = await Promise.all([
-      fetchNowcoderJobOffers(plan.originalQuery, fetchLimit),
-      scale === "startup" ? Promise.resolve([]) : fetchXiaohongshuJobOffers(plan.originalQuery, fetchLimit),
-      scale === "startup" ? Promise.resolve([]) : fetchKuaishouJobOffers(plan.originalQuery, fetchLimit),
-      scale === "startup" ? Promise.resolve([]) : fetchTencentJobOffers(plan.originalQuery, fetchLimit),
-      fetchV2exJobOffers(plan.filterTerms, fetchLimit),
-      fetchEleduckJobOffers(plan.filterTerms, fetchLimit),
-      fetchRemotiveOffers(plan.englishQueries[0] ?? plan.originalQuery, plan.filterTerms, fetchLimit),
-      fetchArbeitnowOffers(plan.filterTerms, fetchLimit),
-      fetchRemoteOkOffers(plan.filterTerms, fetchLimit),
-      fetchJobicyOffers(plan.filterTerms, fetchLimit),
-      fetchHimalayasOffers(plan.filterTerms, fetchLimit),
-      fetchWwrOffers(plan.filterTerms, fetchLimit),
-      fetchGreenhouseOffers(plan.filterTerms, fetchLimit, scale),
+      isChineseQuery ? fetchNowcoderJobOffers(plan.originalQuery, fetchLimit) : Promise.resolve([]),
+      isChineseQuery && !hasDeepSeek && scale !== "startup"
+        ? fetchXiaohongshuJobOffers(plan.originalQuery, fetchLimit)
+        : Promise.resolve([]),
+      isChineseQuery && !hasDeepSeek && scale !== "startup"
+        ? fetchKuaishouJobOffers(plan.originalQuery, fetchLimit)
+        : Promise.resolve([]),
+      isChineseQuery && scale !== "startup"
+        ? fetchTencentJobOffers(plan.originalQuery, fetchLimit)
+        : Promise.resolve([]),
+      isChineseQuery ? fetchV2exJobOffers(plan.filterTerms, fetchLimit) : Promise.resolve([]),
+      isChineseQuery && !hasDeepSeek
+        ? fetchEleduckJobOffers(plan.filterTerms, fetchLimit)
+        : Promise.resolve([]),
+      runGlobalBoards
+        ? fetchRemotiveOffers(plan.englishQueries[0] ?? plan.originalQuery, plan.filterTerms, fetchLimit)
+        : Promise.resolve([]),
+      runGlobalBoards && !hasDeepSeek
+        ? fetchArbeitnowOffers(plan.filterTerms, fetchLimit)
+        : Promise.resolve([]),
+      runGlobalBoards && !hasDeepSeek
+        ? fetchRemoteOkOffers(plan.filterTerms, fetchLimit)
+        : Promise.resolve([]),
+      runGlobalBoards && !hasDeepSeek && !isChineseQuery
+        ? fetchJobicyOffers(plan.filterTerms, fetchLimit)
+        : Promise.resolve([]),
+      runGlobalBoards && !hasDeepSeek
+        ? fetchHimalayasOffers(plan.filterTerms, fetchLimit)
+        : Promise.resolve([]),
+      runGlobalBoards && !hasDeepSeek && !isChineseQuery
+        ? fetchWwrOffers(plan.filterTerms, fetchLimit)
+        : Promise.resolve([]),
+      greenhouseLimit > 0
+        ? fetchGreenhouseOffers(plan.filterTerms, fetchLimit, scale, 4500, greenhouseLimit)
+        : Promise.resolve([]),
       fetchDeepSeekSearchOffers(plan.originalQuery, fetchLimit, scale),
       fetchTavilyOffers(plan.originalQuery, fetchLimit),
       fetchSearxngOffers(plan.originalQuery, fetchLimit),
     ]);
     const remotive =
-      primaryRemotive.length > 0 || !plan.englishQueries[1]
+      !runGlobalBoards || primaryRemotive.length > 0 || !plan.englishQueries[1]
         ? primaryRemotive
         : await fetchRemotiveOffers(plan.englishQueries[1], plan.filterTerms, fetchLimit, 3500);
 
@@ -3623,7 +3657,6 @@ export async function searchInternetOffers(params: {
       ...himalayas,
       ...wwr,
     ];
-    const isChineseQuery = /[\u4e00-\u9fa5]/.test(plan.originalQuery);
     liveOffers = (isChineseQuery ? [...domesticLive, ...globalLive] : [...globalLive, ...domesticLive])
       .map(withKnownCompanySize)
       .filter((offer) => !allowedSizes || !offer.companySize || allowedSizes.includes(offer.companySize));
