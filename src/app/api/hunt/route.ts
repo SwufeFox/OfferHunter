@@ -15,6 +15,7 @@ import { readStore, updateStore } from "@/lib/storage/db";
 import { indexResumeSources, materialLimits } from "@/lib/resume-evidence";
 import { recordTelemetryEvent } from "@/lib/telemetry/events";
 import { neutralAesthetic } from "@/lib/tools/employer-vision";
+import { runChatGptStyleJobSearch } from "@/lib/tools/chatgpt-job-search";
 import {
   searchInternetOffers,
   type CompanyScale,
@@ -23,205 +24,12 @@ import {
 import type { EmployerAestheticDNA, ProgressStepEvent, RunSummary } from "@/lib/types";
 import { createOpenAIWorld } from "@/lib/world/openai-world";
 
-const ENG_QUERY_RE = /开发|研发|工程|算法|后端|前端|全栈|大模型|llm|agent|ai\s*应用|software|engineer|developer|swe|ml/i;
-const NON_ENG_ROLE_RE = /\b(?:brand|graphic|visual|ui|ux|product)\s+designer\b|\b(?:sales|account\s+executive|recruiter|talent\s+acquisition|legal|counsel|copywriter|marketing\s+manager|hr)\b|品牌设计|平面设计|视觉设计|销售|招聘专员|法务/i;
-
-function isCrossDomainMismatch(raw: RawWebOffer, searchQuery: string): boolean {
-  return ENG_QUERY_RE.test(searchQuery) && NON_ENG_ROLE_RE.test(raw.role);
-}
-
 function scoreToTier(score: number): "S" | "A" | "B" {
   return score >= 85 ? "S" : score >= 70 ? "A" : "B";
 }
 
 function normalizeOfferUrl(url: string): string {
   return url.trim().replace(/#\d+$/, "").replace(/\/+$/, "").toLowerCase();
-}
-
-async function pickChunkWithLlm(params: {
-  chunk: Array<{ raw: RawWebOffer; crossDomain: boolean; gap?: string }>;
-  pickCount: number;
-  searchQuery: string;
-  targetRoles: string[];
-  skills: string[];
-  apiKey: string;
-  baseUrl: string;
-  model: string;
-}): Promise<Array<{ raw: RawWebOffer; crossDomain: boolean; gap: string }>> {
-  const { chunk, pickCount, searchQuery, targetRoles, skills, apiKey, model } = params;
-  const fallback = () =>
-    chunk.slice(0, pickCount).map((item) => ({
-      raw: item.raw,
-      crossDomain: item.crossDomain,
-      gap:
-        item.gap ||
-        (item.crossDomain
-          ? `岗位偏向非研发方向（${item.raw.role}），与「${searchQuery}」跨界较大，不建议优先投递。`
-          : ""),
-    }));
-
-  if (!apiKey || chunk.length <= pickCount) return fallback();
-
-  const baseUrl = params.baseUrl.replace(/\/+$/, "");
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 8000);
-  try {
-    const listing = chunk
-      .map(
-        (item, idx) =>
-          `${idx}. [${item.raw.source}] ${item.raw.company} | ${item.raw.role}${item.raw.location ? ` (${item.raw.location})` : ""}${item.raw.snippet ? ` — ${item.raw.snippet.slice(0, 100)}` : ""}`,
-      )
-      .join("\n");
-
-    const prompt = [
-      `候选人搜索目标：${searchQuery}`,
-      targetRoles.length ? `目标方向：${targetRoles.slice(0, 4).join("、")}` : "",
-      skills.length ? `已有技能：${skills.slice(0, 8).join("、")}` : "",
-      `请从下列 ${chunk.length} 个候选岗位中挑选最匹配的最多 ${pickCount} 个岗位，按推荐顺序从高到低排列；明显跨方向（如搜开发却出现品牌设计/销售/招聘/标注等）直接淘汰不要选。不要打分，只需挑选并给每个入选岗位写一句简短 gap（无明显缺口留空字符串）。`,
-      '仅返回严格 JSON：{"picked":[{"index":0,"gap":""}]}',
-      listing,
-    ]
-      .filter(Boolean)
-      .join("\n");
-
-    const res = await fetch(`${baseUrl}/chat/completions`, {
-      method: "POST",
-      signal: controller.signal,
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${apiKey}`,
-      },
-      body: JSON.stringify({
-        model,
-        temperature: 0.1,
-        max_tokens: 450,
-        response_format: { type: "json_object" },
-        messages: [{ role: "user", content: prompt }],
-      }),
-    });
-
-    if (!res.ok) return fallback();
-    const json = (await res.json()) as {
-      choices?: Array<{ message?: { content?: string } }>;
-    };
-    const content = (json.choices?.[0]?.message?.content ?? "")
-      .replace(/<think>[\s\S]*?<\/think>/gi, "")
-      .trim();
-    const s = content.indexOf("{");
-    const e = content.lastIndexOf("}");
-    if (s < 0 || e <= s) return fallback();
-
-    const parsed = JSON.parse(content.slice(s, e + 1)) as {
-      picked?: Array<{ index?: number; gap?: string }>;
-    };
-    if (!Array.isArray(parsed.picked) || parsed.picked.length === 0) return fallback();
-
-    const seen = new Set<number>();
-    const chosen: Array<{ raw: RawWebOffer; crossDomain: boolean; gap: string }> = [];
-    for (const row of parsed.picked) {
-      if (typeof row.index !== "number" || row.index < 0 || row.index >= chunk.length) continue;
-      if (seen.has(row.index)) continue;
-      seen.add(row.index);
-      const item = chunk[row.index]!;
-      const gapText = typeof row.gap === "string" ? row.gap.trim().slice(0, 120) : "";
-      chosen.push({
-        raw: item.raw,
-        crossDomain: item.crossDomain,
-        gap:
-          gapText ||
-          item.gap ||
-          (item.crossDomain
-            ? `岗位偏向非研发方向（${item.raw.role}），与「${searchQuery}」跨界较大，不建议优先投递。`
-            : ""),
-      });
-      if (chosen.length >= pickCount) break;
-    }
-
-    return chosen.length > 0 ? chosen : fallback();
-  } catch {
-    return fallback();
-  } finally {
-    clearTimeout(timer);
-  }
-}
-
-async function pickBestOffersWithLlm(params: {
-  offers: RawWebOffer[];
-  searchQuery: string;
-  targetRoles: string[];
-  skills: string[];
-  apiKey: string;
-  baseUrl: string;
-  model: string;
-  pickLimit?: number;
-}): Promise<Array<{ raw: RawWebOffer; matchScore: number; gap: string; crossDomain: boolean }>> {
-  const { offers, searchQuery, targetRoles, skills, apiKey, baseUrl, model } = params;
-  const pickLimit = params.pickLimit ?? 4;
-  const CHUNK_SIZE = 6;
-
-  const annotated = offers.map((raw) => ({
-    raw,
-    crossDomain: isCrossDomainMismatch(raw, searchQuery),
-    gap: "",
-  }));
-
-  const eligible = annotated.filter((item) => !item.crossDomain);
-  let pool: Array<{ raw: RawWebOffer; crossDomain: boolean; gap: string }> =
-    eligible.length > 0 ? eligible : annotated;
-
-  // Divide-and-conquer tournament selection: narrow chunks in parallel, then narrow merged pool
-  for (let round = 0; round < 3 && pool.length > pickLimit; round++) {
-    if (pool.length <= CHUNK_SIZE) {
-      pool = await pickChunkWithLlm({
-        chunk: pool,
-        pickCount: pickLimit,
-        searchQuery,
-        targetRoles,
-        skills,
-        apiKey,
-        baseUrl,
-        model,
-      });
-      break;
-    }
-
-    const chunks: Array<typeof pool> = [];
-    for (let i = 0; i < pool.length; i += CHUNK_SIZE) {
-      chunks.push(pool.slice(i, i + CHUNK_SIZE));
-    }
-    const perChunkPick = Math.max(2, Math.min(pickLimit, Math.ceil(CHUNK_SIZE / 2)));
-    const narrowed = await Promise.all(
-      chunks.map((chunk) =>
-        pickChunkWithLlm({
-          chunk,
-          pickCount: Math.min(perChunkPick, chunk.length),
-          searchQuery,
-          targetRoles,
-          skills,
-          apiKey,
-          baseUrl,
-          model,
-        }),
-      ),
-    );
-    const merged = narrowed.flat();
-    if (merged.length >= pool.length) {
-      pool = merged.slice(0, pickLimit);
-      break;
-    }
-    pool = merged;
-  }
-
-  return pool.slice(0, pickLimit).map((item, rank) => ({
-    raw: item.raw,
-    matchScore: item.crossDomain ? 35 : Math.max(68, 92 - rank * 6),
-    gap:
-      item.gap ||
-      (item.crossDomain
-        ? `岗位偏向非研发方向（${item.raw.role}），与「${searchQuery}」跨界较大，不建议优先投递。`
-        : ""),
-    crossDomain: item.crossDomain,
-  }));
 }
 
 export const runtime = "nodejs";
@@ -377,47 +185,67 @@ export async function POST(req: Request) {
             badge: "启动",
           } satisfies ProgressStepEvent);
 
-          const primaryRes = await searchInternetOffers({
-            query: searchQuery,
-            companyScale,
-            salt: huntSalt,
-            excludeCompanies: existingCompanies,
-            targetCompanies,
-            limit: 12,
-          });
+          // Primary: ChatGPT-style search paradigm (LLM plans queries -> DeepSeek Search -> divide-and-conquer LLM pick & extract, zero regexes)
+          let picked: Array<{ raw: RawWebOffer; matchScore: number; gap: string }> = [];
+          let usedQueries: string[] = [searchQuery];
 
-          send("trace", {
-            id: "scout-1",
-            timestamp: Date.now(),
-            status: "done",
-            label: `找到 ${primaryRes.offers.filter((o) => o.sourceKind === "posting").length} 条招聘、${primaryRes.offers.filter((o) => o.sourceKind === "lead").length} 条线索`,
-            detail: searchQuery,
-            badge: "抓岗",
-          } satisfies ProgressStepEvent);
-
-          if (!primaryRes.offers.length) {
-            send("error", { message: "这次没有找到匹配机会，换个关键词或公司体量试试。" });
-            return;
+          if (process.env.DEEPSEEK_API_KEY?.trim()) {
+            const cgResult = await runChatGptStyleJobSearch({
+              searchQuery,
+              companyScale,
+              db: currentDb,
+              targetCompanies,
+              excludeCompanies: existingCompanies,
+              apiKey,
+              baseUrl,
+              model: modelId,
+              pickLimit: 4,
+              onStep(badge, label, detail) {
+                send("trace", {
+                  id: `cg-${badge}-${Date.now()}`,
+                  timestamp: Date.now(),
+                  status: badge === "抓岗" ? "done" : "running",
+                  label,
+                  ...(detail ? { detail } : {}),
+                  badge,
+                } satisfies ProgressStepEvent);
+              },
+            });
+            if (cgResult.queries.length > 0) usedQueries = cgResult.queries;
+            picked = cgResult.picked;
           }
 
-          send("trace", {
-            id: "pick",
-            timestamp: Date.now(),
-            status: "running",
-            label: "正在从候选岗位中挑选最匹配机会…",
-            badge: "筛选",
-          } satisfies ProgressStepEvent);
+          // Fallback when DEEPSEEK_API_KEY is unset or returned no usable postings
+          if (picked.length === 0) {
+            const primaryRes = await searchInternetOffers({
+              query: searchQuery,
+              companyScale,
+              salt: huntSalt,
+              excludeCompanies: existingCompanies,
+              targetCompanies,
+              limit: 12,
+            });
 
-          const picked = await pickBestOffersWithLlm({
-            offers: primaryRes.offers.slice(0, 12),
-            searchQuery,
-            targetRoles: currentDb.profile.targetRoles,
-            skills: currentDb.profile.skills,
-            apiKey,
-            baseUrl,
-            model: modelId,
-            pickLimit: 4,
-          });
+            send("trace", {
+              id: "scout-1",
+              timestamp: Date.now(),
+              status: "done",
+              label: `找到 ${primaryRes.offers.filter((o) => o.sourceKind === "posting").length} 条招聘、${primaryRes.offers.filter((o) => o.sourceKind === "lead").length} 条线索`,
+              detail: searchQuery,
+              badge: "抓岗",
+            } satisfies ProgressStepEvent);
+
+            if (!primaryRes.offers.length) {
+              send("error", { message: "这次没有找到匹配机会，换个关键词或公司体量试试。" });
+              return;
+            }
+
+            picked = primaryRes.offers.slice(0, 4).map((raw, rank) => ({
+              raw,
+              matchScore: Math.max(68, 86 - rank * 5),
+              gap: "",
+            }));
+          }
 
           const now = Date.now();
           // Defer live company homepage probing to /api/tailor-offer so /api/hunt stays well under CF subrequest limits
@@ -497,7 +325,7 @@ export async function POST(req: Request) {
               candidateSummary: {
                 coreStrengths: currentDb.profile.skills.slice(0, 5),
                 targetRoles: currentDb.profile.targetRoles,
-                searchQueriesUsed: [searchQuery],
+                searchQueriesUsed: usedQueries,
               },
               discoveredOffers: discovered,
               batchPlaybook: currentDb.latestPlaybook ?? {

@@ -60,6 +60,11 @@ const LUCKY_CHARMS = [
 
 export default function OfferHuntApp() {
   const [view, setView] = useState<AppView>("mentor");
+  const [mountedViews, setMountedViews] = useState<Record<AppView, boolean>>({
+    mentor: true,
+    builder: false,
+    radar: false,
+  });
   const [hoveredView, setHoveredView] = useState<AppView | null>(null);
   const [luckyCharm, setLuckyCharm] = useState<{ id: number; text: string } | null>(null);
   const [sparkSpin, setSparkSpin] = useState(0);
@@ -83,7 +88,13 @@ export default function OfferHuntApp() {
   const bootstrap = useCallback(async () => {
     setLoadFailed(false);
     try {
-      const authRes = await fetch("/api/auth");
+      // Parallelize auth, store, and account fetch to cut initial load from 3 RTTs to 1 RTT
+      const [authRes, storeRes, acctRes] = await Promise.all([
+        fetch("/api/auth"),
+        fetch("/api/store"),
+        fetch("/api/account").catch(() => null),
+      ]);
+
       if (authRes.ok) {
         const authData = (await authRes.json()) as {
           gateEnabled?: boolean;
@@ -100,15 +111,13 @@ export default function OfferHuntApp() {
       }
       setAuthRequired(false);
 
-      const res = await fetch("/api/store");
-      if (res.status === 401) {
+      if (storeRes.status === 401) {
         setAuthRequired(true);
         return;
       }
-      if (!res.ok) throw new Error();
-      setStore(await res.json());
-      const acctRes = await fetch("/api/account");
-      if (acctRes.ok) {
+      if (!storeRes.ok) throw new Error();
+      setStore(await storeRes.json());
+      if (acctRes?.ok) {
         setAccountSnapshot((await acctRes.json()) as AccountSnapshot);
       }
       if (typeof window !== "undefined") {
@@ -217,6 +226,7 @@ export default function OfferHuntApp() {
     if (next !== view) {
       trackEvent("view_changed", { from: view, to: next });
     }
+    setMountedViews((prev) => (prev[next] ? prev : { ...prev, [next]: true }));
     setView(next);
   }
 
@@ -402,40 +412,44 @@ export default function OfferHuntApp() {
                 </motion.div>
 
                 <motion.div {...tabMotion(1)} className={`${tabMotion(1).className} pb-6`}>
-                  <div className="mx-auto max-w-7xl">
-                    <ResumeBuilderView
-                      store={store}
-                      onStoreUpdated={setStore}
-                      onGoToProfile={() => navigate("mentor")}
-                      focusResumeId={builderResumeId}
-                      onFocusResumeConsumed={() => setBuilderResumeId(null)}
-                    />
-                  </div>
+                  {mountedViews.builder && (
+                    <div className="mx-auto max-w-7xl">
+                      <ResumeBuilderView
+                        store={store}
+                        onStoreUpdated={setStore}
+                        onGoToProfile={() => navigate("mentor")}
+                        focusResumeId={builderResumeId}
+                        onFocusResumeConsumed={() => setBuilderResumeId(null)}
+                      />
+                    </div>
+                  )}
                 </motion.div>
 
                 <motion.div {...tabMotion(2)} className={`${tabMotion(2).className} pb-6`}>
-                  <div className="mx-auto max-w-7xl">
-                    <OfferHuntWorkspace
-                      active={view === "radar"}
-                      store={store}
-                      onStoreUpdated={setStore}
-                      userTier={accountSnapshot?.tier ?? "pro"}
-                      websiteCaptureSupported={websiteCaptureSupported}
-                      onOpenAccountModal={(src) => void openAccountModal(src ?? "radar")}
-                      onDiscussGap={(topic, relatedOffer) => {
-                        setMentorTopic({ id: Date.now(), text: topic, relatedOffer });
-                        navigate("mentor");
-                      }}
-                      onOpenInResumeBuilder={(resumeId) => {
-                        setBuilderResumeId(resumeId);
-                        navigate("builder");
-                      }}
-                      focusOfferRequest={focusOfferRequest}
-                      onFocusOfferConsumed={() => setFocusOfferRequest(null)}
-                      onUpdateOffer={(id, patch) => mutateStore({ action: "update_offer", id, ...patch })}
-                      onDeleteOffer={(id) => mutateStore({ action: "delete_offer", id })}
-                    />
-                  </div>
+                  {mountedViews.radar && (
+                    <div className="mx-auto max-w-7xl">
+                      <OfferHuntWorkspace
+                        active={view === "radar"}
+                        store={store}
+                        onStoreUpdated={setStore}
+                        userTier={accountSnapshot?.tier ?? "pro"}
+                        websiteCaptureSupported={websiteCaptureSupported}
+                        onOpenAccountModal={(src) => void openAccountModal(src ?? "radar")}
+                        onDiscussGap={(topic, relatedOffer) => {
+                          setMentorTopic({ id: Date.now(), text: topic, relatedOffer });
+                          navigate("mentor");
+                        }}
+                        onOpenInResumeBuilder={(resumeId) => {
+                          setBuilderResumeId(resumeId);
+                          navigate("builder");
+                        }}
+                        focusOfferRequest={focusOfferRequest}
+                        onFocusOfferConsumed={() => setFocusOfferRequest(null)}
+                        onUpdateOffer={(id, patch) => mutateStore({ action: "update_offer", id, ...patch })}
+                        onDeleteOffer={(id) => mutateStore({ action: "delete_offer", id })}
+                      />
+                    </div>
+                  )}
                 </motion.div>
               </>
             );

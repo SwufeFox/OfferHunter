@@ -104,27 +104,49 @@ export async function POST(req: Request) {
       `岗位摘要/线索说明：${target!.jdHighlights.join("；") || "无额外摘要"}`,
     ].join("\n\n");
 
-    const resolvedCompanyUrl =
-      target!.companyUrl || (await resolveCompanyWebsiteUrl(target!.company, target!.sourceUrl));
+    // Run URL resolution + website aesthetic capture in parallel with the LLM call, bounded by a 10s cap
+    const aestheticPromise = (async () => {
+      const resolvedUrl =
+        target!.companyUrl ||
+        (/zhipin\.com/i.test(target!.sourceUrl)
+          ? ""
+          : await resolveCompanyWebsiteUrl(target!.company, target!.sourceUrl).catch(() => ""));
 
-    const aestheticPromise = (
-      resolvedCompanyUrl && !target!.aestheticDna.liveInspected
-        ? inspectEmployerWebsiteWithCss(resolvedCompanyUrl, { generateCss: true }).catch(() => ({
-            dna: neutralAesthetic(resolvedCompanyUrl, "使用标准清爽排版"),
-            customCss: null as string | null,
-          }))
-        : target!.aestheticDna.website?.thumbnail
-          ? generateWebsiteMatchedCss({
-              dna: target!.aestheticDna,
-              imageDataUrls: [target!.aestheticDna.website.thumbnail],
-            })
-              .then((customCss) => ({ dna: target!.aestheticDna, customCss }))
-              .catch(() => ({ dna: target!.aestheticDna, customCss: null as string | null }))
-          : Promise.resolve({ dna: target!.aestheticDna, customCss: null as string | null })
-    ).then((res) => {
-      step("visual", "视觉", res.dna.liveInspected ? "官网风格分析完成，正在生成定制简历与话术…" : "正在生成定制简历与打招呼话术…", "done");
-      return res;
-    });
+      const visual =
+        resolvedUrl && !target!.aestheticDna.liveInspected
+          ? await Promise.race([
+              inspectEmployerWebsiteWithCss(resolvedUrl, { generateCss: true }).catch(() => ({
+                dna: neutralAesthetic(resolvedUrl, "使用标准清爽排版"),
+                customCss: null as string | null,
+              })),
+              new Promise<{ dna: ReturnType<typeof neutralAesthetic>; customCss: string | null }>((resolve) =>
+                setTimeout(
+                  () =>
+                    resolve({
+                      dna: neutralAesthetic(resolvedUrl, "使用标准清爽排版"),
+                      customCss: null,
+                    }),
+                  10_000,
+                ),
+              ),
+            ])
+          : target!.aestheticDna.website?.thumbnail
+            ? await generateWebsiteMatchedCss({
+                dna: target!.aestheticDna,
+                imageDataUrls: [target!.aestheticDna.website.thumbnail],
+              })
+                .then((customCss) => ({ dna: target!.aestheticDna, customCss }))
+                .catch(() => ({ dna: target!.aestheticDna, customCss: null as string | null }))
+            : { dna: target!.aestheticDna, customCss: null as string | null };
+
+      step(
+        "visual",
+        "视觉",
+        visual.dna.liveInspected ? "官网风格分析完成，正在生成定制简历与话术…" : "正在生成定制简历与打招呼话术…",
+        "done",
+      );
+      return { resolvedCompanyUrl: resolvedUrl, ...visual };
+    })();
 
     const [visualResult, upstream] = await Promise.all([
       aestheticPromise,
@@ -141,6 +163,7 @@ export async function POST(req: Request) {
         }),
       }),
     ]);
+    const resolvedCompanyUrl = visualResult.resolvedCompanyUrl;
     const aesthetic = visualResult.dna;
     const customCss = visualResult.customCss;
 
