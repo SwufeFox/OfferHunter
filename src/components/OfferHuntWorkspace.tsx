@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
-import { Check, Copy, FilePenLine, Printer, Trash2, Undo2 } from "lucide-react";
+import { ArrowLeft, Check, ChevronRight, Copy, FilePenLine, Printer, Trash2, Undo2 } from "lucide-react";
 import { applyMaterialDynamicSeed } from "@/components/material/MaterialProvider";
 import { ImportJdDrawer } from "@/components/app/ImportJdDrawer";
 import { ResumeEvidence } from "@/components/app/ResumeEvidence";
@@ -158,6 +158,7 @@ export function OfferHuntWorkspace({
     () => store.offers.find((o) => o.searchSessionId)?.searchSessionId ?? null,
   );
   const [selectedOfferId, setSelectedOfferId] = useState<string | null>(store.offers[0]?.id ?? null);
+  const [mobileDetailOpen, setMobileDetailOpen] = useState(false);
   const [companyScale, setCompanyScale] = useState<CompanyScale>("all");
   const [detailTab, setDetailTab] = useState<DetailTab>("resume");
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
@@ -333,6 +334,7 @@ export function OfferHuntWorkspace({
   useEffect(() => {
     if (!focusOfferRequest?.id) return;
     setSelectedOfferId(focusOfferRequest.id);
+    setMobileDetailOpen(true);
     const target = store.offers.find((o) => o.id === focusOfferRequest.id);
     if (target) {
       applyMaterialDynamicSeed(target.aestheticDna.primaryColor);
@@ -371,6 +373,7 @@ export function OfferHuntWorkspace({
 
   return (
     <div className="space-y-3">
+      <div className={mobileDetailOpen && selectedOffer ? "hidden lg:block" : "space-y-3"}>
       <form
         className="flex flex-wrap items-center gap-2.5 rounded-[18px] bg-white p-3 sm:gap-3"
         onSubmit={(e) => {
@@ -425,6 +428,7 @@ export function OfferHuntWorkspace({
         onImported={(nextStore, offerId) => {
           onStoreUpdated(nextStore);
           setSelectedOfferId(offerId);
+          setMobileDetailOpen(true);
           setDetailTab("resume");
           const found = nextStore.offers.find((o) => o.id === offerId);
           if (found) applyMaterialDynamicSeed(found.aestheticDna.primaryColor);
@@ -484,6 +488,7 @@ export function OfferHuntWorkspace({
           </div>
         );
       })()}
+      </div>
       {!offers.length ? (
         !running && (
           <p className="py-20 text-center text-sm text-[var(--md-sys-color-on-surface-variant)]">
@@ -492,7 +497,11 @@ export function OfferHuntWorkspace({
         )
       ) : (
         <div className="grid grid-cols-1 gap-3 lg:grid-cols-12 lg:gap-4">
-          <div className="space-y-2 lg:col-span-3 lg:space-y-1.5">
+          <div
+            className={`${
+              mobileDetailOpen && selectedOffer ? "hidden lg:block" : "block"
+            } space-y-2 lg:col-span-3 lg:space-y-1.5`}
+          >
             {!isUltra && offers.filter((o) => o.packageReady === false).length >= 2 && onOpenAccountModal && (
               <div className="flex items-center justify-between gap-2 rounded-xl border border-indigo-100 bg-indigo-50/70 px-3 py-2 text-[11px] text-indigo-900">
                 <span className="truncate">
@@ -532,47 +541,54 @@ export function OfferHuntWorkspace({
                     type="button"
                     onClick={() => {
                       setSelectedOfferId(offer.id);
+                      setMobileDetailOpen(true);
                       applyMaterialDynamicSeed(offer.aestheticDna.primaryColor);
                     }}
-                    className={`relative block w-[210px] shrink-0 snap-start overflow-hidden rounded-xl px-3.5 py-2.5 text-left transition-colors lg:w-full lg:py-3 ${
+                    className={`relative block w-full overflow-hidden rounded-2xl px-3.5 py-3 text-left transition-colors lg:rounded-xl ${
                       active
-                        ? "bg-[var(--md-sys-color-primary-container)]/55 ring-1.5 ring-[var(--md-sys-color-primary)]"
-                        : "bg-[var(--md-sys-color-surface-container-lowest)] hover:bg-[var(--md-sys-color-surface-container-low)]"
+                        ? "bg-white ring-1 ring-[var(--md-sys-color-outline-variant)]/80 lg:bg-[var(--md-sys-color-primary-container)]/55 lg:ring-1.5 lg:ring-[var(--md-sys-color-primary)]"
+                        : "bg-white hover:bg-[var(--md-sys-color-surface-container-low)] lg:bg-[var(--md-sys-color-surface-container-lowest)]"
                     }`}
                   >
                     <md-ripple />
                     <div className="flex items-center justify-between gap-2">
-                      <span className="flex min-w-0 items-center gap-2">
+                      <span className="flex min-w-0 items-center gap-2.5">
                         <span
                           className="h-2.5 w-2.5 shrink-0 rounded-full"
                           style={{ backgroundColor: offer.aestheticDna.primaryColor }}
                         />
-                        <span className="truncate text-[13px] font-semibold text-[var(--md-sys-color-on-surface)]">
+                        <span className="truncate text-[14px] font-semibold text-[var(--md-sys-color-on-surface)] lg:text-[13px]">
                           {offer.company}
                         </span>
                       </span>
-                      <span className="font-code shrink-0 text-[11px] font-medium text-[var(--md-sys-color-on-surface-variant)]">
-                        {offer.packageReady === false
-                          ? tailoringIds.includes(offer.id)
-                            ? "生成中…"
-                            : (
-                              <span
-                                className={
-                                  offer.isAlternate || offer.matchScore < 60
-                                    ? "text-amber-700"
-                                    : offer.matchScore >= 80
-                                      ? "text-emerald-700"
-                                      : ""
-                                }
-                              >
-                                {offer.matchScore}%
-                              </span>
-                            )
-                          : stageLabel}
+                      <span className="flex shrink-0 items-center gap-1.5">
+                        <span className="font-code text-[11px] font-medium text-[var(--md-sys-color-on-surface-variant)]">
+                          {offer.packageReady === false
+                            ? tailoringIds.includes(offer.id)
+                              ? "生成中…"
+                              : (
+                                <span
+                                  className={
+                                    offer.isAlternate || offer.matchScore < 60
+                                      ? "text-amber-700"
+                                      : offer.matchScore >= 80
+                                        ? "text-emerald-700"
+                                        : ""
+                                  }
+                                >
+                                  {offer.matchScore}%
+                                </span>
+                              )
+                            : stageLabel}
+                        </span>
+                        <ChevronRight
+                          aria-hidden
+                          className="size-4 text-[var(--md-sys-color-on-surface-variant)]/60 lg:hidden"
+                        />
                       </span>
                     </div>
-                    <div className="mt-0.5 flex items-center justify-between gap-2 pl-4.5">
-                      <span className="truncate text-[11px] text-[var(--md-sys-color-on-surface-variant)]">
+                    <div className="mt-1 flex items-center justify-between gap-2 pl-5">
+                      <span className="truncate text-xs text-[var(--md-sys-color-on-surface-variant)] lg:text-[11px]">
                         {offer.role}
                       </span>
                       <span className="shrink-0 text-[11px] text-[var(--md-sys-color-on-surface-variant)]">
@@ -586,7 +602,7 @@ export function OfferHuntWorkspace({
               return (
                 <>
                   {primaryOffers.length > 0 ? (
-                    <div className="-mx-1 flex snap-x gap-2 overflow-x-auto px-1 pb-1 lg:mx-0 lg:block lg:space-y-1.5 lg:overflow-visible lg:px-0 lg:pb-0">
+                    <div className="space-y-2 lg:space-y-1.5">
                       {primaryOffers.map(renderOfferCard)}
                     </div>
                   ) : (
@@ -599,10 +615,10 @@ export function OfferHuntWorkspace({
 
                   {alternateOffers.length > 0 && (
                     <details open={primaryOffers.length === 0} className="pt-1">
-                      <summary className="cursor-pointer px-1 py-1 text-[11px] font-medium text-amber-800">
+                      <summary className="cursor-pointer px-1 py-1.5 text-xs font-medium text-amber-800 lg:py-1 lg:text-[11px]">
                         跨城 / 远程备选（{alternateOffers.length}）
                       </summary>
-                      <div className="mt-1.5 -mx-1 flex snap-x gap-2 overflow-x-auto px-1 pb-1 lg:mx-0 lg:block lg:space-y-1.5 lg:overflow-visible lg:px-0 lg:pb-0">
+                      <div className="mt-1.5 space-y-2 lg:space-y-1.5">
                         {alternateOffers.map(renderOfferCard)}
                       </div>
                     </details>
@@ -610,10 +626,10 @@ export function OfferHuntWorkspace({
 
                   {historyOffers.length > 0 && (
                     <details className="pt-1">
-                      <summary className="cursor-pointer px-1 py-1 text-[11px] font-medium text-[var(--md-sys-color-on-surface-variant)]">
+                      <summary className="cursor-pointer px-1 py-1.5 text-xs font-medium text-[var(--md-sys-color-on-surface-variant)] lg:py-1 lg:text-[11px]">
                         历史已保存（{historyOffers.length}）
                       </summary>
-                      <div className="mt-1.5 -mx-1 flex snap-x gap-2 overflow-x-auto px-1 pb-1 lg:mx-0 lg:block lg:space-y-1.5 lg:overflow-visible lg:px-0 lg:pb-0">
+                      <div className="mt-1.5 space-y-2 lg:space-y-1.5">
                         {historyOffers.map(renderOfferCard)}
                       </div>
                     </details>
@@ -624,7 +640,24 @@ export function OfferHuntWorkspace({
           </div>
 
           {selectedOffer && (
-            <div className="min-w-0 rounded-[20px] bg-white p-3 [overflow-wrap:anywhere] sm:p-5 lg:col-span-9">
+            <div
+              className={`${
+                mobileDetailOpen ? "block" : "hidden lg:block"
+              } min-w-0 rounded-[20px] bg-white p-3.5 [overflow-wrap:anywhere] sm:p-5 lg:col-span-9`}
+            >
+              <div className="mb-3 flex items-center gap-2 border-b border-[var(--md-sys-color-outline-variant)]/50 pb-2.5 lg:hidden">
+                <button
+                  type="button"
+                  onClick={() => setMobileDetailOpen(false)}
+                  className="-ml-1 inline-flex items-center gap-1 rounded-full px-2.5 py-1.5 text-xs font-medium text-[var(--md-sys-color-on-surface)] active:bg-[var(--md-sys-color-surface-container)]"
+                >
+                  <ArrowLeft className="size-4" aria-hidden />
+                  <span>返回列表</span>
+                </button>
+                <span className="truncate text-xs text-[var(--md-sys-color-on-surface-variant)]">
+                  {selectedOffer.company}
+                </span>
+              </div>
               <div className="flex flex-wrap items-start justify-between gap-3">
                 <div className="min-w-0">
                   <div className="flex flex-wrap items-center gap-2">
@@ -1230,6 +1263,7 @@ export function OfferHuntWorkspace({
           if (pendingDeleteOffer) {
             void onDeleteOffer(pendingDeleteOffer.id);
             setPendingDeleteOffer(null);
+            setMobileDetailOpen(false);
           }
         }}
       />

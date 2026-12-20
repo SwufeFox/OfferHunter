@@ -1074,7 +1074,7 @@ export function ProfileMentorView({
             )}
           </div>
         </div>
-        <div className="shrink-0 px-3 pb-[max(12px,env(safe-area-inset-bottom))] pt-2 sm:px-8 sm:pb-6">
+        <div className="shrink-0 px-3 pb-2.5 pt-2 sm:px-8 sm:pb-6">
           <div className="gemini-spark-box mx-auto max-w-[44rem]" data-active={busy}>
             <form
               className="rounded-[23px] bg-white px-4 pb-2.5 pt-3"

@@ -38,7 +38,7 @@ export function FeedbackAndPrivacyBar({ currentView }: FeedbackAndPrivacyBarProp
 
   return (
     <>
-      <footer className="shrink-0 border-t border-[var(--md-sys-color-outline-variant)]/50 bg-[var(--md-sys-color-surface-container-lowest)] px-3 py-1.5 text-[11px] text-[var(--md-sys-color-on-surface-variant)] sm:px-6">
+      <footer className="hidden shrink-0 border-t border-[var(--md-sys-color-outline-variant)]/50 bg-[var(--md-sys-color-surface-container-lowest)] px-3 py-1.5 text-[11px] text-[var(--md-sys-color-on-surface-variant)] sm:block sm:px-6">
         <div className="mx-auto flex max-w-[1440px] flex-wrap items-center justify-between gap-x-4 gap-y-1">
           <div className="flex items-center gap-1.5">
             <ShieldCheck className="size-3.5 shrink-0 text-[var(--md-sys-color-primary)]" aria-hidden />

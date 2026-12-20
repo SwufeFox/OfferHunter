@@ -321,7 +321,7 @@ export default function OfferHuntApp() {
               </AnimatePresence>
             </div>
             <div className="flex shrink-0 items-center gap-1.5 sm:gap-3">
-              <nav aria-label="求职工作台" className="flex gap-0.5 sm:gap-1">
+              <nav aria-label="求职工作台" className="hidden gap-1 sm:flex">
                 {views.map((item) => {
                   const isActive = view === item.id;
                   const isHovered = hoveredView === item.id;
@@ -456,6 +456,57 @@ export default function OfferHuntApp() {
           })()}
         </main>
         <FeedbackAndPrivacyBar currentView={view} onResetAllData={handleResetAllData} />
+        <nav
+          aria-label="底部导航"
+          className="grid shrink-0 grid-cols-3 border-t border-[var(--md-sys-color-outline-variant)]/60 bg-[var(--md-sys-color-surface-container-lowest)] px-2 pt-1.5 pb-[max(8px,env(safe-area-inset-bottom))] sm:hidden"
+        >
+          {views.map((item) => {
+            const isActive = view === item.id;
+            const Icon = item.Icon;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                aria-current={isActive ? "page" : undefined}
+                onClick={() => navigate(item.id)}
+                className="flex flex-col items-center justify-center gap-1 py-0.5 text-[11px] font-medium transition-colors"
+              >
+                <span className="relative flex h-8 w-16 items-center justify-center">
+                  {isActive && (
+                    <motion.span
+                      layoutId="offerhunt-mobile-nav-pill"
+                      transition={{ type: "spring", stiffness: 440, damping: 34 }}
+                      className="absolute inset-0 rounded-full bg-[var(--md-sys-color-primary-container)]"
+                    />
+                  )}
+                  <Icon
+                    active={isActive}
+                    hovered={false}
+                    className={`relative z-10 size-5 ${
+                      isActive
+                        ? "text-[var(--md-sys-color-on-primary-container)]"
+                        : "text-[var(--md-sys-color-on-surface-variant)]"
+                    }`}
+                  />
+                  {item.id === "radar" && store.offers.length > 0 && (
+                    <span className="absolute right-2.5 top-0.5 z-20 inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-[var(--md-sys-color-primary)] px-1 text-[10px] font-semibold tabular-nums text-white">
+                      {store.offers.length}
+                    </span>
+                  )}
+                </span>
+                <span
+                  className={
+                    isActive
+                      ? "font-semibold text-[var(--md-sys-color-on-surface)]"
+                      : "text-[var(--md-sys-color-on-surface-variant)]"
+                  }
+                >
+                  {item.label}
+                </span>
+              </button>
+            );
+          })}
+        </nav>
         <AccountTierModal
           open={accountModalOpen}
           snapshot={accountSnapshot}
