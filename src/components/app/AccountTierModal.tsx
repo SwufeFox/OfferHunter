@@ -2,13 +2,14 @@
 
 import { useEffect, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
-import { Check, Crown, KeyRound, LogOut, Sparkles, User, X, Zap } from "lucide-react";
+import { Check, Copy, Crown, KeyRound, LogOut, Sparkles, User, Users, X, Zap } from "lucide-react";
 import {
   TierUpgradeCeremony,
   type UpgradeCeremonyTier,
 } from "@/components/app/TierUpgradeCeremony";
 import type { PublicAccount } from "@/lib/security/accounts";
 import type { BetaBudgetSnapshot } from "@/lib/security/beta-budget";
+import type { PublicReferralSummary } from "@/lib/security/referrals";
 import type { TierConfig, UserTier } from "@/lib/security/tiers";
 import { trackEvent } from "@/lib/telemetry/client";
 
@@ -23,6 +24,7 @@ export interface AccountSnapshot {
     limit10m: number;
   };
   betaBudget?: BetaBudgetSnapshot;
+  referral?: PublicReferralSummary;
   canSwitchTier: boolean;
   allTiers: Record<UserTier, TierConfig>;
 }
@@ -139,6 +141,7 @@ export function AccountTierModal({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [copiedInvite, setCopiedInvite] = useState(false);
   const [ceremonyTier, setCeremonyTier] = useState<UpgradeCeremonyTier | null>(null);
   const [pricingVote, setPricingVote] = useState<string | null>(() => {
     if (typeof window === "undefined") return null;
@@ -257,6 +260,27 @@ export function AccountTierModal({
       setError("网络请求失败，请重试。");
     } finally {
       setBusy(false);
+    }
+  }
+
+  function buildShareInviteUrl(refCode: string): string {
+    if (typeof window === "undefined") return `/?ref=${refCode}`;
+    const url = new URL(window.location.origin);
+    url.searchParams.set("ref", refCode);
+    return url.toString();
+  }
+
+  async function handleCopyInviteLink() {
+    const code = snapshot?.referral?.code;
+    if (!code) return;
+    const shareUrl = buildShareInviteUrl(code);
+    try {
+      await navigator.clipboard.writeText(shareUrl);
+      setCopiedInvite(true);
+      setTimeout(() => setCopiedInvite(false), 1800);
+      trackEvent("referral_link_copied", { ref: code, tier: snapshot?.tier ?? "free" });
+    } catch {
+      setError("复制失败，请手动复制链接。");
     }
   }
 
@@ -663,6 +687,38 @@ export function AccountTierModal({
                 );
               })}
             </div>
+
+            {/* Referral unlock card */}
+            {snapshot.referral && (
+              <div className="mt-4 rounded-2xl border border-[var(--md-sys-color-outline-variant)]/80 bg-[var(--md-sys-color-surface-container-low)]/55 p-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 text-sm font-semibold text-[var(--md-sys-color-on-surface)]">
+                    <Users className="size-4 text-[var(--md-sys-color-primary)]" aria-hidden />
+                    <span>邀请同学解锁更高额度</span>
+                  </div>
+                  <span className="rounded-full bg-white px-2.5 py-0.5 text-xs font-medium tabular-nums text-[var(--md-sys-color-on-surface)]">
+                    已邀请 {snapshot.referral.invitedCount}/{snapshot.referral.ultraTarget} 人
+                  </span>
+                </div>
+                <p className="mt-1.5 text-xs leading-relaxed text-[var(--md-sys-color-on-surface-variant)]">
+                  邀请 {snapshot.referral.proTarget} 位同学进入工作台自动解锁 Pro，邀请{" "}
+                  {snapshot.referral.ultraTarget} 位解锁 Ultra 并发定制。
+                </p>
+                <div className="mt-3 flex flex-wrap items-center gap-2">
+                  <code className="min-w-0 flex-1 truncate rounded-xl border border-[var(--md-sys-color-outline-variant)]/70 bg-white px-3 py-2 text-xs text-[var(--md-sys-color-on-surface)]">
+                    {buildShareInviteUrl(snapshot.referral.code)}
+                  </code>
+                  <button
+                    type="button"
+                    onClick={() => void handleCopyInviteLink()}
+                    className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-[var(--md-sys-color-primary)] px-4 py-2 text-xs font-medium text-white transition-opacity hover:opacity-90"
+                  >
+                    {copiedInvite ? <Check className="size-3.5" /> : <Copy className="size-3.5" />}
+                    <span>{copiedInvite ? "已复制链接" : "复制邀请链接"}</span>
+                  </button>
+                </div>
+              </div>
+            )}
 
             {/* Optional redemption code bar */}
             {!snapshot.canSwitchTier && (

@@ -111,6 +111,49 @@ export default function OfferHuntApp() {
       if (acctRes.ok) {
         setAccountSnapshot((await acctRes.json()) as AccountSnapshot);
       }
+      if (typeof window !== "undefined") {
+        const url = new URL(window.location.href);
+        const refParam = (url.searchParams.get("ref") ?? "").trim();
+        const chParam = (url.searchParams.get("ch") ?? url.searchParams.get("utm_source") ?? "").trim();
+        const storedRef = (() => {
+          try {
+            return window.sessionStorage.getItem("oh_pending_ref") ?? "";
+          } catch {
+            return "";
+          }
+        })();
+        const storedCh = (() => {
+          try {
+            return window.sessionStorage.getItem("oh_pending_ch") ?? "";
+          } catch {
+            return "";
+          }
+        })();
+        const effectiveRef = refParam || storedRef;
+        const effectiveCh = chParam || storedCh;
+        if (effectiveRef) {
+          void fetch("/api/account", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              action: "claim_referral",
+              refCode: effectiveRef,
+              channel: effectiveCh || undefined,
+            }),
+          });
+          try {
+            window.sessionStorage.removeItem("oh_pending_ref");
+            window.sessionStorage.removeItem("oh_pending_ch");
+          } catch {
+            // ignore
+          }
+          if (refParam || chParam) {
+            url.searchParams.delete("ref");
+            url.searchParams.delete("ch");
+            window.history.replaceState({}, "", url.pathname + url.search + url.hash);
+          }
+        }
+      }
       trackEvent("app_loaded");
     } catch {
       setLoadFailed(true);

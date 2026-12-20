@@ -40,6 +40,9 @@ export const ALLOWED_EVENT_NAMES = new Set([
   "tier_modal_opened",
   "tier_switched",
   "pricing_vote",
+  "referral_attributed",
+  "referral_link_copied",
+  "referral_reward_claimed",
 ]);
 
 export interface TelemetryRecord {
@@ -141,6 +144,7 @@ export async function summarizeTelemetry(days = 7): Promise<{
     openedUpgrade: number;
   };
   pricingVotes: Record<string, number>;
+  referralsByCode: Record<string, number>;
   recentErrors: Array<{ ts: number; event: string; meta?: Record<string, string | number | boolean> }>;
   feedbacks: Array<{
     ts: number;
@@ -207,6 +211,7 @@ export async function summarizeTelemetry(days = 7): Promise<{
   const ahaUsers = new Set<string>();
   const upgradeUsers = new Set<string>();
   const pricingVotes: Record<string, number> = {};
+  const referralsByCode: Record<string, number> = {};
   const eventCounts: Record<string, number> = {};
   const recentErrors: Array<{
     ts: number;
@@ -236,6 +241,9 @@ export async function summarizeTelemetry(days = 7): Promise<{
     if (r.event === "tier_modal_opened") upgradeUsers.add(r.widHash);
     if (r.event === "pricing_vote" && typeof r.meta?.price === "string") {
       pricingVotes[r.meta.price] = (pricingVotes[r.meta.price] ?? 0) + 1;
+    }
+    if (r.event === "referral_attributed" && typeof r.meta?.ref === "string") {
+      referralsByCode[r.meta.ref] = (referralsByCode[r.meta.ref] ?? 0) + 1;
     }
     if (r.event.endsWith("_error") || r.event.endsWith("_failed")) {
       recentErrors.push({ ts: r.ts, event: r.event, meta: r.meta });
@@ -273,6 +281,7 @@ export async function summarizeTelemetry(days = 7): Promise<{
       openedUpgrade: upgradeUsers.size,
     },
     pricingVotes,
+    referralsByCode,
     recentErrors: recentErrors.slice(0, 50),
     feedbacks: feedbacks.slice(0, 100),
   };

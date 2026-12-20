@@ -16,11 +16,19 @@ import {
 import { getBetaBudgetSnapshot } from "@/lib/security/beta-budget";
 import { checkRateLimit, peekRateLimitCount } from "@/lib/security/rate-limit";
 import {
+  claimReferralAttribution,
+  getOrCreateReferralStats,
+  toPublicReferralSummary,
+} from "@/lib/security/referrals";
+import {
   buildWorkspaceCookieHeader,
   getClientIp,
   resolveWorkspaceSession,
 } from "@/lib/security/session";
 import { getTierConfig, isValidTier, TIER_CONFIGS, type UserTier } from "@/lib/security/tiers";
+import { recordTelemetryEvent } from "@/lib/telemetry/events";
+
+const TIER_RANK: Record<UserTier, number> = { free: 0, pro: 1, ultra: 2 };
 
 export const runtime = "nodejs";
 
@@ -39,44 +47,81 @@ async function buildAccountPayload(req: Request, overrideTier?: UserTier) {
 
   const usedToday = peekRateLimitCount(`ai:day:${workspaceId}`, 24 * 60 * 60 * 1000);
   const used10m = peekRateLimitCount(`ai:short:${ip}:${workspaceId}`, 10 * 60 * 1000);
-  const betaBudget = await getBetaBudgetSnapshot();
+  const [betaBudget, referralStats] = await Promise.all([
+    getBetaBudgetSnapshot(),
+    getOrCreateReferralStats(workspaceId).catch(() => null),
+  ]);
+  const referral = referralStats ? toPublicReferralSummary(referralStats) : undefined;
+  let effectiveTier = tier;
+  let autoUpgradedTier: UserTier | null = null;
+  if (
+    !overrideTier &&
+    referral?.unlockedTier &&
+    TIER_RANK[referral.unlockedTier] > TIER_RANK[effectiveTier]
+  ) {
+    effectiveTier = referral.unlockedTier;
+    autoUpgradedTier = referral.unlockedTier;
+  }
+  const effectiveTierConfig = getTierConfig(effectiveTier);
 
   return {
     account: account ? toPublicAccount(account) : null,
-    tier,
-    tierConfig,
+    tier: effectiveTier,
+    tierConfig: effectiveTierConfig,
     usage: {
       usedToday,
-      dailyLimit: tierConfig.aiPerDay,
+      dailyLimit: effectiveTierConfig.aiPerDay,
       used10m,
-      limit10m: tierConfig.aiPer10m,
+      limit10m: effectiveTierConfig.aiPer10m,
     },
     betaBudget,
+    referral,
     canSwitchTier: allowSelfTierSwitch(),
     allTiers: TIER_CONFIGS,
+    _autoUpgradedTier: autoUpgradedTier,
   };
 }
 
 export async function GET(req: Request) {
   const guestSession = resolveWorkspaceSession(req.headers);
   const workspaceCookie = buildWorkspaceCookieHeader(guestSession, req.headers);
-  const payload = await buildAccountPayload(req);
+  const { _autoUpgradedTier, ...payload } = await buildAccountPayload(req);
   const res = NextResponse.json(payload, {
     headers: { "Cache-Control": "private, no-store", Vary: "Cookie" },
   });
   if (workspaceCookie) res.headers.append("Set-Cookie", workspaceCookie);
+  if (_autoUpgradedTier) {
+    const acctCookie = readAccountCookie(req.headers);
+    if (acctCookie) {
+      const updated = await updateAccountTier(acctCookie.accountId, _autoUpgradedTier).catch(() => null);
+      if (updated) {
+        res.headers.append("Set-Cookie", buildAccountSessionCookie(updated, req.headers));
+      } else {
+        res.headers.append("Set-Cookie", buildGuestTierCookie(_autoUpgradedTier, req.headers));
+      }
+    } else {
+      res.headers.append("Set-Cookie", buildGuestTierCookie(_autoUpgradedTier, req.headers));
+    }
+    void recordTelemetryEvent({
+      workspaceId: payload.account?.id ?? guestSession.workspaceId,
+      event: "referral_reward_claimed",
+      meta: { tier: _autoUpgradedTier, invitedCount: payload.referral?.invitedCount ?? 0 },
+    });
+  }
   return res;
 }
 
 export async function POST(req: Request) {
   const ip = getClientIp(req.headers);
   const body = (await req.json().catch(() => ({}))) as {
-    action?: "register" | "login" | "logout" | "switch_tier" | "redeem_code";
+    action?: "register" | "login" | "logout" | "switch_tier" | "redeem_code" | "claim_referral";
     email?: string;
     password?: string;
     name?: string;
     tier?: UserTier;
     code?: string;
+    refCode?: string;
+    channel?: string;
   };
 
   const guestSession = resolveWorkspaceSession(req.headers);
@@ -220,6 +265,27 @@ export async function POST(req: Request) {
       res.headers.append("Set-Cookie", buildGuestTierCookie(unlockedTier, req.headers));
     }
     return res;
+  }
+
+  if (body.action === "claim_referral") {
+    const acctCookie = readAccountCookie(req.headers);
+    const workspaceId = acctCookie?.workspaceId ?? guestSession.workspaceId;
+    const result = await claimReferralAttribution({
+      inviteeWorkspaceId: workspaceId,
+      refCode: body.refCode ?? "",
+      channel: body.channel,
+    });
+    if (result.attributed) {
+      void recordTelemetryEvent({
+        workspaceId,
+        event: "referral_attributed",
+        meta: {
+          ref: result.refCode,
+          ...(result.channel ? { channel: result.channel } : {}),
+        },
+      });
+    }
+    return NextResponse.json(result, { headers: { "Cache-Control": "private, no-store" } });
   }
 
   return NextResponse.json({ error: "不支持的操作。" }, { status: 400 });
