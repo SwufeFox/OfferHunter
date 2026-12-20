@@ -314,7 +314,7 @@ export function AccountTierModal({
   }
 
   const tier = snapshot?.tier ?? "free";
-  const usage = snapshot?.usage ?? { usedToday: 0, dailyLimit: 50, used10m: 0, limit10m: 15 };
+  const usage = snapshot?.usage ?? { usedToday: 0, dailyLimit: 200, used10m: 0, limit10m: 60 };
   const usagePct = Math.min(100, Math.round((usage.usedToday / Math.max(1, usage.dailyLimit)) * 100));
   const tiers: UserTier[] = ["free", "pro", "ultra"];
 
