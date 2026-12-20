@@ -331,6 +331,7 @@ export function ProfileMentorView({
   );
   const [tonePopoverOpen, setTonePopoverOpen] = useState(false);
   const tonePopoverRef = useRef<HTMLDivElement>(null);
+  const touchStartRef = useRef<{ x: number; y: number; t: number; ignored: boolean } | null>(null);
   const openingQuestionTrackedRef = useRef(false);
   const conversationStartedRef = useRef(false);
   const [instantStarter, setInstantStarter] = useState<QuickStartPrompt | null>(null);
@@ -610,8 +611,49 @@ export function ProfileMentorView({
     </md-filled-tonal-button>
   );
 
+  const mobileTabIndex = showReview ? 0 : leftTab === "profile" ? 1 : 2;
+  function selectMobileTab(idx: number) {
+    if (idx <= 0) {
+      setShowReview(true);
+    } else if (idx === 1) {
+      setLeftTab("profile");
+      setShowReview(false);
+    } else {
+      setLeftTab("materials");
+      setShowReview(false);
+    }
+  }
+
   return (
     <div
+      onTouchStart={(e) => {
+        if (isFirstVisitOnboarding || e.touches.length !== 1) {
+          touchStartRef.current = null;
+          return;
+        }
+        const target = e.target as HTMLElement | null;
+        const ignored = Boolean(
+          target?.closest('input, textarea, select, pre, [role="slider"], [data-no-swipe]'),
+        );
+        const touch = e.touches[0]!;
+        touchStartRef.current = { x: touch.clientX, y: touch.clientY, t: Date.now(), ignored };
+      }}
+      onTouchEnd={(e) => {
+        const start = touchStartRef.current;
+        touchStartRef.current = null;
+        if (!start || start.ignored || isFirstVisitOnboarding || e.changedTouches.length !== 1) return;
+        if (typeof window !== "undefined" && window.innerWidth >= 1024) return;
+        const touch = e.changedTouches[0]!;
+        const dx = touch.clientX - start.x;
+        const dy = touch.clientY - start.y;
+        const dt = Date.now() - start.t;
+        if (dt > 600 || Math.abs(dx) < 56 || Math.abs(dx) <= Math.abs(dy) * 1.5) return;
+        if (dx < 0 && mobileTabIndex < 2) {
+          selectMobileTab(mobileTabIndex + 1);
+        } else if (dx > 0 && mobileTabIndex > 0) {
+          selectMobileTab(mobileTabIndex - 1);
+        }
+      }}
       className={`flex h-full min-h-0 flex-col overflow-hidden bg-white [overflow-wrap:anywhere] sm:rounded-[20px] ${
         isFirstVisitOnboarding ? "" : "lg:grid lg:grid-cols-[minmax(300px,29%)_1fr]"
       }`}
