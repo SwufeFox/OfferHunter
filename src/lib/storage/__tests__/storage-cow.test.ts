@@ -503,22 +503,26 @@ describe("CoW draft & storage optimizations", () => {
       });
       const snapshot = getStoreSnapshotForDb(db);
       assert.ok(snapshot);
-      // Verify body is defined as a lazy getter rather than an eagerly allocated Buffer value
+      // Verify body and leanBody are defined as lazy getters rather than eagerly allocated Buffers
       const desc = Object.getOwnPropertyDescriptor(snapshot, "body");
       assert.equal(typeof desc?.get, "function");
+      const leanDesc = Object.getOwnPropertyDescriptor(snapshot, "leanBody");
+      assert.equal(typeof leanDesc?.get, "function");
       assert.match(snapshot.etag, /^W\/"[^"]+"$/);
+      assert.match(snapshot.leanEtag, /^W\/"[^"]+"$/);
 
       const res = await storeResponse({ workspaceId: wid, db });
       assert.equal(res.status, 200);
       assert.equal(res.headers.get("Content-Type"), "application/json; charset=utf-8");
-      assert.equal(res.headers.get("Cache-Control"), "private, no-store, max-age=0");
+      assert.equal(res.headers.get("Cache-Control"), "private, no-cache, must-revalidate");
       assert.equal(res.headers.get("Vary"), "Cookie");
-      assert.equal(res.headers.get("ETag"), snapshot.etag);
+      assert.equal(res.headers.get("ETag"), snapshot.leanEtag);
 
       const parsed = (await res.json()) as OfferHuntDatabase;
       assert.equal(parsed.offers[0]!.stage, "interview");
-      // Accessing snapshot.body twice returns the same cached Buffer instance
+      // Accessing snapshot.body and snapshot.leanBody twice returns the same cached Buffer instances
       assert.strictEqual(snapshot.body, snapshot.body);
+      assert.strictEqual(snapshot.leanBody, snapshot.leanBody);
     } finally {
       setCfContext(undefined);
     }

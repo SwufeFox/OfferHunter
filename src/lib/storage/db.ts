@@ -1,6 +1,7 @@
 import { mkdir, readFile, rename, stat, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
+import { AVATAR_PLACEHOLDER, stripInlinedAvatarHtml } from "@/lib/avatar-placeholder";
 import {
   cfStoreDelete,
   cfStoreGet,
@@ -134,6 +135,59 @@ export interface OfferHuntDatabase {
   latestPlaybook: BatchApplyPlaybook | null;
 }
 
+export interface ClientMaterialItem extends Omit<MaterialItem, "extractedText"> {
+  extractedText?: string;
+  extractedTextLength: number;
+}
+
+export interface ClientGeneratedResumeRecord extends Omit<GeneratedResumeRecord, "latex"> {
+  latex?: string;
+}
+
+export interface ClientOfferHuntDatabase
+  extends Omit<OfferHuntDatabase, "materials" | "generatedResumes"> {
+  materials: ClientMaterialItem[];
+  generatedResumes: ClientGeneratedResumeRecord[];
+}
+
+export function projectClientMaterial(item: MaterialItem): ClientMaterialItem {
+  const { extractedText, ...rest } = item;
+  return {
+    ...rest,
+    extractedTextLength: typeof extractedText === "string" ? extractedText.length : 0,
+  };
+}
+
+export function projectClientResume(resume: GeneratedResumeRecord): ClientGeneratedResumeRecord {
+  const { latex, ...rest } = resume;
+  void latex;
+  return {
+    ...rest,
+    html: stripInlinedAvatarHtml(rest.html),
+  };
+}
+
+export function projectLeanStore(db: OfferHuntDatabase): ClientOfferHuntDatabase {
+  return {
+    profile: db.profile,
+    materials: db.materials.map(projectClientMaterial),
+    dialog: db.dialog,
+    generatedResumes: db.generatedResumes.map(projectClientResume),
+    offers: db.offers.map((offer) => {
+      const strippedHtml = stripInlinedAvatarHtml(offer.tailoredResume.html);
+      if (strippedHtml === offer.tailoredResume.html) return offer;
+      return {
+        ...offer,
+        tailoredResume: {
+          ...offer.tailoredResume,
+          html: strippedHtml,
+        },
+      };
+    }),
+    latestPlaybook: db.latestPlaybook,
+  };
+}
+
 const DATA_DIR = path.join(process.cwd(), ".offerhunt-data", "workspaces");
 const STORE_REVALIDATE_MS = process.env.NODE_ENV === "production" ? 10 : 0;
 const WORKSPACE_ID_RE = /^[a-z0-9]{16,64}$/;
@@ -176,6 +230,8 @@ export interface StoreSnapshot {
   raw: string;
   readonly body: Buffer;
   etag: string;
+  readonly leanBody: Buffer;
+  leanEtag: string;
 }
 
 interface InternalStoreSnapshot extends StoreSnapshot {
@@ -424,14 +480,19 @@ function createSnapshot(
 ): InternalStoreSnapshot {
   const frozen = freezeStore(db);
   let cachedBody: Buffer | null = null;
+  let cachedLeanBody: Buffer | null = null;
   const snapshot: InternalStoreSnapshot = {
     fingerprint,
     db: frozen,
     raw,
     etag: formatWeakEtag(fingerprint),
+    leanEtag: formatWeakEtag(`lean:${fingerprint}`),
     branchJson,
     get body(): Buffer {
       return (cachedBody ??= Buffer.from(raw, "utf-8"));
+    },
+    get leanBody(): Buffer {
+      return (cachedLeanBody ??= Buffer.from(JSON.stringify(projectLeanStore(frozen)), "utf-8"));
     },
   };
   getStoreCache().snapshotsByDb.set(frozen, snapshot);
@@ -494,7 +555,53 @@ export function sanitizeProfile(p: UserProfile): UserProfile {
   };
 }
 
-function normalizeStore(input: Partial<OfferHuntDatabase>): OfferHuntDatabase {
+function normalizeMaterials(materials: MaterialItem[], avatarUrl?: string): MaterialItem[] {
+  if (!avatarUrl || materials.length === 0) return materials;
+  let changed = false;
+  const next = materials.map((item) => {
+    if (item.dataUrl && item.dataUrl === avatarUrl) {
+      changed = true;
+      return { ...item, dataUrl: AVATAR_PLACEHOLDER };
+    }
+    return item;
+  });
+  return changed ? next : materials;
+}
+
+function normalizeGeneratedResumes(
+  generatedResumes: GeneratedResumeRecord[],
+): GeneratedResumeRecord[] {
+  if (generatedResumes.length === 0) return generatedResumes;
+  let changed = false;
+  const next = generatedResumes.map((resume) => {
+    const strippedHtml = stripInlinedAvatarHtml(resume.html);
+    if (strippedHtml === resume.html) return resume;
+    changed = true;
+    return { ...resume, html: strippedHtml };
+  });
+  return changed ? next : generatedResumes;
+}
+
+function normalizeOffers(offers: StoredOfferRecord[]): StoredOfferRecord[] {
+  if (offers.length === 0) return offers;
+  let changed = false;
+  const next = offers.map((offer) => {
+    if (!offer.tailoredResume?.html) return offer;
+    const strippedHtml = stripInlinedAvatarHtml(offer.tailoredResume.html);
+    if (strippedHtml === offer.tailoredResume.html) return offer;
+    changed = true;
+    return {
+      ...offer,
+      tailoredResume: {
+        ...offer.tailoredResume,
+        html: strippedHtml,
+      },
+    };
+  });
+  return changed ? next : offers;
+}
+
+export function normalizeStore(input: Partial<OfferHuntDatabase>): OfferHuntDatabase {
   if (!input || typeof input !== "object" || Array.isArray(input)) {
     throw new Error("档案文件格式无效");
   }
@@ -507,12 +614,16 @@ function normalizeStore(input: Partial<OfferHuntDatabase>): OfferHuntDatabase {
   profile.completeness = completeness;
   profile.missingSlots = missingSlots;
 
+  const rawMaterials = Array.isArray(input.materials) ? input.materials : [];
+  const rawGeneratedResumes = Array.isArray(input.generatedResumes) ? input.generatedResumes : [];
+  const rawOffers = Array.isArray(input.offers) ? input.offers : [];
+
   return {
     profile,
-    materials: Array.isArray(input.materials) ? input.materials : [],
+    materials: normalizeMaterials(rawMaterials, profile.avatarUrl),
     dialog: Array.isArray(input.dialog) ? input.dialog : [],
-    generatedResumes: Array.isArray(input.generatedResumes) ? input.generatedResumes : [],
-    offers: Array.isArray(input.offers) ? input.offers : [],
+    generatedResumes: normalizeGeneratedResumes(rawGeneratedResumes),
+    offers: normalizeOffers(rawOffers),
     latestPlaybook: input.latestPlaybook ?? null,
   };
 }
@@ -665,6 +776,27 @@ export async function updateStore(
           next = { ...next, profile: nextProfile };
         } else {
           next.profile = nextProfile;
+        }
+      }
+      if (
+        next.materials !== current.db.materials ||
+        next.profile.avatarUrl !== current.db.profile.avatarUrl
+      ) {
+        const normalizedMaterials = normalizeMaterials(next.materials, next.profile.avatarUrl);
+        if (normalizedMaterials !== next.materials) {
+          next.materials = normalizedMaterials;
+        }
+      }
+      if (next.generatedResumes !== current.db.generatedResumes) {
+        const normalizedResumes = normalizeGeneratedResumes(next.generatedResumes);
+        if (normalizedResumes !== next.generatedResumes) {
+          next.generatedResumes = normalizedResumes;
+        }
+      }
+      if (next.offers !== current.db.offers) {
+        const normalizedOffers = normalizeOffers(next.offers);
+        if (normalizedOffers !== next.offers) {
+          next.offers = normalizedOffers;
         }
       }
       const currentInternal = current as InternalStoreSnapshot;
