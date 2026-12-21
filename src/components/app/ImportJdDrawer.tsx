@@ -1,6 +1,7 @@
 "use client";
 
-import { useState } from "react";
+import { useId, useState } from "react";
+import { FormField } from "@/components/ui/FormField";
 import type { OfferHuntDatabase } from "@/lib/storage/db";
 
 const PLATFORMS = ["BOSS直聘", "实习僧", "牛客", "脉脉", "公司官网", "LinkedIn"] as const;
@@ -20,6 +21,7 @@ export function ImportJdDrawer({
   const [jdImage, setJdImage] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const errorId = useId();
 
   if (!open) return null;
 
@@ -96,23 +98,43 @@ export function ImportJdDrawer({
                 {p}
               </button>
             ))}
-            <input
-              type="url"
-              value={jdUrl}
-              onChange={(e) => setJdUrl(e.target.value)}
-              placeholder="可选：粘贴公开岗位链接（https://...）"
-              className="min-w-[200px] flex-1 rounded-xl bg-[var(--md-sys-color-surface-container-low)] px-3 py-1.5 text-xs outline-none focus:ring-1 focus:ring-[var(--md-sys-color-primary)]"
-            />
+            <FormField
+              label="岗位链接（选填）"
+              layout="inline"
+              invalid={Boolean(error)}
+              describedBy={error ? errorId : undefined}
+              className="min-w-[240px] flex-1"
+            >
+              {(controlProps) => (
+                <input
+                  {...controlProps}
+                  type="url"
+                  value={jdUrl}
+                  onChange={(e) => setJdUrl(e.target.value)}
+                  placeholder="粘贴公开岗位链接（https://...）"
+                  className="min-w-0 flex-1 rounded-xl bg-[var(--md-sys-color-surface-container-low)] px-3 py-1.5 text-xs outline-none focus:ring-1 focus:ring-[var(--md-sys-color-primary)]"
+                />
+              )}
+            </FormField>
           </div>
 
-          <textarea
-            rows={3}
-            value={jdText}
-            onChange={(e) => setJdText(e.target.value)}
-            onPaste={handlePaste}
-            placeholder={`把在 ${platform} 看到的岗位 JD 复制粘贴到这里，或直接 Ctrl+V 粘贴岗位截图…`}
-            className="w-full rounded-xl bg-[var(--md-sys-color-surface-container-low)] px-3.5 py-2.5 text-xs leading-relaxed outline-none focus:ring-1 focus:ring-[var(--md-sys-color-primary)]"
-          />
+          <FormField
+            label="岗位描述（JD）"
+            invalid={Boolean(error)}
+            describedBy={error ? errorId : undefined}
+          >
+            {(controlProps) => (
+              <textarea
+                {...controlProps}
+                rows={3}
+                value={jdText}
+                onChange={(e) => setJdText(e.target.value)}
+                onPaste={handlePaste}
+                placeholder={`把在 ${platform} 看到的岗位 JD 复制粘贴到这里，或直接 Ctrl+V 粘贴岗位截图…`}
+                className="w-full rounded-xl bg-[var(--md-sys-color-surface-container-low)] px-3.5 py-2.5 text-xs leading-relaxed outline-none focus:ring-1 focus:ring-[var(--md-sys-color-primary)]"
+              />
+            )}
+          </FormField>
 
           {jdImage && (
             <div className="flex items-center gap-3 rounded-xl border border-[var(--md-sys-color-outline-variant)]/70 bg-[var(--md-sys-color-surface-container-low)]/50 p-2">
@@ -131,7 +153,7 @@ export function ImportJdDrawer({
           )}
 
           {error && (
-            <p role="alert" className="text-xs text-[var(--md-sys-color-error)]">
+            <p id={errorId} role="alert" className="text-xs text-[var(--md-sys-color-error)]">
               {error}
             </p>
           )}

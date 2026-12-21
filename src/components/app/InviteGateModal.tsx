@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import { FormField } from "@/components/ui/FormField";
 import { GeminiSpark } from "@/components/ui/GeminiSpark";
 import { trackEvent } from "@/lib/telemetry/client";
 
@@ -104,21 +105,24 @@ export function InviteGateModal({ onUnlocked }: { onUnlocked: () => void }) {
             </p>
 
             <form onSubmit={handleSubmit} className="mt-6 space-y-3">
-              <input
-                type="text"
-                autoFocus
-                autoComplete="off"
-                placeholder="输入内测邀请码"
-                value={code}
-                onChange={(e) => setCode(e.target.value)}
-                disabled={submitting}
-                className="w-full rounded-xl border border-[var(--md-sys-color-outline-variant)] bg-[var(--md-sys-color-surface-container-lowest)] px-4 py-3 text-sm outline-none focus:border-[var(--md-sys-color-primary)]"
-              />
-              {error && (
-                <p role="alert" className="text-xs text-[var(--md-sys-color-error)]">
-                  {error}
-                </p>
-              )}
+              <FormField label="内测邀请码" error={error}>
+                {(controlProps) => (
+                  <input
+                    {...controlProps}
+                    type="text"
+                    autoFocus
+                    autoComplete="off"
+                    placeholder="输入内测邀请码"
+                    value={code}
+                    onChange={(e) => {
+                      setCode(e.target.value);
+                      if (error) setError(null);
+                    }}
+                    disabled={submitting}
+                    className="w-full rounded-xl border border-[var(--md-sys-color-outline-variant)] bg-[var(--md-sys-color-surface-container-lowest)] px-4 py-3 text-sm outline-none focus:border-[var(--md-sys-color-primary)]"
+                  />
+                )}
+              </FormField>
               <button
                 type="submit"
                 disabled={submitting || !code.trim()}

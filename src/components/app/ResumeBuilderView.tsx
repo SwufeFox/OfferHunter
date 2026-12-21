@@ -1,6 +1,6 @@
 "use client";
 
-import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
+import { type ReactNode, useEffect, useId, useMemo, useRef, useState } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import {
   AlertCircle,
@@ -23,6 +23,7 @@ import {
 } from "lucide-react";
 import { ResumeEvidence } from "@/components/app/ResumeEvidence";
 import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
+import { FormField } from "@/components/ui/FormField";
 import { TactileStepSlider, type StepSliderOption } from "@/components/ui/TactileStepSlider";
 import { buildResumeDocumentHtml } from "@/lib/resume-html";
 import { streamPostSse } from "@/lib/sse";
@@ -813,10 +814,12 @@ export function ResumeBuilderView({
   const [designElapsedSec, setDesignElapsedSec] = useState(0);
   const [designStages, setDesignStages] = useState<string[]>([]);
   const [designError, setDesignError] = useState<string | null>(null);
+  const designErrorId = useId();
   const [savingEdit, setSavingEdit] = useState(false);
   const [aiEditPrompt, setAiEditPrompt] = useState("");
   const [aiEditing, setAiEditing] = useState(false);
   const [aiEditError, setAiEditError] = useState<string | null>(null);
+  const aiEditErrorId = useId();
 
   const AI_EDIT_PRESETS = [
     { label: "精简到一页", prompt: "在不丢失核心亮点的前提下，把全文精简压缩到标准单页 A4 最佳篇幅，去掉冗余措辞。" },
@@ -1174,26 +1177,34 @@ export function ResumeBuilderView({
   return (
     <div className="space-y-3">
       <div className="rounded-[18px] bg-white p-3">
-        <div className="flex flex-wrap items-center gap-2.5 sm:gap-3">
-          <input
-            name="role"
-            aria-label="目标岗位"
-            value={targetRole}
-            disabled={streaming}
-            onChange={(e) => setRoleInput(e.target.value)}
-            placeholder="目标岗位，如前端开发实习生…"
-            className="min-w-0 basis-full rounded-xl bg-[var(--md-sys-color-surface-container-low)] px-3.5 py-2.5 text-sm text-[var(--md-sys-color-on-surface)] transition-colors focus:bg-white focus:ring-1 focus:ring-[var(--md-sys-color-primary)]/45 focus:outline-none disabled:opacity-60 sm:basis-64 sm:px-4"
-          />
-          <textarea
-            name="requirements"
-            aria-label="岗位要求（选填）"
-            rows={1}
-            value={targetJd}
-            disabled={streaming}
-            onChange={(e) => setTargetJd(e.target.value)}
-            placeholder="选填：粘贴招聘原文或关键词…"
-            className="max-h-32 min-w-0 basis-full resize-none rounded-xl bg-[var(--md-sys-color-surface-container-low)] px-3.5 py-2.5 text-sm text-[var(--md-sys-color-on-surface)] transition-colors [field-sizing:content] focus:bg-white focus:ring-1 focus:ring-[var(--md-sys-color-primary)]/45 focus:outline-none disabled:opacity-60 sm:flex-1 sm:basis-56 sm:px-4"
-          />
+        <div className="flex flex-wrap items-end gap-2.5 sm:gap-3">
+          <FormField label="目标岗位" className="min-w-0 basis-full sm:basis-64">
+            {(controlProps) => (
+              <input
+                {...controlProps}
+                name="role"
+                value={targetRole}
+                disabled={streaming}
+                onChange={(e) => setRoleInput(e.target.value)}
+                placeholder="如前端开发实习生…"
+                className="w-full rounded-xl bg-[var(--md-sys-color-surface-container-low)] px-3.5 py-2.5 text-sm text-[var(--md-sys-color-on-surface)] transition-colors focus:bg-white focus:ring-1 focus:ring-[var(--md-sys-color-primary)]/45 focus:outline-none disabled:opacity-60 sm:px-4"
+              />
+            )}
+          </FormField>
+          <FormField label="岗位要求（选填）" className="min-w-0 basis-full sm:flex-1 sm:basis-56">
+            {(controlProps) => (
+              <textarea
+                {...controlProps}
+                name="requirements"
+                rows={1}
+                value={targetJd}
+                disabled={streaming}
+                onChange={(e) => setTargetJd(e.target.value)}
+                placeholder="粘贴招聘原文或关键词…"
+                className="max-h-32 w-full resize-none rounded-xl bg-[var(--md-sys-color-surface-container-low)] px-3.5 py-2.5 text-sm text-[var(--md-sys-color-on-surface)] transition-colors [field-sizing:content] focus:bg-white focus:ring-1 focus:ring-[var(--md-sys-color-primary)]/45 focus:outline-none disabled:opacity-60 sm:px-4"
+              />
+            )}
+          </FormField>
           {hasData ? (
             streaming ? (
               <button
@@ -1490,14 +1501,25 @@ export function ResumeBuilderView({
                             void handleDesignVisual();
                           }}
                         >
-                          <input
-                            type="text"
-                            value={visualPrompt}
-                            disabled={designing}
-                            onChange={(e) => setVisualPrompt(e.target.value)}
-                            placeholder="输入风格或官网链接（如：瑞士两栏 / Linear 深色页首）"
-                            className="min-w-0 flex-1 basis-56 rounded-xl border border-transparent bg-[var(--md-sys-color-surface-container-low)] px-3.5 py-2 text-xs text-[var(--md-sys-color-on-surface)] transition-colors focus:border-[var(--md-sys-color-primary)]/50 focus:bg-white focus:outline-none disabled:opacity-60"
-                          />
+                          <FormField
+                            label="视觉风格描述"
+                            layout="inline"
+                            invalid={Boolean(designError)}
+                            describedBy={designError ? designErrorId : undefined}
+                            className="min-w-0 flex-1 basis-56"
+                          >
+                            {(controlProps) => (
+                              <input
+                                {...controlProps}
+                                type="text"
+                                value={visualPrompt}
+                                disabled={designing}
+                                onChange={(e) => setVisualPrompt(e.target.value)}
+                                placeholder="输入风格或官网链接（如：瑞士两栏 / Linear 深色页首）"
+                                className="min-w-0 flex-1 rounded-xl border border-transparent bg-[var(--md-sys-color-surface-container-low)] px-3.5 py-2 text-xs text-[var(--md-sys-color-on-surface)] transition-colors focus:border-[var(--md-sys-color-primary)]/50 focus:bg-white focus:outline-none disabled:opacity-60"
+                              />
+                            )}
+                          </FormField>
                           <button
                             type="submit"
                             disabled={designing || !visualPrompt.trim()}
@@ -1549,7 +1571,11 @@ export function ResumeBuilderView({
                           </p>
                         )}
                         {designError && (
-                          <p role="alert" className="text-xs text-[var(--md-sys-color-error)]">
+                          <p
+                            id={designErrorId}
+                            role="alert"
+                            className="text-xs text-[var(--md-sys-color-error)]"
+                          >
                             {designError}
                           </p>
                         )}
@@ -1577,14 +1603,26 @@ export function ResumeBuilderView({
                               aiEditing ? "animate-spin" : ""
                             }`}
                           />
-                          <input
-                            type="text"
-                            value={aiEditPrompt}
-                            disabled={aiEditing}
-                            onChange={(e) => setAiEditPrompt(e.target.value)}
-                            placeholder="告诉 AI 怎么改这份简历（如：把第一段压缩成 2 条要点、突出系统设计）…"
-                            className="min-w-0 flex-1 bg-transparent py-1 text-sm text-[var(--md-sys-color-on-surface)] placeholder:text-[var(--md-sys-color-on-surface-variant)]/65 focus:outline-none disabled:opacity-60"
-                          />
+                          <FormField
+                            label="AI 精修"
+                            layout="inline"
+                            invalid={Boolean(aiEditError)}
+                            describedBy={aiEditError ? aiEditErrorId : undefined}
+                            className="min-w-0 flex-1"
+                            labelClassName="shrink-0 text-xs font-medium text-[var(--md-sys-color-on-surface-variant)]"
+                          >
+                            {(controlProps) => (
+                              <input
+                                {...controlProps}
+                                type="text"
+                                value={aiEditPrompt}
+                                disabled={aiEditing}
+                                onChange={(e) => setAiEditPrompt(e.target.value)}
+                                placeholder="告诉 AI 怎么改这份简历（如：把第一段压缩成 2 条要点、突出系统设计）…"
+                                className="min-w-0 flex-1 bg-transparent py-1 text-sm text-[var(--md-sys-color-on-surface)] placeholder:text-[var(--md-sys-color-on-surface-variant)]/65 focus:outline-none disabled:opacity-60"
+                              />
+                            )}
+                          </FormField>
                           <button
                             type="submit"
                             aria-label="执行 AI 精修"
@@ -1612,7 +1650,11 @@ export function ResumeBuilderView({
                           </button>
                         ))}
                         {aiEditError && (
-                          <span role="alert" className="ml-auto text-[11px] text-[var(--md-sys-color-error)]">
+                          <span
+                            id={aiEditErrorId}
+                            role="alert"
+                            className="ml-auto text-[11px] text-[var(--md-sys-color-error)]"
+                          >
                             {aiEditError}
                           </span>
                         )}
@@ -1648,21 +1690,29 @@ export function ResumeBuilderView({
                             </button>
                           )}
                         </div>
-                        <textarea
-                          ref={editor}
-                          value={activeMarkdown}
-                          disabled={aiEditing}
-                          onChange={(e) =>
-                            setEditedById((prev) => ({
-                              ...prev,
-                              [selected.id]: e.target.value,
-                            }))
-                          }
-                          spellCheck={false}
-                          aria-label="编辑简历内容"
-                          placeholder="编辑 Markdown 正文…"
-                          className="min-h-[640px] w-full flex-1 resize-y bg-white px-5 pb-5 pt-2 font-mono text-[12.5px] leading-7 text-zinc-800 focus:outline-none disabled:opacity-60"
-                        />
+                        <FormField
+                          label="编辑简历内容（Markdown）"
+                          className="flex flex-1 flex-col gap-0"
+                          labelClassName="px-5 pt-1 text-[11px] font-medium text-[var(--md-sys-color-on-surface-variant)]"
+                        >
+                          {(controlProps) => (
+                            <textarea
+                              {...controlProps}
+                              ref={editor}
+                              value={activeMarkdown}
+                              disabled={aiEditing}
+                              onChange={(e) =>
+                                setEditedById((prev) => ({
+                                  ...prev,
+                                  [selected.id]: e.target.value,
+                                }))
+                              }
+                              spellCheck={false}
+                              placeholder="编辑 Markdown 正文…"
+                              className="min-h-[640px] w-full flex-1 resize-y bg-white px-5 pb-5 pt-2 font-mono text-[12.5px] leading-7 text-zinc-800 focus:outline-none disabled:opacity-60"
+                            />
+                          )}
+                        </FormField>
                       </div>
 
                       {/* Live Preview Pane (sandboxed A4 iframe reflecting AI custom CSS) */}

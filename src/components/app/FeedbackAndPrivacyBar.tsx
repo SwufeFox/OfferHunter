@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import { MessageSquare, ShieldCheck, ThumbsDown, ThumbsUp, X } from "lucide-react";
+import { FormField } from "@/components/ui/FormField";
 import { submitFeedback } from "@/lib/telemetry/client";
 
 interface FeedbackAndPrivacyBarProps {
@@ -15,11 +16,18 @@ export function FeedbackAndPrivacyBar({ currentView }: FeedbackAndPrivacyBarProp
   const [comment, setComment] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [submitted, setSubmitted] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  function closeFeedbackDialog() {
+    setOpenFeedback(false);
+    setError(null);
+  }
 
   async function handleSendFeedback(e: React.FormEvent) {
     e.preventDefault();
     if (submitting) return;
     setSubmitting(true);
+    setError(null);
     const ok = await submitFeedback({
       rating,
       context: currentView,
@@ -32,7 +40,10 @@ export function FeedbackAndPrivacyBar({ currentView }: FeedbackAndPrivacyBarProp
       setTimeout(() => {
         setOpenFeedback(false);
         setSubmitted(false);
+        setError(null);
       }, 1000);
+    } else {
+      setError("提交反馈失败，请稍后重试。");
     }
   }
 
@@ -64,7 +75,7 @@ export function FeedbackAndPrivacyBar({ currentView }: FeedbackAndPrivacyBarProp
           aria-label="内测反馈"
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/35 p-4"
           onClick={(e) => {
-            if (e.target === e.currentTarget) setOpenFeedback(false);
+            if (e.target === e.currentTarget) closeFeedbackDialog();
           }}
         >
           <div className="w-full max-w-md rounded-[24px] bg-white p-6 shadow-xl">
@@ -73,7 +84,7 @@ export function FeedbackAndPrivacyBar({ currentView }: FeedbackAndPrivacyBarProp
               <button
                 type="button"
                 aria-label="关闭"
-                onClick={() => setOpenFeedback(false)}
+                onClick={closeFeedbackDialog}
                 className="rounded-full p-1 text-[var(--md-sys-color-on-surface-variant)] hover:bg-[var(--md-sys-color-surface-container)]"
               >
                 <X className="size-4" />
@@ -116,19 +127,24 @@ export function FeedbackAndPrivacyBar({ currentView }: FeedbackAndPrivacyBarProp
                   </button>
                 </div>
 
-                <textarea
-                  rows={4}
-                  maxLength={500}
-                  placeholder="欢迎吐槽具体问题、卡顿环节，或希望增加的功能（选填，最多 500 字）"
-                  value={comment}
-                  onChange={(e) => setComment(e.target.value)}
-                  className="w-full resize-none rounded-xl border border-[var(--md-sys-color-outline-variant)] p-3 text-sm outline-none focus:border-[var(--md-sys-color-primary)]"
-                />
+                <FormField label="反馈内容（选填）" error={error}>
+                  {(controlProps) => (
+                    <textarea
+                      {...controlProps}
+                      rows={4}
+                      maxLength={500}
+                      placeholder="欢迎吐槽具体问题、卡顿环节，或希望增加的功能（选填，最多 500 字）"
+                      value={comment}
+                      onChange={(e) => setComment(e.target.value)}
+                      className="w-full resize-none rounded-xl border border-[var(--md-sys-color-outline-variant)] p-3 text-sm outline-none focus:border-[var(--md-sys-color-primary)]"
+                    />
+                  )}
+                </FormField>
 
                 <div className="flex justify-end gap-2">
                   <button
                     type="button"
-                    onClick={() => setOpenFeedback(false)}
+                    onClick={closeFeedbackDialog}
                     className="rounded-full px-4 py-2 text-xs font-medium text-[var(--md-sys-color-on-surface-variant)] hover:bg-[var(--md-sys-color-surface-container)]"
                   >
                     取消

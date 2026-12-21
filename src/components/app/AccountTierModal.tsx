@@ -1,12 +1,13 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import { Check, Copy, Crown, KeyRound, LogOut, Sparkles, User, Users, X, Zap } from "lucide-react";
 import {
   TierUpgradeCeremony,
   type UpgradeCeremonyTier,
 } from "@/components/app/TierUpgradeCeremony";
+import { FormField } from "@/components/ui/FormField";
 import type { PublicAccount } from "@/lib/security/accounts";
 import type { BetaBudgetSnapshot } from "@/lib/security/beta-budget";
 import type { PublicReferralSummary } from "@/lib/security/referrals";
@@ -140,7 +141,10 @@ export function AccountTierModal({
   const [redeemCode, setRedeemCode] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [errorSource, setErrorSource] = useState<"auth" | "general" | null>(null);
+  const [redeemError, setRedeemError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const authErrorId = useId();
   const [copiedInvite, setCopiedInvite] = useState(false);
   const [ceremonyTier, setCeremonyTier] = useState<UpgradeCeremonyTier | null>(null);
   const [pricingVote, setPricingVote] = useState<string | null>(() => {
@@ -181,6 +185,8 @@ export function AccountTierModal({
     if (busy || authMode === "none") return;
     setBusy(true);
     setError(null);
+    setErrorSource(null);
+    setRedeemError(null);
     setNotice(null);
     try {
       const res = await fetch("/api/account", {
@@ -199,6 +205,7 @@ export function AccountTierModal({
       };
       if (!res.ok) {
         setError(data.error || "操作失败，请重试。");
+        setErrorSource("auth");
         return;
       }
       onUpdated(data);
@@ -210,6 +217,7 @@ export function AccountTierModal({
       }
     } catch {
       setError("网络请求失败，请重试。");
+      setErrorSource("auth");
     } finally {
       setBusy(false);
     }
@@ -247,6 +255,7 @@ export function AccountTierModal({
       const data = (await res.json().catch(() => ({}))) as AccountSnapshot & { error?: string };
       if (!res.ok) {
         setError(data.error || "切换失败");
+        setErrorSource("general");
         return;
       }
       onUpdated(data);
@@ -258,6 +267,7 @@ export function AccountTierModal({
       }
     } catch {
       setError("网络请求失败，请重试。");
+      setErrorSource("general");
     } finally {
       setBusy(false);
     }
@@ -281,6 +291,7 @@ export function AccountTierModal({
       trackEvent("referral_link_copied", { ref: code, tier: snapshot?.tier ?? "free" });
     } catch {
       setError("复制失败，请手动复制链接。");
+      setErrorSource("general");
     }
   }
 
@@ -289,6 +300,8 @@ export function AccountTierModal({
     if (busy || !redeemCode.trim()) return;
     setBusy(true);
     setError(null);
+    setErrorSource(null);
+    setRedeemError(null);
     setNotice(null);
     try {
       const res = await fetch("/api/account", {
@@ -298,7 +311,7 @@ export function AccountTierModal({
       });
       const data = (await res.json().catch(() => ({}))) as AccountSnapshot & { error?: string };
       if (!res.ok) {
-        setError(data.error || "兑换失败");
+        setRedeemError(data.error || "兑换失败");
         return;
       }
       onUpdated(data);
@@ -308,10 +321,14 @@ export function AccountTierModal({
         onClose();
         setCeremonyTier(data.tier);
       }
+    } catch {
+      setRedeemError("网络请求失败，请重试。");
     } finally {
       setBusy(false);
     }
   }
+
+  const hasAuthError = Boolean(error && errorSource === "auth");
 
   const tier = snapshot?.tier ?? "free";
   const usage = snapshot?.usage ?? { usedToday: 0, dailyLimit: 200, used10m: 0, limit10m: 60 };
@@ -437,6 +454,7 @@ export function AccountTierModal({
                       onClick={() => {
                         setAuthMode(authMode === "login" ? "none" : "login");
                         setError(null);
+                        setErrorSource(null);
                       }}
                       className="rounded-full border border-slate-200 px-3.5 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50"
                     >
@@ -447,6 +465,7 @@ export function AccountTierModal({
                       onClick={() => {
                         setAuthMode(authMode === "register" ? "none" : "register");
                         setError(null);
+                        setErrorSource(null);
                       }}
                       className="rounded-full bg-slate-900 px-3.5 py-1.5 text-xs font-medium text-white transition-opacity hover:opacity-90"
                     >
@@ -486,36 +505,72 @@ export function AccountTierModal({
                   >
                     <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
                       {authMode === "register" && (
-                        <input
-                          type="text"
-                          placeholder="昵称（选填）"
-                          value={name}
-                          onChange={(e) => setName(e.target.value)}
-                          className="rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 text-xs text-slate-900 outline-none transition-colors focus:border-indigo-500 focus:bg-white"
-                        />
+                        <FormField
+                          label="昵称（选填）"
+                          invalid={hasAuthError}
+                          describedBy={hasAuthError ? authErrorId : undefined}
+                        >
+                          {(controlProps) => (
+                            <input
+                              {...controlProps}
+                              type="text"
+                              autoComplete="name"
+                              placeholder="如：林同学"
+                              value={name}
+                              onChange={(e) => setName(e.target.value)}
+                              className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 text-xs text-slate-900 outline-none transition-colors focus:border-indigo-500 focus:bg-white"
+                            />
+                          )}
+                        </FormField>
                       )}
-                      <input
-                        type="email"
-                        required
-                        placeholder="邮箱地址"
-                        value={email}
-                        onChange={(e) => setEmail(e.target.value)}
-                        className="rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 text-xs text-slate-900 outline-none transition-colors focus:border-indigo-500 focus:bg-white"
-                      />
-                      <input
-                        type="password"
-                        required
-                        minLength={6}
-                        placeholder="密码（至少 6 位）"
-                        value={password}
-                        onChange={(e) => setPassword(e.target.value)}
-                        className="rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 text-xs text-slate-900 outline-none transition-colors focus:border-indigo-500 focus:bg-white"
-                      />
+                      <FormField
+                        label="邮箱地址"
+                        invalid={hasAuthError}
+                        describedBy={hasAuthError ? authErrorId : undefined}
+                      >
+                        {(controlProps) => (
+                          <input
+                            {...controlProps}
+                            type="email"
+                            required
+                            autoComplete="email"
+                            placeholder="name@example.com"
+                            value={email}
+                            onChange={(e) => setEmail(e.target.value)}
+                            className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 text-xs text-slate-900 outline-none transition-colors focus:border-indigo-500 focus:bg-white"
+                          />
+                        )}
+                      </FormField>
+                      <FormField
+                        label="密码"
+                        invalid={hasAuthError}
+                        describedBy={hasAuthError ? authErrorId : undefined}
+                      >
+                        {(controlProps) => (
+                          <input
+                            {...controlProps}
+                            type="password"
+                            required
+                            minLength={6}
+                            autoComplete={
+                              authMode === "register" ? "new-password" : "current-password"
+                            }
+                            placeholder="至少 6 位"
+                            value={password}
+                            onChange={(e) => setPassword(e.target.value)}
+                            className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 text-xs text-slate-900 outline-none transition-colors focus:border-indigo-500 focus:bg-white"
+                          />
+                        )}
+                      </FormField>
                     </div>
                     <div className="mt-3 flex justify-end gap-2">
                       <button
                         type="button"
-                        onClick={() => setAuthMode("none")}
+                        onClick={() => {
+                          setAuthMode("none");
+                          setError(null);
+                          setErrorSource(null);
+                        }}
                         className="rounded-full px-3.5 py-1.5 text-xs text-slate-500 hover:bg-slate-100"
                       >
                         取消
@@ -534,7 +589,11 @@ export function AccountTierModal({
             </div>
 
             {error && (
-              <p role="alert" className="mt-3 text-xs text-[var(--md-sys-color-error)]">
+              <p
+                id={hasAuthError ? authErrorId : undefined}
+                role="alert"
+                className="mt-3 text-xs text-[var(--md-sys-color-error)]"
+              >
                 {error}
               </p>
             )}
@@ -722,21 +781,38 @@ export function AccountTierModal({
 
             {/* Optional redemption code bar */}
             {!snapshot.canSwitchTier && (
-              <form onSubmit={handleRedeem} className="mt-4 flex items-center gap-2">
-                <div className="relative flex-1">
-                  <KeyRound className="pointer-events-none absolute left-3 top-1/2 size-3.5 -translate-y-1/2 text-[var(--md-sys-color-on-surface-variant)]" />
-                  <input
-                    type="text"
-                    value={redeemCode}
-                    onChange={(e) => setRedeemCode(e.target.value)}
-                    placeholder="输入 Pro / Ultra 升级兑换码…"
-                    className="w-full rounded-xl border border-[var(--md-sys-color-outline-variant)] bg-white py-2 pl-9 pr-3 text-xs outline-none focus:border-[var(--md-sys-color-primary)]"
-                  />
-                </div>
+              <form onSubmit={handleRedeem} className="mt-4 flex items-start gap-2">
+                <FormField
+                  label="兑换码"
+                  layout="inline"
+                  error={redeemError}
+                  className="min-w-0 flex-1"
+                  labelClassName="shrink-0 text-xs font-medium text-[var(--md-sys-color-on-surface-variant)]"
+                >
+                  {(controlProps) => (
+                    <div className="relative min-w-0 flex-1">
+                      <KeyRound
+                        aria-hidden
+                        className="pointer-events-none absolute left-3 top-1/2 size-3.5 -translate-y-1/2 text-[var(--md-sys-color-on-surface-variant)]"
+                      />
+                      <input
+                        {...controlProps}
+                        type="text"
+                        value={redeemCode}
+                        onChange={(e) => {
+                          setRedeemCode(e.target.value);
+                          if (redeemError) setRedeemError(null);
+                        }}
+                        placeholder="输入 Pro / Ultra 升级兑换码…"
+                        className="w-full rounded-xl border border-[var(--md-sys-color-outline-variant)] bg-white py-2 pl-9 pr-3 text-xs outline-none focus:border-[var(--md-sys-color-primary)]"
+                      />
+                    </div>
+                  )}
+                </FormField>
                 <button
                   type="submit"
                   disabled={busy || !redeemCode.trim()}
-                  className="rounded-xl bg-[#0b0d17] px-4 py-2 text-xs font-semibold text-amber-200 hover:opacity-90 disabled:opacity-45"
+                  className="shrink-0 rounded-xl bg-[#0b0d17] px-4 py-2 text-xs font-semibold text-amber-200 hover:opacity-90 disabled:opacity-45"
                 >
                   兑换升级
                 </button>
