@@ -48,6 +48,12 @@ export async function POST(req: Request) {
     | { action: "update_profile_basic"; targetRoles?: string[] }
     | { action: "set_avatar"; avatarUrl: string | null }
     | { action: "update_offer"; id: string; stage?: OfferStage; notes?: string }
+    | {
+        action: "reorder_offers";
+        stage: OfferStage;
+        orderedIds: string[];
+        movedOfferId?: string;
+      }
     | { action: "delete_offer"; id: string }
     | { action: "delete_generated_resume"; id: string }
     | { action: "import_offer_to_resume"; offerId: string }
@@ -130,6 +136,32 @@ export async function POST(req: Request) {
       db.profile.updatedAt,
       guard.workspaceCookie,
     );
+  }
+
+  if (body.action === "reorder_offers") {
+    const orderedIds = Array.isArray(body.orderedIds) ? body.orderedIds : [];
+    const db = await updateStore(wid, (draft) => {
+      if (body.movedOfferId) {
+        const moved = draft.offers.find((o) => o.id === body.movedOfferId);
+        if (moved) {
+          moved.stage = body.stage;
+          moved.updatedAt = now;
+        }
+      }
+      const rankMap = new Map(orderedIds.map((id, idx) => [id, idx]));
+      for (const offer of draft.offers) {
+        const rank = rankMap.get(offer.id);
+        if (rank !== undefined) {
+          offer.sortOrder = rank;
+        }
+      }
+    });
+    return await storeResponse({
+      workspaceId: wid,
+      session: guard.session,
+      request: req,
+      db,
+    });
   }
 
   if (body.action === "delete_offer") {

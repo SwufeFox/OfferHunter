@@ -2,7 +2,18 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
-import { ArrowLeft, Check, ChevronRight, Copy, FilePenLine, Printer, Trash2, Undo2 } from "lucide-react";
+import {
+  ArrowLeft,
+  Check,
+  ChevronDown,
+  ChevronRight,
+  Copy,
+  FilePenLine,
+  GripVertical,
+  Printer,
+  Trash2,
+  Undo2,
+} from "lucide-react";
 import { applyMaterialDynamicSeed } from "@/components/material/MaterialProvider";
 import { ImportJdDrawer } from "@/components/app/ImportJdDrawer";
 import { ResumeEvidence } from "@/components/app/ResumeEvidence";
@@ -56,6 +67,34 @@ const CONFETTI_PIECES = [
   { x: -55, y: -32, r: 15, color: "#34a853" },
   { x: 58, y: -28, r: -24, color: "#fbbc05" },
 ] as const;
+
+function formatShortTime(ts?: number): string {
+  if (!ts) return "";
+  const diffMin = Math.floor((Date.now() - ts) / 60000);
+  if (diffMin < 1) return "刚刚";
+  if (diffMin < 60) return `${diffMin}分钟前`;
+  const diffHr = Math.floor(diffMin / 60);
+  if (diffHr < 24) return `${diffHr}小时前`;
+  const d = new Date(ts);
+  return `${d.getMonth() + 1}/${d.getDate()}`;
+}
+
+function sortOffersByOrderAndTime(list: StoredOfferRecord[]): StoredOfferRecord[] {
+  return [...list].sort((a, b) => {
+    const aHasOrder = typeof a.sortOrder === "number";
+    const bHasOrder = typeof b.sortOrder === "number";
+    if (aHasOrder && bHasOrder && a.sortOrder !== b.sortOrder) {
+      return a.sortOrder! - b.sortOrder!;
+    }
+    const aTime = a.updatedAt || a.savedAt || 0;
+    const bTime = b.updatedAt || b.savedAt || 0;
+    if (aHasOrder !== bHasOrder) {
+      // Newly added offers without custom sortOrder stay on top if newer than any reordered item
+      return aHasOrder ? 1 : -1;
+    }
+    return bTime - aTime;
+  });
+}
 
 function sourceLabel(offer: StoredOfferRecord) {
   if (offer.sourceKind === "posting") {
@@ -154,11 +193,11 @@ export function OfferHuntWorkspace({
       "",
   );
   const [error, setError] = useState<string | null>(null);
-  const [activeSearchSessionId, setActiveSearchSessionId] = useState<string | null>(
-    () => store.offers.find((o) => o.searchSessionId)?.searchSessionId ?? null,
-  );
   const [selectedOfferId, setSelectedOfferId] = useState<string | null>(store.offers[0]?.id ?? null);
   const [mobileDetailOpen, setMobileDetailOpen] = useState(false);
+  const [draggingOfferId, setDraggingOfferId] = useState<string | null>(null);
+  const [dragOverOfferId, setDragOverOfferId] = useState<string | null>(null);
+  const [dragOverStage, setDragOverStage] = useState<OfferStage | null>(null);
   const [companyScale, setCompanyScale] = useState<CompanyScale>("all");
   const [detailTab, setDetailTab] = useState<DetailTab>("resume");
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
@@ -237,7 +276,6 @@ export function OfferHuntWorkspace({
                 data.searchSessionId ??
                 data.store.offers.find((o) => o.searchSessionId)?.searchSessionId ??
                 null;
-              if (nextSessionId) setActiveSearchSessionId(nextSessionId);
               const sessionOffers = nextSessionId
                 ? data.store.offers.filter((o) => o.searchSessionId === nextSessionId)
                 : data.store.offers;
@@ -351,6 +389,64 @@ export function OfferHuntWorkspace({
     setCopiedKey(key);
     setTimeout(() => setCopiedKey(null), 1600);
     trackEvent("outreach_copied", { tab: key, tier: userTier });
+  }
+
+  async function commitStageReorder(
+    targetStage: OfferStage,
+    draggedId: string,
+    beforeOfferId?: string | null,
+  ) {
+    const dragged = store.offers.find((o) => o.id === draggedId);
+    if (!dragged) return;
+    if (beforeOfferId === draggedId) return;
+
+    const stageList = sortOffersByOrderAndTime(
+      store.offers.filter((o) => o.stage === targetStage && o.id !== draggedId),
+    );
+    const insertIdx = beforeOfferId
+      ? stageList.findIndex((o) => o.id === beforeOfferId)
+      : stageList.length;
+    const nextStageList = [...stageList];
+    nextStageList.splice(insertIdx >= 0 ? insertIdx : nextStageList.length, 0, {
+      ...dragged,
+      stage: targetStage,
+    });
+    const orderedIds = nextStageList.map((o) => o.id);
+    const rankMap = new Map(orderedIds.map((id, idx) => [id, idx]));
+    const stageChanged = dragged.stage !== targetStage;
+
+    // Optimistic update for snappy drag-and-drop
+    const nextOffers = store.offers.map((o) => {
+      const rank = rankMap.get(o.id);
+      if (o.id === draggedId) {
+        return {
+          ...o,
+          stage: targetStage,
+          sortOrder: rank ?? 0,
+          ...(stageChanged ? { updatedAt: Date.now() } : {}),
+        };
+      }
+      return rank !== undefined ? { ...o, sortOrder: rank } : o;
+    });
+    onStoreUpdated({ ...store, offers: nextOffers });
+
+    try {
+      const res = await fetch("/api/store", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "reorder_offers",
+          stage: targetStage,
+          orderedIds,
+          ...(stageChanged ? { movedOfferId: draggedId } : {}),
+        }),
+      });
+      if (res.ok) {
+        onStoreUpdated((await res.json()) as OfferHuntDatabase);
+      }
+    } catch {
+      // Keep optimistic state on transient network hiccup
+    }
   }
 
   async function handleOpenInBuilder(offerId: string) {
@@ -517,124 +613,177 @@ export function OfferHuntWorkspace({
               </div>
             )}
             {(() => {
-              const hasSession = Boolean(
-                activeSearchSessionId &&
-                  offers.some((o) => o.searchSessionId === activeSearchSessionId),
-              );
-              const primaryOffers = hasSession
-                ? offers.filter((o) => o.searchSessionId === activeSearchSessionId && !o.isAlternate)
-                : offers.filter((o) => !o.isAlternate);
-              const alternateOffers = hasSession
-                ? offers.filter((o) => o.searchSessionId === activeSearchSessionId && o.isAlternate)
-                : offers.filter((o) => o.isAlternate);
-              const historyOffers = hasSession
-                ? offers.filter((o) => o.searchSessionId !== activeSearchSessionId)
-                : [];
+              const stageDisplayOrder: OfferStage[] = [
+                "offer",
+                "interview",
+                "applied",
+                "greeted",
+                "saved",
+              ];
 
               const renderOfferCard = (offer: StoredOfferRecord) => {
                 const active = offer.id === selectedOffer?.id;
-                const stageLabel = STAGES.find((s) => s.id === offer.stage)?.label;
+                const isDragging = draggingOfferId === offer.id;
+                const isDragOver = dragOverOfferId === offer.id && draggingOfferId !== offer.id;
+                const timeLabel = formatShortTime(offer.updatedAt || offer.savedAt);
                 return (
-                  <button
+                  <div
                     key={offer.id}
-                    aria-pressed={active}
-                    type="button"
-                    onClick={() => {
-                      setSelectedOfferId(offer.id);
-                      setMobileDetailOpen(true);
-                      applyMaterialDynamicSeed(offer.aestheticDna.primaryColor);
+                    draggable
+                    onDragStart={(e) => {
+                      setDraggingOfferId(offer.id);
+                      e.dataTransfer.effectAllowed = "move";
+                      e.dataTransfer.setData("text/plain", offer.id);
                     }}
-                    className={`relative block w-full overflow-hidden rounded-2xl px-3.5 py-3 text-left transition-colors lg:rounded-xl ${
-                      active
-                        ? "bg-white ring-1 ring-[var(--md-sys-color-outline-variant)]/80 lg:bg-[var(--md-sys-color-primary-container)]/55 lg:ring-1.5 lg:ring-[var(--md-sys-color-primary)]"
-                        : "bg-white hover:bg-[var(--md-sys-color-surface-container-low)] lg:bg-[var(--md-sys-color-surface-container-lowest)]"
-                    }`}
+                    onDragOver={(e) => {
+                      if (!draggingOfferId || draggingOfferId === offer.id) return;
+                      e.preventDefault();
+                      e.dataTransfer.dropEffect = "move";
+                      if (dragOverOfferId !== offer.id) setDragOverOfferId(offer.id);
+                      if (dragOverStage !== offer.stage) setDragOverStage(offer.stage);
+                    }}
+                    onDrop={(e) => {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      const srcId = draggingOfferId || e.dataTransfer.getData("text/plain");
+                      setDraggingOfferId(null);
+                      setDragOverOfferId(null);
+                      setDragOverStage(null);
+                      if (srcId && srcId !== offer.id) {
+                        void commitStageReorder(offer.stage, srcId, offer.id);
+                      }
+                    }}
+                    onDragEnd={() => {
+                      setDraggingOfferId(null);
+                      setDragOverOfferId(null);
+                      setDragOverStage(null);
+                    }}
+                    className={`relative transition-all ${
+                      isDragging ? "opacity-45" : "opacity-100"
+                    } ${isDragOver ? "pt-1" : ""}`}
                   >
-                    <md-ripple />
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="flex min-w-0 items-center gap-2.5">
-                        <span
-                          className="h-2.5 w-2.5 shrink-0 rounded-full"
-                          style={{ backgroundColor: offer.aestheticDna.primaryColor }}
-                        />
-                        <span className="truncate text-[14px] font-semibold text-[var(--md-sys-color-on-surface)] lg:text-[13px]">
-                          {offer.company}
+                    {isDragOver && (
+                      <div className="mb-1 h-0.5 rounded-full bg-[var(--md-sys-color-primary)]" />
+                    )}
+                    <button
+                      aria-pressed={active}
+                      type="button"
+                      onClick={() => {
+                        setSelectedOfferId(offer.id);
+                        setMobileDetailOpen(true);
+                        applyMaterialDynamicSeed(offer.aestheticDna.primaryColor);
+                      }}
+                      className={`group relative block w-full overflow-hidden rounded-2xl px-3 py-2.5 text-left transition-colors lg:rounded-xl lg:px-3 lg:py-2.5 ${
+                        active
+                          ? "bg-white ring-1 ring-[var(--md-sys-color-outline-variant)]/80 lg:bg-[var(--md-sys-color-primary-container)]/55 lg:ring-1.5 lg:ring-[var(--md-sys-color-primary)]"
+                          : "bg-white hover:bg-[var(--md-sys-color-surface-container-low)] lg:bg-[var(--md-sys-color-surface-container-lowest)]"
+                      }`}
+                    >
+                      <md-ripple />
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="flex min-w-0 items-center gap-2">
+                          <GripVertical
+                            aria-hidden
+                            className="hidden size-3.5 shrink-0 cursor-grab text-[var(--md-sys-color-on-surface-variant)]/35 transition-opacity group-hover:text-[var(--md-sys-color-on-surface-variant)]/80 lg:block"
+                          />
+                          <span
+                            className="h-2.5 w-2.5 shrink-0 rounded-full"
+                            style={{ backgroundColor: offer.aestheticDna.primaryColor }}
+                          />
+                          <span className="truncate text-[14px] font-semibold text-[var(--md-sys-color-on-surface)] lg:text-[13px]">
+                            {offer.company}
+                          </span>
                         </span>
-                      </span>
-                      <span className="flex shrink-0 items-center gap-1.5">
-                        <span className="font-code text-[11px] font-medium text-[var(--md-sys-color-on-surface-variant)]">
-                          {offer.packageReady === false
-                            ? tailoringIds.includes(offer.id)
-                              ? "生成中…"
-                              : (
-                                <span
-                                  className={
-                                    offer.isAlternate || offer.matchScore < 60
-                                      ? "text-amber-700"
-                                      : offer.matchScore >= 80
-                                        ? "text-emerald-700"
-                                        : ""
-                                  }
-                                >
-                                  {offer.matchScore}%
-                                </span>
-                              )
-                            : stageLabel}
+                        <span className="flex shrink-0 items-center gap-1.5">
+                          {offer.packageReady === false && tailoringIds.includes(offer.id) ? (
+                            <span className="text-[11px] font-medium text-[var(--md-sys-color-primary)]">
+                              生成中…
+                            </span>
+                          ) : (
+                            <span className="text-[11px] tabular-nums text-[var(--md-sys-color-on-surface-variant)]">
+                              {timeLabel}
+                            </span>
+                          )}
+                          <ChevronRight
+                            aria-hidden
+                            className="size-4 text-[var(--md-sys-color-on-surface-variant)]/60 lg:hidden"
+                          />
                         </span>
-                        <ChevronRight
-                          aria-hidden
-                          className="size-4 text-[var(--md-sys-color-on-surface-variant)]/60 lg:hidden"
-                        />
-                      </span>
-                    </div>
-                    <div className="mt-1 flex items-center justify-between gap-2 pl-5">
-                      <span className="truncate text-xs text-[var(--md-sys-color-on-surface-variant)] lg:text-[11px]">
-                        {offer.role}
-                      </span>
-                      <span className="shrink-0 text-[11px] text-[var(--md-sys-color-on-surface-variant)]">
-                        {offer.location || sourceLabel(offer)}
-                      </span>
-                    </div>
-                  </button>
+                      </div>
+                      <div className="mt-1 flex items-center justify-between gap-2 pl-4.5 lg:pl-7">
+                        <span className="truncate text-xs text-[var(--md-sys-color-on-surface-variant)] lg:text-[11px]">
+                          {offer.role}
+                        </span>
+                        <span className="shrink-0 text-[11px] text-[var(--md-sys-color-on-surface-variant)]">
+                          {offer.location || sourceLabel(offer)}
+                        </span>
+                      </div>
+                    </button>
+                  </div>
                 );
               };
 
               return (
-                <>
-                  {primaryOffers.length > 0 ? (
-                    <div className="space-y-2 lg:space-y-1.5">
-                      {primaryOffers.map(renderOfferCard)}
-                    </div>
-                  ) : (
-                    hasSession && (
-                      <p className="rounded-xl bg-[var(--md-sys-color-surface-container-low)] px-3 py-2.5 text-xs text-[var(--md-sys-color-on-surface-variant)]">
-                        本轮暂未命中完全符合城市/类型硬约束的岗位，可展开下方备选或调整关键词。
-                      </p>
-                    )
-                  )}
-
-                  {alternateOffers.length > 0 && (
-                    <details open={primaryOffers.length === 0} className="pt-1">
-                      <summary className="cursor-pointer px-1 py-1.5 text-xs font-medium text-amber-800 lg:py-1 lg:text-[11px]">
-                        跨城 / 远程备选（{alternateOffers.length}）
-                      </summary>
-                      <div className="mt-1.5 space-y-2 lg:space-y-1.5">
-                        {alternateOffers.map(renderOfferCard)}
-                      </div>
-                    </details>
-                  )}
-
-                  {historyOffers.length > 0 && (
-                    <details className="pt-1">
-                      <summary className="cursor-pointer px-1 py-1.5 text-xs font-medium text-[var(--md-sys-color-on-surface-variant)] lg:py-1 lg:text-[11px]">
-                        历史已保存（{historyOffers.length}）
-                      </summary>
-                      <div className="mt-1.5 space-y-2 lg:space-y-1.5">
-                        {historyOffers.map(renderOfferCard)}
-                      </div>
-                    </details>
-                  )}
-                </>
+                <div className="space-y-2.5">
+                  {stageDisplayOrder.map((stageId) => {
+                    const meta = STAGES.find((s) => s.id === stageId)!;
+                    const groupOffers = sortOffersByOrderAndTime(
+                      offers.filter((o) => o.stage === stageId),
+                    );
+                    if (groupOffers.length === 0 && !draggingOfferId) return null;
+                    const isStageTarget = dragOverStage === stageId && draggingOfferId !== null;
+                    return (
+                      <details
+                        key={stageId}
+                        open
+                        onDragOver={(e) => {
+                          if (!draggingOfferId) return;
+                          e.preventDefault();
+                          e.dataTransfer.dropEffect = "move";
+                          if (dragOverStage !== stageId) setDragOverStage(stageId);
+                        }}
+                        onDrop={(e) => {
+                          e.preventDefault();
+                          const srcId = draggingOfferId || e.dataTransfer.getData("text/plain");
+                          setDraggingOfferId(null);
+                          setDragOverOfferId(null);
+                          setDragOverStage(null);
+                          if (srcId) {
+                            void commitStageReorder(stageId, srcId, null);
+                          }
+                        }}
+                        className={`group/stage rounded-2xl transition-colors ${
+                          isStageTarget
+                            ? "bg-[var(--md-sys-color-primary-container)]/30 p-1.5 ring-1 ring-[var(--md-sys-color-primary)]/40"
+                            : ""
+                        }`}
+                      >
+                        <summary className="flex cursor-pointer list-none items-center justify-between gap-2 px-1.5 py-1.5 text-xs font-medium text-[var(--md-sys-color-on-surface-variant)] hover:text-[var(--md-sys-color-on-surface)]">
+                          <span className="inline-flex items-center gap-1.5">
+                            <ChevronDown
+                              aria-hidden
+                              className="size-3.5 transition-transform group-open/stage:rotate-0 -rotate-90"
+                            />
+                            <span aria-hidden>{meta.emoji}</span>
+                            <span>{meta.label}</span>
+                            <span className="tabular-nums opacity-70">({groupOffers.length})</span>
+                          </span>
+                          {groupOffers.length > 1 && (
+                            <span className="hidden text-[10px] opacity-55 lg:inline">可拖动排序</span>
+                          )}
+                        </summary>
+                        <div className="mt-1.5 space-y-2 lg:space-y-1.5">
+                          {groupOffers.map(renderOfferCard)}
+                          {groupOffers.length === 0 && isStageTarget && (
+                            <div className="rounded-xl border border-dashed border-[var(--md-sys-color-primary)]/50 py-3 text-center text-[11px] text-[var(--md-sys-color-primary)]">
+                              拖到这里移入「{meta.label}」
+                            </div>
+                          )}
+                        </div>
+                      </details>
+                    );
+                  })}
+                </div>
               );
             })()}
           </div>

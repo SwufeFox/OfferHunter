@@ -118,6 +118,7 @@ export interface StoredOfferRecord extends DiscoveredOfferPackage {
   huntQuery: string;
   searchSessionId?: string;
   isAlternate?: boolean;
+  sortOrder?: number;
 }
 
 export interface OfferHuntDatabase {
