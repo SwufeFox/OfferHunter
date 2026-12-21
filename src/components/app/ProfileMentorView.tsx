@@ -1154,7 +1154,7 @@ export function ProfileMentorView({
                     if (message.trim()) e.currentTarget.form?.requestSubmit();
                   }
                 }}
-                className="block max-h-[20dvh] min-h-9 w-full resize-none bg-transparent px-1 py-0.5 text-base leading-relaxed [field-sizing:content] focus:outline-none focus-visible:outline-none sm:text-sm"
+                className="block max-h-[20dvh] min-h-9 w-full resize-none bg-transparent px-1 py-0.5 text-base leading-relaxed [field-sizing:content] sm:text-sm"
               />
               <div className="mt-2 flex items-center gap-1 sm:gap-2">
                 <input

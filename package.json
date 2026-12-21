@@ -12,7 +12,8 @@
     "cf:agent:dev": "npm --prefix workers/agent run dev",
     "cf:agent:deploy": "npm --prefix workers/agent run deploy",
     "cf:agent:typecheck": "npm --prefix workers/agent run typecheck",
-    "lint": "next lint",
+    "lint:focus": "node scripts/check-focus-outline.mjs",
+    "lint": "npm run lint:focus",
     "test": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --import ./tests/register-alias.mjs --experimental-strip-types --experimental-test-module-mocks --test tests/*.test.ts tests/*.test.mjs src/lib/tools/website-capture.test.ts",
     "typecheck": "tsc --noEmit"
   },
