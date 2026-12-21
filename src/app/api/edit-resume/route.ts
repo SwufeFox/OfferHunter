@@ -5,7 +5,7 @@ import { indexResumeSources, materialLimits } from "@/lib/resume-evidence";
 import { buildResumeDocumentHtml } from "@/lib/resume-html";
 import { guardApiRequest } from "@/lib/security/access";
 import { recordBetaTokenUsage, type LlmUsagePayload } from "@/lib/security/beta-budget";
-import { readStore, updateStore } from "@/lib/storage/db";
+import { projectClientResume, readStore, updateStore } from "@/lib/storage/db";
 
 export const runtime = "nodejs";
 export const maxDuration = 90;
@@ -170,7 +170,24 @@ export async function POST(req: Request) {
           draft.profile.preferences = [...prev, pref].slice(-12);
         });
 
-        send("done", { store: updated, markdown: nextMd });
+        const editedRec = updated.generatedResumes.find((r) => r.id === resumeId);
+        const linkedOffer = editedRec?.sourceOfferId
+          ? updated.offers.find((o) => o.id === editedRec.sourceOfferId)
+          : undefined;
+        send("done", {
+          ...(editedRec
+            ? {
+                patch: {
+                  action: "edit_resume",
+                  resume: projectClientResume(editedRec),
+                  ...(linkedOffer ? { linkedOffer } : {}),
+                  preferences: updated.profile.preferences ?? [],
+                },
+                updatedAt: updated.profile.updatedAt,
+              }
+            : {}),
+          markdown: nextMd,
+        });
       } catch (err) {
         const message = err instanceof Error ? err.message : "AI 精修中断，请重试。";
         send("error", { error: message });

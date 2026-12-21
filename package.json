@@ -13,7 +13,7 @@
     "cf:agent:deploy": "npm --prefix workers/agent run deploy",
     "cf:agent:typecheck": "npm --prefix workers/agent run typecheck",
     "lint": "next lint",
-    "test": "node --experimental-strip-types --experimental-test-module-mocks --test tests/import-jd-concurrency.test.mjs",
+    "test": "node --import ./tests/register-alias.mjs --experimental-strip-types --experimental-test-module-mocks --test tests/*.test.ts tests/*.test.mjs",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {

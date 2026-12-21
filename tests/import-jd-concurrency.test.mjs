@@ -333,10 +333,11 @@ describe("POST /api/import-jd concurrency and 10s styling cap", () => {
       const res = await POST(req);
       assert.equal(res.status, 200);
       const json = await res.json();
-      assert.ok(json.store, "Response must include store");
+      assert.equal(json.patch?.action, "upsert_offer", "Response must include upsert_offer patch");
+      assert.ok(json.patch?.offer, "Response patch must include offer");
       assert.ok(typeof json.offerId === "string" && json.offerId.startsWith("off-jd-"), "Response must include offerId");
-      assert.equal(json.store.offers[0].companyUrl, "https://acme.com/");
-      assert.equal(json.store.offers[0].aestheticDna.liveInspected, true);
+      assert.equal(json.patch.offer.companyUrl, "https://acme.com/");
+      assert.equal(json.patch.offer.aestheticDna.liveInspected, true);
       assert.deepEqual(inspectCssOptions, { generateCss: true });
 
       // Assert readStore and inspectPublicWork overlapped (fails if serial >= 500ms)
@@ -431,8 +432,9 @@ describe("POST /api/import-jd concurrency and 10s styling cap", () => {
       assert.ok(elapsed >= 9_800 && elapsed < 12_000, `Expected ~10s styling cap, got ${Math.round(elapsed)}ms`);
 
       const json = await res.json();
-      assert.ok(json.store && json.offerId);
-      const offer = json.store.offers[0];
+      assert.equal(json.patch?.action, "upsert_offer");
+      assert.ok(json.patch?.offer && json.offerId);
+      const offer = json.patch.offer;
       assert.equal(offer.companyUrl, "https://slow-employer.com/");
       assert.equal(offer.aestheticDna.liveInspected, false);
       assert.deepEqual(offer.aestheticDna.visualSignals, ["使用标准清爽排版"]);
@@ -498,7 +500,8 @@ describe("POST /api/import-jd concurrency and 10s styling cap", () => {
       const res = await POST(req);
       assert.equal(res.status, 200);
       const json = await res.json();
-      assert.equal(json.store.offers[0].companyUrl, "https://realparsedco.com/");
+      assert.equal(json.patch?.action, "upsert_offer");
+      assert.equal(json.patch.offer.companyUrl, "https://realparsedco.com/");
       assert.deepEqual(
         resolveCalls.map((c) => c.companyName),
         ["WrongHint", "RealParsedCo"],
