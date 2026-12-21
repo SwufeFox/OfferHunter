@@ -491,7 +491,7 @@ export function AccountTierModal({
                           placeholder="昵称（选填）"
                           value={name}
                           onChange={(e) => setName(e.target.value)}
-                          className="rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 text-xs text-slate-900 outline-none transition-colors focus:border-indigo-500 focus:bg-white"
+                          className="rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 text-xs text-slate-900 transition-colors focus:border-indigo-500 focus:bg-white focus-visible:outline-offset-[-2px]"
                         />
                       )}
                       <input
@@ -500,7 +500,7 @@ export function AccountTierModal({
                         placeholder="邮箱地址"
                         value={email}
                         onChange={(e) => setEmail(e.target.value)}
-                        className="rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 text-xs text-slate-900 outline-none transition-colors focus:border-indigo-500 focus:bg-white"
+                        className="rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 text-xs text-slate-900 transition-colors focus:border-indigo-500 focus:bg-white focus-visible:outline-offset-[-2px]"
                       />
                       <input
                         type="password"
@@ -509,7 +509,7 @@ export function AccountTierModal({
                         placeholder="密码（至少 6 位）"
                         value={password}
                         onChange={(e) => setPassword(e.target.value)}
-                        className="rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 text-xs text-slate-900 outline-none transition-colors focus:border-indigo-500 focus:bg-white"
+                        className="rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 text-xs text-slate-900 transition-colors focus:border-indigo-500 focus:bg-white focus-visible:outline-offset-[-2px]"
                       />
                     </div>
                     <div className="mt-3 flex justify-end gap-2">
@@ -730,7 +730,7 @@ export function AccountTierModal({
                     value={redeemCode}
                     onChange={(e) => setRedeemCode(e.target.value)}
                     placeholder="输入 Pro / Ultra 升级兑换码…"
-                    className="w-full rounded-xl border border-[var(--md-sys-color-outline-variant)] bg-white py-2 pl-9 pr-3 text-xs outline-none focus:border-[var(--md-sys-color-primary)]"
+                    className="w-full rounded-xl border border-[var(--md-sys-color-outline-variant)] bg-white py-2 pl-9 pr-3 text-xs focus:border-[var(--md-sys-color-primary)]"
                   />
                 </div>
                 <button

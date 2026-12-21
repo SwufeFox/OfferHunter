@@ -121,6 +121,15 @@ button:not(:disabled), summary {
   :focus-visible {
     outline: 2px solid var(--md-sys-color-primary);
     outline-offset: 2px;
+    box-shadow: 0 0 0 2px var(--md-sys-color-surface-container-lowest);
+  }
+
+  @media (forced-colors: active) {
+    :focus-visible {
+      outline: 2px solid transparent;
+      outline-offset: 2px;
+      box-shadow: none;
+    }
   }
 }
 
@@ -159,10 +168,20 @@ nav[aria-label="求职工作台"] button {
 }
 
 .gemini-spark-box:focus-within {
-  background: color-mix(in srgb, var(--md-sys-color-primary) 55%, var(--md-sys-color-outline-variant));
+  background: var(--md-sys-color-primary);
+  outline: 2px solid var(--md-sys-color-primary);
+  outline-offset: 2px;
   box-shadow:
-    0 4px 18px rgba(11, 87, 208, 0.08),
-    0 0 0 3px color-mix(in srgb, var(--md-sys-color-primary) 12%, transparent);
+    0 0 0 2px var(--md-sys-color-surface-container-lowest),
+    0 4px 18px rgba(11, 87, 208, 0.12);
+}
+
+@media (forced-colors: active) {
+  .gemini-spark-box:focus-within {
+    outline: 2px solid transparent;
+    outline-offset: 2px;
+    box-shadow: none;
+  }
 }
 
 .gemini-spark-box[data-active="true"] {

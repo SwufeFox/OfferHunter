@@ -12,7 +12,8 @@
     "cf:agent:dev": "npm --prefix workers/agent run dev",
     "cf:agent:deploy": "npm --prefix workers/agent run deploy",
     "cf:agent:typecheck": "npm --prefix workers/agent run typecheck",
-    "lint": "next lint",
+    "lint:focus": "node scripts/check-focus-outline.mjs",
+    "lint": "npm run lint:focus",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {

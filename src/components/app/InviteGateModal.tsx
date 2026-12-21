@@ -112,7 +112,7 @@ export function InviteGateModal({ onUnlocked }: { onUnlocked: () => void }) {
                 value={code}
                 onChange={(e) => setCode(e.target.value)}
                 disabled={submitting}
-                className="w-full rounded-xl border border-[var(--md-sys-color-outline-variant)] bg-[var(--md-sys-color-surface-container-lowest)] px-4 py-3 text-sm outline-none focus:border-[var(--md-sys-color-primary)]"
+                className="w-full rounded-xl border border-[var(--md-sys-color-outline-variant)] bg-[var(--md-sys-color-surface-container-lowest)] px-4 py-3 text-sm focus:border-[var(--md-sys-color-primary)]"
               />
               {error && (
                 <p role="alert" className="text-xs text-[var(--md-sys-color-error)]">

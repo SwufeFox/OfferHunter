@@ -1182,7 +1182,7 @@ export function ResumeBuilderView({
             disabled={streaming}
             onChange={(e) => setRoleInput(e.target.value)}
             placeholder="目标岗位，如前端开发实习生…"
-            className="min-w-0 basis-full rounded-xl bg-[var(--md-sys-color-surface-container-low)] px-3.5 py-2.5 text-sm text-[var(--md-sys-color-on-surface)] transition-colors focus:bg-white focus:ring-1 focus:ring-[var(--md-sys-color-primary)]/45 focus:outline-none disabled:opacity-60 sm:basis-64 sm:px-4"
+            className="min-w-0 basis-full rounded-xl bg-[var(--md-sys-color-surface-container-low)] px-3.5 py-2.5 text-sm text-[var(--md-sys-color-on-surface)] transition-colors focus:bg-white disabled:opacity-60 sm:basis-64 sm:px-4"
           />
           <textarea
             name="requirements"
@@ -1192,7 +1192,7 @@ export function ResumeBuilderView({
             disabled={streaming}
             onChange={(e) => setTargetJd(e.target.value)}
             placeholder="选填：粘贴招聘原文或关键词…"
-            className="max-h-32 min-w-0 basis-full resize-none rounded-xl bg-[var(--md-sys-color-surface-container-low)] px-3.5 py-2.5 text-sm text-[var(--md-sys-color-on-surface)] transition-colors [field-sizing:content] focus:bg-white focus:ring-1 focus:ring-[var(--md-sys-color-primary)]/45 focus:outline-none disabled:opacity-60 sm:flex-1 sm:basis-56 sm:px-4"
+            className="max-h-32 min-w-0 basis-full resize-none rounded-xl bg-[var(--md-sys-color-surface-container-low)] px-3.5 py-2.5 text-sm text-[var(--md-sys-color-on-surface)] transition-colors [field-sizing:content] focus:bg-white disabled:opacity-60 sm:flex-1 sm:basis-56 sm:px-4"
           />
           {hasData ? (
             streaming ? (
@@ -1267,7 +1267,7 @@ export function ResumeBuilderView({
                         onClick={() => {
                           setSelectedId(rec.id);
                         }}
-                        className="min-w-0 flex-1 py-0.5 text-left focus:outline-none"
+                        className="min-w-0 flex-1 py-0.5 text-left"
                       >
                         <div className="flex items-center gap-1.5">
                           <span className="truncate font-semibold text-[var(--md-sys-color-on-surface)]">
@@ -1496,7 +1496,7 @@ export function ResumeBuilderView({
                             disabled={designing}
                             onChange={(e) => setVisualPrompt(e.target.value)}
                             placeholder="输入风格或官网链接（如：瑞士两栏 / Linear 深色页首）"
-                            className="min-w-0 flex-1 basis-56 rounded-xl border border-transparent bg-[var(--md-sys-color-surface-container-low)] px-3.5 py-2 text-xs text-[var(--md-sys-color-on-surface)] transition-colors focus:border-[var(--md-sys-color-primary)]/50 focus:bg-white focus:outline-none disabled:opacity-60"
+                            className="min-w-0 flex-1 basis-56 rounded-xl border border-transparent bg-[var(--md-sys-color-surface-container-low)] px-3.5 py-2 text-xs text-[var(--md-sys-color-on-surface)] transition-colors focus:bg-white disabled:opacity-60"
                           />
                           <button
                             type="submit"
@@ -1583,7 +1583,7 @@ export function ResumeBuilderView({
                             disabled={aiEditing}
                             onChange={(e) => setAiEditPrompt(e.target.value)}
                             placeholder="告诉 AI 怎么改这份简历（如：把第一段压缩成 2 条要点、突出系统设计）…"
-                            className="min-w-0 flex-1 bg-transparent py-1 text-sm text-[var(--md-sys-color-on-surface)] placeholder:text-[var(--md-sys-color-on-surface-variant)]/65 focus:outline-none disabled:opacity-60"
+                            className="min-w-0 flex-1 bg-transparent py-1 text-sm text-[var(--md-sys-color-on-surface)] placeholder:text-[var(--md-sys-color-on-surface-variant)]/65 disabled:opacity-60"
                           />
                           <button
                             type="submit"
@@ -1661,7 +1661,7 @@ export function ResumeBuilderView({
                           spellCheck={false}
                           aria-label="编辑简历内容"
                           placeholder="编辑 Markdown 正文…"
-                          className="min-h-[640px] w-full flex-1 resize-y bg-white px-5 pb-5 pt-2 font-mono text-[12.5px] leading-7 text-zinc-800 focus:outline-none disabled:opacity-60"
+                          className="min-h-[640px] w-full flex-1 resize-y bg-white px-5 pb-5 pt-2 font-mono text-[12.5px] leading-7 text-zinc-800 focus-visible:outline-offset-[-2px] disabled:opacity-60"
                         />
                       </div>
 

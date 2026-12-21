@@ -287,7 +287,7 @@ export function MaterialVaultPanel({
             onChange={(e) => setNoteTitle(e.target.value)}
             aria-label="笔记标题"
             placeholder="笔记标题，如实习复盘…"
-            className="w-full rounded-[14px] border border-[var(--md-sys-color-outline-variant)] bg-[var(--md-sys-color-surface-container-lowest)] px-3.5 py-2 text-xs text-[var(--md-sys-color-on-surface)] placeholder:text-[var(--md-sys-color-on-surface-variant)]/60 focus:border-[var(--md-sys-color-primary)] focus:outline-none"
+            className="w-full rounded-[14px] border border-[var(--md-sys-color-outline-variant)] bg-[var(--md-sys-color-surface-container-lowest)] px-3.5 py-2 text-xs text-[var(--md-sys-color-on-surface)] placeholder:text-[var(--md-sys-color-on-surface-variant)]/60 focus:border-[var(--md-sys-color-primary)]"
           />
           <textarea
             value={noteText}
@@ -295,7 +295,7 @@ export function MaterialVaultPanel({
             rows={4}
             aria-label="笔记内容"
             placeholder="粘贴项目记录、代码链接或成绩数据…"
-            className="w-full resize-none rounded-[14px] border border-[var(--md-sys-color-outline-variant)] bg-[var(--md-sys-color-surface-container-lowest)] p-3 text-xs leading-relaxed text-[var(--md-sys-color-on-surface)] placeholder:text-[var(--md-sys-color-on-surface-variant)]/60 focus:border-[var(--md-sys-color-primary)] focus:outline-none"
+            className="w-full resize-none rounded-[14px] border border-[var(--md-sys-color-outline-variant)] bg-[var(--md-sys-color-surface-container-lowest)] p-3 text-xs leading-relaxed text-[var(--md-sys-color-on-surface)] placeholder:text-[var(--md-sys-color-on-surface-variant)]/60 focus:border-[var(--md-sys-color-primary)]"
           />
           <div className="flex items-center justify-end gap-2">
             <md-text-button type="button" onClick={() => setAddingNote(false)}>
