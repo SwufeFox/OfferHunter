@@ -117,13 +117,26 @@ export default function OfferHuntApp() {
       }
       if (!storeRes.ok) throw new Error();
       setStore(await storeRes.json());
+      let acctData: AccountSnapshot | null = null;
       if (acctRes?.ok) {
-        setAccountSnapshot((await acctRes.json()) as AccountSnapshot);
+        acctData = (await acctRes.json()) as AccountSnapshot;
+        setAccountSnapshot(acctData);
       }
       if (typeof window !== "undefined") {
         const url = new URL(window.location.href);
         const refParam = (url.searchParams.get("ref") ?? "").trim();
         const chParam = (url.searchParams.get("ch") ?? url.searchParams.get("utm_source") ?? "").trim();
+        try {
+          if (refParam) window.sessionStorage.setItem("oh_pending_ref", refParam);
+          if (chParam) window.sessionStorage.setItem("oh_pending_ch", chParam);
+        } catch {
+          // ignore
+        }
+        if (refParam || chParam) {
+          url.searchParams.delete("ref");
+          url.searchParams.delete("ch");
+          window.history.replaceState({}, "", url.pathname + url.search + url.hash);
+        }
         const storedRef = (() => {
           try {
             return window.sessionStorage.getItem("oh_pending_ref") ?? "";
@@ -140,7 +153,8 @@ export default function OfferHuntApp() {
         })();
         const effectiveRef = refParam || storedRef;
         const effectiveCh = chParam || storedCh;
-        if (effectiveRef) {
+        // Keep oh_pending_ref in sessionStorage until the invitee registers or signs in
+        if (effectiveRef && acctData?.account) {
           void fetch("/api/account", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
@@ -149,18 +163,20 @@ export default function OfferHuntApp() {
               refCode: effectiveRef,
               channel: effectiveCh || undefined,
             }),
-          });
-          try {
-            window.sessionStorage.removeItem("oh_pending_ref");
-            window.sessionStorage.removeItem("oh_pending_ch");
-          } catch {
-            // ignore
-          }
-          if (refParam || chParam) {
-            url.searchParams.delete("ref");
-            url.searchParams.delete("ch");
-            window.history.replaceState({}, "", url.pathname + url.search + url.hash);
-          }
+          })
+            .then((claimRes) => {
+              if (claimRes.ok || claimRes.status === 403) {
+                try {
+                  window.sessionStorage.removeItem("oh_pending_ref");
+                  window.sessionStorage.removeItem("oh_pending_ch");
+                } catch {
+                  // ignore
+                }
+              }
+            })
+            .catch(() => {
+              // preserve pending ref for next retry
+            });
         }
       }
       trackEvent("app_loaded");
