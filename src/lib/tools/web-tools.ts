@@ -2725,9 +2725,10 @@ export async function resolveCompanyWebsiteUrl(
   // 2. Direct verified domain probe for concise ASCII brand names (e.g. Qonto -> https://qonto.com/)
   const slug = cleanName.toLowerCase().replace(/[^a-z0-9]/g, "");
   if (slug.length >= 3 && slug.length <= 24) {
-    for (const tld of ["com", "ai", "io"]) {
-      const candidate = `https://${slug}.${tld}/`;
-      try {
+    const tlds = ["com", "ai", "io"] as const;
+    const probeResults = await Promise.allSettled(
+      tlds.map(async (tld): Promise<string> => {
+        const candidate = `https://${slug}.${tld}/`;
         const probe = await fetch(candidate, {
           method: "HEAD",
           redirect: "follow",
@@ -2740,8 +2741,12 @@ export async function resolveCompanyWebsiteUrl(
             return `${finalUrl.origin}/`;
           }
         }
-      } catch {
-        // try next TLD
+        return "";
+      }),
+    );
+    for (const result of probeResults) {
+      if (result.status === "fulfilled" && result.value) {
+        return result.value;
       }
     }
   }

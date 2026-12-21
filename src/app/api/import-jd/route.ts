@@ -60,6 +60,37 @@ ${AGENT_SKILLS.OFFERHUNTER_BOSS_GREETING}
   "applySteps": ["针对该平台的投递/内推/跟进步骤1（写明具体邮箱或完整 https 投递链接）", "步骤2", "步骤3"]
 }`;
 
+const WEBSITE_STYLING_TIMEOUT_MS = 10_000;
+
+function normalizeCompanyName(name: string): string {
+  return name.trim().toLowerCase().replace(/\s+/g, "");
+}
+
+async function inspectWebsiteWithTimeout(
+  url: string,
+  timeoutMs = WEBSITE_STYLING_TIMEOUT_MS,
+): Promise<{ dna: ReturnType<typeof neutralAesthetic>; customCss: string | null }> {
+  const fallback = () => ({
+    dna: neutralAesthetic(url, "使用标准清爽排版"),
+    customCss: null as string | null,
+  });
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      inspectEmployerWebsiteWithCss(url, { generateCss: true }).catch(fallback),
+      new Promise<{ dna: ReturnType<typeof neutralAesthetic>; customCss: string | null }>(
+        (resolve) => {
+          timer = setTimeout(() => resolve(fallback()), timeoutMs);
+        },
+      ),
+    ]);
+  } finally {
+    if (timer !== undefined) {
+      clearTimeout(timer);
+    }
+  }
+}
+
 export async function POST(req: Request) {
   const access = guardApiRequest(req, { rateLimit: "ai" });
   if (!access.ok) return access.response;
@@ -81,6 +112,7 @@ export async function POST(req: Request) {
       ? body.jdImageDataUrl
       : "";
   const platform = (body.platform ?? "BOSS直聘").trim().slice(0, 32) || "外部 JD";
+  const companyHint = (body.companyHint ?? "").trim();
 
   if (!jdText && !jdUrl && !jdImageDataUrl) {
     return NextResponse.json(
@@ -89,7 +121,6 @@ export async function POST(req: Request) {
     );
   }
 
-  const db = await readStore(wid);
   const apiKey = process.env.OPENAI_API_KEY?.trim() || "";
   const baseUrl = (process.env.OPENAI_BASE_URL?.trim() || "http://127.0.0.1:3425/v1").replace(/\/+$/, "");
   const textModel = process.env.LLM_MODEL?.trim() || "minimax-code/MiniMax-M3.1-Flash";
@@ -100,16 +131,18 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: "服务端未配置模型密钥。" }, { status: 500 });
   }
 
-  // If a public JD URL is provided, best-effort read its text (never bypasses login/CAPTCHA)
-  let fetchedUrlText = "";
-  if (jdUrl && URL.canParse(jdUrl)) {
-    fetchedUrlText = await inspectPublicWork({ url: jdUrl }).catch(() => "");
-  }
+  const validJdUrl = jdUrl && URL.canParse(jdUrl) ? jdUrl : "";
+
+  // Load workspace store and best-effort public JD page concurrently (never bypasses login/CAPTCHA)
+  const [db, fetchedUrlText] = await Promise.all([
+    readStore(wid),
+    validJdUrl ? inspectPublicWork({ url: validJdUrl }).catch(() => "") : Promise.resolve(""),
+  ]);
 
   const textBlock = [
     IMPORT_JD_PROMPT,
     `来源平台：${platform}`,
-    body.companyHint?.trim() ? `用户补充公司名：${body.companyHint.trim()}` : "",
+    companyHint ? `用户补充公司名：${companyHint}` : "",
     body.roleHint?.trim() ? `用户补充岗位名：${body.roleHint.trim()}` : "",
     jdUrl ? `岗位链接：${jdUrl}` : "",
     jdText ? `用户粘贴的 JD 正文：\n${jdText}` : "",
@@ -125,6 +158,12 @@ export async function POST(req: Request) {
         { type: "image_url" as const, image_url: { url: jdImageDataUrl } },
       ]
     : textBlock;
+
+  // Speculatively resolve company website concurrently with the primary LLM call when companyHint or jdUrl is available
+  const speculativeCompanyUrlPromise =
+    companyHint || validJdUrl
+      ? resolveCompanyWebsiteUrl(companyHint, validJdUrl || undefined).catch(() => "")
+      : null;
 
   const upstream = await fetch(`${baseUrl}/chat/completions`, {
     method: "POST",
@@ -186,19 +225,33 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: "定制方案 JSON 解析失败，请重试。" }, { status: 422 });
   }
 
-  const company = (parsed.company || body.companyHint || "目标公司").trim();
+  const company = (parsed.company || companyHint || "目标公司").trim();
   const role = (parsed.role || body.roleHint || db.profile.targetRoles[0] || "目标岗位").trim();
 
-  // Auto-resolve company homepage & inspect website visual language in one clean step
-  const candidateCompanyUrl =
-    (parsed.companyUrl && URL.canParse(parsed.companyUrl) ? parsed.companyUrl : "") ||
-    (await resolveCompanyWebsiteUrl(company, jdUrl));
+  // Auto-resolve company homepage (reusing speculative lookup when possible) & inspect website visual language under 10s cap
+  let candidateCompanyUrl = parsed.companyUrl && URL.canParse(parsed.companyUrl) ? parsed.companyUrl : "";
+  if (!candidateCompanyUrl) {
+    if (speculativeCompanyUrlPromise) {
+      const speculativeUrl = await speculativeCompanyUrlPromise;
+      const hintMatches =
+        Boolean(companyHint) && normalizeCompanyName(company) === normalizeCompanyName(companyHint);
+      if (hintMatches) {
+        candidateCompanyUrl = speculativeUrl;
+      } else if (!companyHint && speculativeUrl) {
+        candidateCompanyUrl = speculativeUrl;
+      } else {
+        candidateCompanyUrl = await resolveCompanyWebsiteUrl(
+          company,
+          companyHint ? validJdUrl || undefined : undefined,
+        ).catch(() => "");
+      }
+    } else {
+      candidateCompanyUrl = await resolveCompanyWebsiteUrl(company, validJdUrl || undefined).catch(() => "");
+    }
+  }
 
   const visualResult = candidateCompanyUrl
-    ? await inspectEmployerWebsiteWithCss(candidateCompanyUrl, { generateCss: true }).catch(() => ({
-        dna: neutralAesthetic(candidateCompanyUrl, "使用标准清爽排版"),
-        customCss: null as string | null,
-      }))
+    ? await inspectWebsiteWithTimeout(candidateCompanyUrl)
     : {
         dna: neutralAesthetic(jdUrl || "", "未识别到公司官网，可手动输入官网 URL 读取视觉风格"),
         customCss: null as string | null,
