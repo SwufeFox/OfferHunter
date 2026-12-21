@@ -38,7 +38,6 @@ export function TierBadgeButton({
   if (tier === "ultra") {
     return (
       <motion.button
-        key="tier-ultra"
         initial={{ opacity: 0.4, scale: 0.94 }}
         animate={{ opacity: 1, scale: 1 }}
         transition={{ type: "spring", stiffness: 460, damping: 28 }}
@@ -69,7 +68,6 @@ export function TierBadgeButton({
   if (tier === "pro") {
     return (
       <motion.button
-        key="tier-pro"
         initial={{ opacity: 0.4, scale: 0.94 }}
         animate={{ opacity: 1, scale: 1 }}
         transition={{ type: "spring", stiffness: 460, damping: 28 }}
@@ -95,7 +93,6 @@ export function TierBadgeButton({
 
   return (
     <motion.button
-      key="tier-free"
       initial={{ opacity: 0.4, scale: 0.94 }}
       animate={{ opacity: 1, scale: 1 }}
       transition={{ type: "spring", stiffness: 460, damping: 28 }}
