@@ -446,15 +446,15 @@ export function OfferHuntWorkspace({
         const huntStages: AgentStageItem[] = [
           {
             id: "scout",
-            role: "🔍 侦察 Agent",
-            title: "多角度检索在招岗位与公司线索…",
+            role: "检索岗位",
+            title: "规划检索词并搜寻在招岗位…",
             status: scoutDone.length > 0 ? "done" : "running",
             detail: scoutDone.at(-1)?.label,
           },
           {
             id: "aesthetic",
-            role: "🎨 视觉 Agent",
-            title: "解析目标公司官网风格与配色…",
+            role: "筛选匹配",
+            title: "按城市与方向硬约束精选岗位…",
             status:
               styleDone.length > 0 || submitDone
                 ? "done"
@@ -465,8 +465,8 @@ export function OfferHuntWorkspace({
           },
           {
             id: "tailor",
-            role: "✍️ 定制 Agent",
-            title: "按公司生成简历、话术与攻略…",
+            role: "整理入库",
+            title: "整理岗位信息与投递入口…",
             status: submitDone
               ? "done"
               : styleDone.length > 0 || (scoutDone.length > 0 && elapsedSec >= 10)

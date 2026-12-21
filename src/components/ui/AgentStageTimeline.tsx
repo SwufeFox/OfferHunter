@@ -1,7 +1,7 @@
 "use client";
 
 import { AnimatePresence, motion } from "framer-motion";
-import { Check, Loader2 } from "lucide-react";
+import { Check } from "lucide-react";
 
 export interface AgentStageItem {
   id: string;
@@ -18,10 +18,13 @@ interface AgentStageTimelineProps {
   onStop?: () => void;
 }
 
-/**
- * Ultra-clean ChatGPT Search / Codex-style inline progress strip.
- * Zero nested card clutter: live active status + inline step breadcrumb + search query pills.
- */
+function cleanStageLabel(raw: string): string {
+  return raw
+    .replace(/^[^\u4e00-\u9fa5A-Za-z0-9]+\s*/, "")
+    .replace(/\s*Agent\s*$/i, "")
+    .trim();
+}
+
 export function AgentStageTimeline({
   stages,
   elapsedSec,
@@ -33,32 +36,41 @@ export function AgentStageTimeline({
     stages.findLast((s) => s.status === "done") ??
     stages[0];
 
+  const cleanQueries = (queries ?? [])
+    .flatMap((q) => q.split(" · "))
+    .map((q) => q.trim())
+    .filter(Boolean)
+    .slice(0, 3);
+
   return (
     <div
       role="status"
-      className="rounded-2xl bg-[var(--md-sys-color-surface-container-low)]/85 px-4 py-3 text-xs"
+      className="rounded-2xl border border-[var(--md-sys-color-outline-variant)]/70 bg-white px-4 py-3.5 text-xs shadow-2xs"
     >
-      {/* Top row: live active line + timer + stop */}
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex min-w-0 items-center gap-2.5">
-          <Loader2 className="size-3.5 shrink-0 animate-spin text-[#5b4ce6]" />
+      {/* Header: current status + elapsed + stop */}
+      <div className="flex items-center justify-between gap-3">
+        <div className="flex min-w-0 items-center gap-2">
+          <span className="relative flex size-2 shrink-0">
+            <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-[var(--md-sys-color-primary)] opacity-45" />
+            <span className="relative inline-flex size-2 rounded-full bg-[var(--md-sys-color-primary)]" />
+          </span>
           <AnimatePresence mode="wait" initial={false}>
             <motion.span
               key={`${active?.id}-${active?.detail || active?.title}`}
-              initial={{ opacity: 0, y: 3 }}
+              initial={{ opacity: 0, y: 2 }}
               animate={{ opacity: 1, y: 0 }}
-              exit={{ opacity: 0, y: -3 }}
-              transition={{ duration: 0.16 }}
-              className="truncate font-medium text-[var(--md-sys-color-on-surface)]"
+              exit={{ opacity: 0, y: -2 }}
+              transition={{ duration: 0.15 }}
+              className="truncate text-[13px] font-medium text-[var(--md-sys-color-on-surface)]"
             >
               {active?.detail || active?.title || "正在处理…"}
             </motion.span>
           </AnimatePresence>
         </div>
 
-        <div className="flex shrink-0 items-center gap-3">
+        <div className="flex shrink-0 items-center gap-2.5">
           {typeof elapsedSec === "number" && (
-            <span className="tabular-nums text-[11px] text-[var(--md-sys-color-on-surface-variant)]">
+            <span className="font-mono text-[11px] tabular-nums text-[var(--md-sys-color-on-surface-variant)]">
               {elapsedSec}s
             </span>
           )}
@@ -66,7 +78,7 @@ export function AgentStageTimeline({
             <button
               type="button"
               onClick={onStop}
-              className="text-[11px] font-medium text-[var(--md-sys-color-on-surface-variant)] transition-colors hover:text-[var(--md-sys-color-error)]"
+              className="rounded-full px-2 py-0.5 text-[11px] font-medium text-[var(--md-sys-color-on-surface-variant)] transition-colors hover:bg-[var(--md-sys-color-surface-container-low)] hover:text-[var(--md-sys-color-error)]"
             >
               停止
             </button>
@@ -74,52 +86,57 @@ export function AgentStageTimeline({
         </div>
       </div>
 
-      {/* Inline lightweight breadcrumb + live searched query pills */}
-      <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1.5 text-[11px] text-[var(--md-sys-color-on-surface-variant)]">
-        <div className="flex flex-wrap items-center gap-2">
-          {stages.map((stage, idx) => {
-            const isRunning = stage.status === "running";
-            const isDone = stage.status === "done";
-            return (
-              <span key={stage.id} className="inline-flex items-center gap-1.5">
-                {idx > 0 && <span className="opacity-35">/</span>}
-                <span
-                  className={`inline-flex items-center gap-1 ${
-                    isRunning
-                      ? "font-semibold text-[#5b4ce6]"
-                      : isDone
-                        ? "text-emerald-700"
-                        : "opacity-55"
-                  }`}
-                >
-                  {isDone ? (
-                    <Check className="size-3" />
-                  ) : isRunning ? (
-                    <span className="size-1.5 animate-pulse rounded-full bg-[#5b4ce6]" />
-                  ) : (
-                    <span className="size-1.5 rounded-full bg-current opacity-40" />
-                  )}
-                  <span>{stage.role.replace(/^[^\u4e00-\u9fa5A-Za-z0-9]+\s*/, "")}</span>
-                </span>
-              </span>
-            );
-          })}
-        </div>
-
-        {queries && queries.length > 0 && (
-          <div className="flex flex-wrap items-center gap-1.5">
-            {queries.map((q) => (
-              <span
-                key={q}
-                className="inline-flex items-center gap-1 rounded-full bg-white px-2 py-0.5 text-[10.5px] text-[var(--md-sys-color-on-surface-variant)]"
+      {/* Segmented progress bar */}
+      <div
+        className="mt-3 grid gap-2"
+        style={{ gridTemplateColumns: `repeat(${Math.max(1, stages.length)}, minmax(0, 1fr))` }}
+      >
+        {stages.map((stage) => {
+          const isDone = stage.status === "done";
+          const isRunning = stage.status === "running";
+          return (
+            <div key={stage.id} className="space-y-1.5">
+              <div className="h-1 w-full overflow-hidden rounded-full bg-[var(--md-sys-color-surface-container)]">
+                {isDone ? (
+                  <div className="h-full w-full rounded-full bg-[var(--md-sys-color-primary)] transition-all duration-300" />
+                ) : isRunning ? (
+                  <motion.div
+                    className="h-full w-1/2 rounded-full bg-[var(--md-sys-color-primary)]"
+                    animate={{ x: ["-40%", "140%"] }}
+                    transition={{ repeat: Infinity, duration: 1.35, ease: "easeInOut" }}
+                  />
+                ) : null}
+              </div>
+              <div
+                className={`flex items-center gap-1 text-[11px] ${
+                  isRunning
+                    ? "font-medium text-[var(--md-sys-color-primary)]"
+                    : isDone
+                      ? "text-[var(--md-sys-color-on-surface)]"
+                      : "text-[var(--md-sys-color-on-surface-variant)]/60"
+                }`}
               >
-                <span aria-hidden>🔍</span>
-                <span>{q}</span>
-              </span>
-            ))}
-          </div>
-        )}
+                {isDone && <Check className="size-3 shrink-0 text-[var(--md-sys-color-primary)]" />}
+                <span className="truncate">{cleanStageLabel(stage.role)}</span>
+              </div>
+            </div>
+          );
+        })}
       </div>
+
+      {/* Subtle search query line */}
+      {cleanQueries.length > 0 && (
+        <div className="mt-2.5 flex flex-wrap items-center gap-1.5 border-t border-[var(--md-sys-color-outline-variant)]/40 pt-2">
+          {cleanQueries.map((q) => (
+            <span
+              key={q}
+              className="max-w-[260px] truncate rounded-md bg-[var(--md-sys-color-surface-container-low)] px-2 py-0.5 text-[11px] text-[var(--md-sys-color-on-surface-variant)]"
+            >
+              {q}
+            </span>
+          ))}
+        </div>
+      )}
     </div>
   );
 }
