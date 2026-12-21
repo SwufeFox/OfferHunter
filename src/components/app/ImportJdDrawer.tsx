@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import { useAnnounce } from "@/components/ui/LiveAnnouncer";
-import type { OfferHuntDatabase } from "@/lib/storage/db";
+import type { StoreMutationResult } from "@/lib/store-mutations";
 
 const PLATFORMS = ["BOSS直聘", "实习僧", "牛客", "脉脉", "公司官网", "LinkedIn"] as const;
 
@@ -13,7 +13,7 @@ export function ImportJdDrawer({
 }: {
   open: boolean;
   onClose: () => void;
-  onImported: (store: OfferHuntDatabase, offerId: string) => void;
+  onImported: (result: StoreMutationResult, offerId: string) => void;
 }) {
   const [platform, setPlatform] = useState<string>("BOSS直聘");
   const [jdUrl, setJdUrl] = useState("");
@@ -58,12 +58,11 @@ export function ImportJdDrawer({
           jdImageDataUrl: jdImage ?? undefined,
         }),
       });
-      const data = (await res.json().catch(() => ({}))) as {
-        store?: OfferHuntDatabase;
+      const data = (await res.json().catch(() => ({}))) as Partial<StoreMutationResult> & {
         offerId?: string;
         error?: string;
       };
-      if (!res.ok || !data.store || !data.offerId) {
+      if (!res.ok || !data.patch || typeof data.updatedAt !== "number" || !data.offerId) {
         setError(data.error || "导入 JD 定制失败，请重试。");
         return;
       }
@@ -71,7 +70,7 @@ export function ImportJdDrawer({
       setJdText("");
       setJdImage(null);
       onClose();
-      onImported(data.store, data.offerId);
+      onImported({ patch: data.patch, updatedAt: data.updatedAt }, data.offerId);
     } catch {
       setError("网络请求失败，请重试。");
     } finally {

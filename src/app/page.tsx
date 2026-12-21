@@ -16,8 +16,8 @@ import { applyMaterialDynamicSeed } from "@/components/material/MaterialProvider
 import { BriefcaseIcon, ProfileBookIcon, ResumeDocIcon } from "@/components/ui/DynamicNavIcons";
 import { GeminiSpark } from "@/components/ui/GeminiSpark";
 import { useAnnounce } from "@/components/ui/LiveAnnouncer";
-import type { OfferHuntDatabase } from "@/lib/storage/db";
-import { applyStoreMutation, type StoreMutationResult } from "@/lib/store-mutations";
+import type { ClientOfferHuntDatabase } from "@/lib/storage/db";
+import { applyStoreMutation, type StoreMutationResult, type StoreUpdater } from "@/lib/store-mutations";
 import { trackEvent } from "@/lib/telemetry/client";
 
 const views = [
@@ -71,7 +71,13 @@ export default function OfferHuntApp() {
   const [sparkSpin, setSparkSpin] = useState(0);
   const announcePolite = useAnnounce("polite");
   const charmTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const [store, setStore] = useState<OfferHuntDatabase | null>(null);
+  const [store, setStore] = useState<ClientOfferHuntDatabase | null>(null);
+  const updateStoreState: StoreUpdater = useCallback((next) => {
+    setStore((current) => {
+      if (typeof next === "function") return current ? next(current) : current;
+      return next;
+    });
+  }, []);
   const [loadFailed, setLoadFailed] = useState(false);
   const [authRequired, setAuthRequired] = useState(false);
   const workspaceEnteredRef = useRef(false);
@@ -217,7 +223,7 @@ export default function OfferHuntApp() {
       body: JSON.stringify({ action: "reset_all" }),
     });
     if (res.ok) {
-      setStore((await res.json()) as OfferHuntDatabase);
+      setStore((await res.json()) as ClientOfferHuntDatabase);
       applyMaterialDynamicSeed();
       setView("mentor");
     }
@@ -409,7 +415,7 @@ export default function OfferHuntApp() {
                   <div className="mx-auto h-full max-w-7xl">
                     <ProfileMentorView
                       store={store}
-                      onStoreUpdated={setStore}
+                      onStoreUpdated={updateStoreState}
                       onGoToBuilder={() => navigate("builder")}
                       externalTopic={mentorTopic}
                       onExternalTopicConsumed={() => setMentorTopic(null)}
@@ -426,7 +432,7 @@ export default function OfferHuntApp() {
                     <div className="mx-auto max-w-7xl">
                       <ResumeBuilderView
                         store={store}
-                        onStoreUpdated={setStore}
+                        onStoreUpdated={updateStoreState}
                         onGoToProfile={() => navigate("mentor")}
                         focusResumeId={builderResumeId}
                         onFocusResumeConsumed={() => setBuilderResumeId(null)}
@@ -441,7 +447,7 @@ export default function OfferHuntApp() {
                       <OfferHuntWorkspace
                         active={view === "radar"}
                         store={store}
-                        onStoreUpdated={setStore}
+                        onStoreUpdated={updateStoreState}
                         userTier={accountSnapshot?.tier ?? "pro"}
                         websiteCaptureSupported={websiteCaptureSupported}
                         onOpenAccountModal={(src) => void openAccountModal(src ?? "radar")}
