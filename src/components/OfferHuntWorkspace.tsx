@@ -17,6 +17,7 @@ import {
 import { applyMaterialDynamicSeed } from "@/components/material/MaterialProvider";
 import { ImportJdDrawer } from "@/components/app/ImportJdDrawer";
 import { ResumeEvidence } from "@/components/app/ResumeEvidence";
+import { ResumePreviewFrame } from "@/components/app/ResumePreviewFrame";
 import { WebsiteStyle } from "@/components/app/WebsiteStyle";
 import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
 import { AgentStageTimeline, type AgentStageItem } from "@/components/ui/AgentStageTimeline";
@@ -1298,10 +1299,9 @@ export function OfferHuntWorkspace({
                       </ol>
                     </div>
                   )}
-                  <iframe
-                    ref={iframeRef}
+                  <ResumePreviewFrame
+                    iframeRef={iframeRef}
                     title={`定制简历-${selectedOffer.company}`}
-                    sandbox="allow-same-origin allow-modals"
                     srcDoc={selectedOfferPreviewHtml}
                     className="h-[calc(100vh-168px)] min-h-[540px] w-full rounded-[16px] border border-[var(--md-sys-color-outline-variant)]/60 bg-white"
                   />

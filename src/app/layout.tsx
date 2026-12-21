@@ -1,5 +1,6 @@
 import type { Metadata, Viewport } from "next";
 import { JetBrains_Mono, Newsreader, Roboto_Flex } from "next/font/google";
+import { MotionPreferenceProvider } from "@/components/app/MotionPreferenceProvider";
 import { MaterialProvider } from "@/components/material/MaterialProvider";
 import "./globals.css";
 
@@ -52,8 +53,10 @@ export default function RootLayout({
       suppressHydrationWarning
       className={`${robotoFlex.variable} ${newsreader.variable} ${jetbrainsMono.variable} scroll-smooth`}
     >
-      <body className="h-dvh overflow-hidden antialiased">
-        <MaterialProvider>{children}</MaterialProvider>
+      <body className="min-h-dvh antialiased">
+        <MaterialProvider>
+          <MotionPreferenceProvider>{children}</MotionPreferenceProvider>
+        </MaterialProvider>
       </body>
     </html>
   );

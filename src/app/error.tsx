@@ -27,11 +27,11 @@ export default function GlobalError({
           你的个人档案和简历数据已安全保存，点击下方按钮即可恢复工作台。
         </p>
         {error?.message && (
-          <p className="mt-3 truncate rounded-xl bg-[var(--md-sys-color-surface-container-low)] px-3 py-2 font-mono text-[11px] text-[var(--md-sys-color-on-surface-variant)]">
+          <p className="mt-3 break-words whitespace-pre-wrap rounded-xl bg-[var(--md-sys-color-surface-container-low)] px-3 py-2 font-mono text-[11px] text-[var(--md-sys-color-on-surface-variant)]">
             {error.message}
           </p>
         )}
-        <div className="mt-6 flex items-center justify-center gap-2.5">
+        <div className="mt-6 flex flex-wrap items-center justify-center gap-2.5">
           <button
             type="button"
             onClick={() => reset()}

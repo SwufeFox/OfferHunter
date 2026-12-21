@@ -25,7 +25,7 @@ function formatInlineHtml(text: string): string {
   return escapeHtml(stripMetaNoise(text))
     .replace(
       /\[([^\]]+)\]\((https?:\/\/[^)]+)\)/g,
-      `<a href="$2" target="_blank" rel="noreferrer">$1</a>`,
+      `<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>`,
     )
     .replace(/\*\*(.+?)\*\*/g, `<strong>$1</strong>`);
 }
@@ -189,6 +189,37 @@ html, body {
   background: #f8fafc;
   color: #475569;
   font-size: 9.4pt;
+}
+@media (max-width: 480px) {
+  .resume-sheet {
+    padding: 16px 14px;
+  }
+  .resume-header {
+    flex-wrap: wrap;
+    gap: 12px;
+  }
+  .resume-name {
+    font-size: 17pt;
+    overflow-wrap: anywhere;
+  }
+  .resume-avatar {
+    width: 56px;
+    height: 70px;
+  }
+  .resume-meta,
+  .resume-meta a,
+  .bullet-row,
+  .bullet-row a,
+  .resume-para,
+  .resume-quote,
+  .exp-title,
+  .exp-context {
+    overflow-wrap: anywhere;
+    word-break: break-word;
+  }
+}
+@media print {
+  .resume-sheet { max-width: none; padding: 0; }
 }
 `;
 

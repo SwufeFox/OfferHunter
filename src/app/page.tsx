@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { AnimatePresence, MotionConfig, motion } from "framer-motion";
+import { AnimatePresence, motion } from "framer-motion";
 import { OfferHuntWorkspace } from "@/components/OfferHuntWorkspace";
 import {
   AccountTierModal,
@@ -257,7 +257,7 @@ export default function OfferHuntApp() {
 
   if (!store) {
     return (
-      <main role="status" className="flex h-dvh items-center justify-center gap-3 text-sm">
+      <main role="status" className="flex min-h-dvh flex-wrap items-center justify-center gap-3 px-4 py-8 text-sm">
         {loadFailed ? (
           <>
             档案加载失败。
@@ -271,8 +271,7 @@ export default function OfferHuntApp() {
   }
 
   return (
-    <MotionConfig reducedMotion="user">
-      <div className="fixed inset-0 flex flex-col overflow-hidden bg-[var(--md-sys-color-surface)]">
+    <div className="fixed inset-0 flex flex-col overflow-hidden bg-[var(--md-sys-color-surface)]">
         <header className="shrink-0 [scrollbar-gutter:stable]">
           <div className="mx-auto flex h-14 max-w-7xl items-center justify-between gap-1.5 px-2.5 sm:h-16 sm:gap-3 sm:px-6">
             <div className="relative flex min-w-0 items-center">
@@ -532,7 +531,6 @@ export default function OfferHuntApp() {
           }}
           onWorkspaceReload={bootstrap}
         />
-      </div>
-    </MotionConfig>
+    </div>
   );
 }
