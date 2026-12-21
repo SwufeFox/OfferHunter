@@ -5,10 +5,11 @@ import { after, describe, it } from "node:test";
 import { GET as storeGet, POST as storePost } from "@/app/api/store/route";
 import { POST as materialsPost } from "@/app/api/materials/route";
 import { AVATAR_PLACEHOLDER } from "@/lib/avatar-placeholder";
+import { buildWorkspaceCookieHeader } from "@/lib/security/session";
 import { deleteStore, writeStore, type OfferHuntDatabase } from "@/lib/storage/db";
 
 const TEST_WID = "testworkspace000000000001";
-const COOKIE_HEADER = `oh_wid=${TEST_WID}`;
+const COOKIE_HEADER = buildWorkspaceCookieHeader({ workspaceId: TEST_WID, isNew: true })!.split(";")[0]!;
 const SAMPLE_AVATAR = `data:image/png;base64,${Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=", "base64").toString("base64")}`;
 
 function seedDb(): OfferHuntDatabase {

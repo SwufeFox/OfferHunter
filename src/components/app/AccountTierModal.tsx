@@ -1,122 +1,20 @@
 "use client";
 
-import { useState } from "react";
+import { useId, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
-import { Check, Copy, Crown, KeyRound, LogOut, Sparkles, User, Users, X, Zap } from "lucide-react";
+import { Check, Copy, Crown, KeyRound, LogOut, Sparkles, Users, X, Zap } from "lucide-react";
+import type { AccountSnapshot } from "@/components/app/TierBadgeButton";
 import {
   TierUpgradeCeremony,
   type UpgradeCeremonyTier,
 } from "@/components/app/TierUpgradeCeremony";
 import { AccessibleDialog } from "@/components/ui/AccessibleDialog";
-import type { PublicAccount } from "@/lib/security/accounts";
-import type { BetaBudgetSnapshot } from "@/lib/security/beta-budget";
-import type { PublicReferralSummary } from "@/lib/security/referrals";
-import type { TierConfig, UserTier } from "@/lib/security/tiers";
+import { FormField } from "@/components/ui/FormField";
+import { useAnnounce } from "@/components/ui/LiveAnnouncer";
+import type { UserTier } from "@/lib/security/tiers";
 import { trackEvent } from "@/lib/telemetry/client";
 
-export interface AccountSnapshot {
-  account: PublicAccount | null;
-  tier: UserTier;
-  tierConfig: TierConfig;
-  usage: {
-    usedToday: number;
-    dailyLimit: number;
-    used10m: number;
-    limit10m: number;
-  };
-  betaBudget?: BetaBudgetSnapshot;
-  referral?: PublicReferralSummary;
-  canSwitchTier: boolean;
-  allTiers: Record<UserTier, TierConfig>;
-}
-
-export function TierBadgeButton({
-  snapshot,
-  showNewTag = false,
-  onClick,
-}: {
-  snapshot: AccountSnapshot | null;
-  showNewTag?: boolean;
-  onClick: () => void;
-}) {
-  const tier: UserTier = snapshot?.tier ?? "free";
-  const userLabel = snapshot?.account?.name;
-
-  if (tier === "ultra") {
-    return (
-      <motion.button
-        initial={{ opacity: 0.4, scale: 0.94 }}
-        animate={{ opacity: 1, scale: 1 }}
-        transition={{ type: "spring", stiffness: 460, damping: 28 }}
-        type="button"
-        onClick={onClick}
-        className="tier-ultra-ring group relative inline-flex rounded-full shadow-[0_2px_14px_rgba(139,92,246,0.3)] transition-transform hover:scale-[1.03] active:scale-[0.98]"
-      >
-        <span className="inline-flex h-8 items-center gap-1.5 rounded-full bg-[#0b0d17] px-3 text-xs font-bold tracking-wide text-white">
-          <Crown className="size-3.5 text-amber-300" aria-hidden />
-          <span className="bg-gradient-to-r from-amber-200 via-fuchsia-200 to-cyan-200 bg-clip-text text-transparent">
-            ULTRA
-          </span>
-          {showNewTag && (
-            <span className="rounded-full bg-white/15 px-1.5 py-0.2 text-[9px] font-bold tracking-wider text-amber-200">
-              NEW
-            </span>
-          )}
-          {userLabel && (
-            <span className="hidden max-w-[72px] truncate border-l border-white/15 pl-1.5 font-normal text-white/75 sm:inline">
-              {userLabel}
-            </span>
-          )}
-        </span>
-      </motion.button>
-    );
-  }
-
-  if (tier === "pro") {
-    return (
-      <motion.button
-        initial={{ opacity: 0.4, scale: 0.94 }}
-        animate={{ opacity: 1, scale: 1 }}
-        transition={{ type: "spring", stiffness: 460, damping: 28 }}
-        type="button"
-        onClick={onClick}
-        className="inline-flex h-8.5 items-center gap-1.5 rounded-full bg-gradient-to-r from-[#1d4ed8] via-[#4f46e5] to-[#7c3aed] px-3.5 text-xs font-semibold tracking-wide text-white shadow-[0_2px_10px_rgba(79,70,229,0.28)] transition-all hover:opacity-95 hover:shadow-[0_4px_14px_rgba(79,70,229,0.36)] active:scale-[0.98]"
-      >
-        <Zap className="size-3.5 fill-current text-blue-100" aria-hidden />
-        <span>PRO</span>
-        {showNewTag && (
-          <span className="rounded-full bg-white/20 px-1.5 py-0.2 text-[9px] font-bold tracking-wider text-white">
-            NEW
-          </span>
-        )}
-        {userLabel && (
-          <span className="hidden max-w-[72px] truncate border-l border-white/25 pl-1.5 font-normal text-white/90 sm:inline">
-            {userLabel}
-          </span>
-        )}
-      </motion.button>
-    );
-  }
-
-  return (
-    <motion.button
-      initial={{ opacity: 0.4, scale: 0.94 }}
-      animate={{ opacity: 1, scale: 1 }}
-      transition={{ type: "spring", stiffness: 460, damping: 28 }}
-      type="button"
-      onClick={onClick}
-      className="inline-flex h-8.5 items-center gap-1.5 rounded-full border border-[var(--md-sys-color-outline-variant)] bg-white px-3 text-xs font-semibold text-[var(--md-sys-color-on-surface-variant)] transition-colors hover:bg-[var(--md-sys-color-surface-container-low)] hover:text-[var(--md-sys-color-on-surface)]"
-    >
-      <User className="size-3.5" aria-hidden />
-      <span>FREE</span>
-      {userLabel && (
-        <span className="hidden max-w-[72px] truncate border-l border-[var(--md-sys-color-outline-variant)] pl-1.5 font-normal sm:inline">
-          {userLabel}
-        </span>
-      )}
-    </motion.button>
-  );
-}
+export type { AccountSnapshot };
 
 export function AccountTierModal({
   open,
@@ -138,9 +36,13 @@ export function AccountTierModal({
   const [redeemCode, setRedeemCode] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [errorSource, setErrorSource] = useState<"auth" | "general" | null>(null);
+  const [redeemError, setRedeemError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const authErrorId = useId();
   const [copiedInvite, setCopiedInvite] = useState(false);
   const [ceremonyTier, setCeremonyTier] = useState<UpgradeCeremonyTier | null>(null);
+  const announcePolite = useAnnounce("polite");
   const [pricingVote, setPricingVote] = useState<string | null>(() => {
     if (typeof window === "undefined") return null;
     try {
@@ -152,6 +54,7 @@ export function AccountTierModal({
 
   function handlePricingVote(price: string) {
     setPricingVote(price);
+    announcePolite(`已记录你的意向（${price}），正式上线将送早鸟 5 折。`);
     try {
       window.localStorage.setItem("offerhunt_pricing_vote", price);
     } catch {
@@ -170,6 +73,8 @@ export function AccountTierModal({
     if (busy || authMode === "none") return;
     setBusy(true);
     setError(null);
+    setErrorSource(null);
+    setRedeemError(null);
     setNotice(null);
     try {
       const res = await fetch("/api/account", {
@@ -188,17 +93,52 @@ export function AccountTierModal({
       };
       if (!res.ok) {
         setError(data.error || "操作失败，请重试。");
+        setErrorSource("auth");
         return;
       }
       onUpdated(data);
       setAuthMode("none");
       setPassword("");
       setNotice(authMode === "register" ? "账号已创建，当前档案已自动绑定。" : "登录成功！");
+      if (typeof window !== "undefined") {
+        let pendingRef = "";
+        let pendingCh = "";
+        try {
+          pendingRef = window.sessionStorage.getItem("oh_pending_ref") ?? "";
+          pendingCh = window.sessionStorage.getItem("oh_pending_ch") ?? "";
+        } catch {
+          // ignore
+        }
+        if (pendingRef) {
+          try {
+            const claimRes = await fetch("/api/account", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                action: "claim_referral",
+                refCode: pendingRef,
+                channel: pendingCh || undefined,
+              }),
+            });
+            if (claimRes.ok || claimRes.status === 403) {
+              try {
+                window.sessionStorage.removeItem("oh_pending_ref");
+                window.sessionStorage.removeItem("oh_pending_ch");
+              } catch {
+                // ignore
+              }
+            }
+          } catch {
+            // ignore transient referral claim errors
+          }
+        }
+      }
       if (data.workspaceChanged) {
         await onWorkspaceReload();
       }
     } catch {
       setError("网络请求失败，请重试。");
+      setErrorSource("auth");
     } finally {
       setBusy(false);
     }
@@ -236,6 +176,7 @@ export function AccountTierModal({
       const data = (await res.json().catch(() => ({}))) as AccountSnapshot & { error?: string };
       if (!res.ok) {
         setError(data.error || "切换失败");
+        setErrorSource("general");
         return;
       }
       onUpdated(data);
@@ -247,6 +188,7 @@ export function AccountTierModal({
       }
     } catch {
       setError("网络请求失败，请重试。");
+      setErrorSource("general");
     } finally {
       setBusy(false);
     }
@@ -266,10 +208,41 @@ export function AccountTierModal({
     try {
       await navigator.clipboard.writeText(shareUrl);
       setCopiedInvite(true);
+      announcePolite("已复制邀请链接");
       setTimeout(() => setCopiedInvite(false), 1800);
       trackEvent("referral_link_copied", { ref: code, tier: snapshot?.tier ?? "free" });
     } catch {
       setError("复制失败，请手动复制链接。");
+      setErrorSource("general");
+    }
+  }
+
+  async function handleClaimReferralReward() {
+    if (busy) return;
+    setBusy(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const res = await fetch("/api/account", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "claim_referral_reward" }),
+      });
+      const data = (await res.json().catch(() => ({}))) as AccountSnapshot & { error?: string };
+      if (!res.ok) {
+        setError(data.error || "奖励领取失败，请重试。");
+        return;
+      }
+      onUpdated(data);
+      setNotice(`已领取邀请奖励，成功升级至 ${data.tierConfig.name}！`);
+      if (data.tier === "pro" || data.tier === "ultra") {
+        onClose();
+        setCeremonyTier(data.tier);
+      }
+    } catch {
+      setError("网络请求失败，请重试。");
+    } finally {
+      setBusy(false);
     }
   }
 
@@ -278,6 +251,8 @@ export function AccountTierModal({
     if (busy || !redeemCode.trim()) return;
     setBusy(true);
     setError(null);
+    setErrorSource(null);
+    setRedeemError(null);
     setNotice(null);
     try {
       const res = await fetch("/api/account", {
@@ -287,7 +262,7 @@ export function AccountTierModal({
       });
       const data = (await res.json().catch(() => ({}))) as AccountSnapshot & { error?: string };
       if (!res.ok) {
-        setError(data.error || "兑换失败");
+        setRedeemError(data.error || "兑换失败");
         return;
       }
       onUpdated(data);
@@ -297,10 +272,14 @@ export function AccountTierModal({
         onClose();
         setCeremonyTier(data.tier);
       }
+    } catch {
+      setRedeemError("网络请求失败，请重试。");
     } finally {
       setBusy(false);
     }
   }
+
+  const hasAuthError = Boolean(error && errorSource === "auth");
 
   const tier = snapshot?.tier ?? "free";
   const usage = snapshot?.usage ?? { usedToday: 0, dailyLimit: 200, used10m: 0, limit10m: 60 };
@@ -370,7 +349,7 @@ export function AccountTierModal({
                   type="button"
                   aria-label="关闭"
                   onClick={onClose}
-                  className="rounded-full p-1.5 text-slate-400 transition-colors hover:bg-slate-100 hover:text-slate-700"
+                  className="rounded-full p-1.5 text-[var(--app-color-icon-muted)] transition-colors hover:bg-slate-100 hover:text-slate-700"
                 >
                   <X className="size-4" />
                 </button>
@@ -431,6 +410,7 @@ export function AccountTierModal({
                       onClick={() => {
                         setAuthMode(authMode === "login" ? "none" : "login");
                         setError(null);
+                        setErrorSource(null);
                       }}
                       className="rounded-full border border-slate-200 px-3.5 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50"
                     >
@@ -441,6 +421,7 @@ export function AccountTierModal({
                       onClick={() => {
                         setAuthMode(authMode === "register" ? "none" : "register");
                         setError(null);
+                        setErrorSource(null);
                       }}
                       className="rounded-full bg-slate-900 px-3.5 py-1.5 text-xs font-medium text-white transition-opacity hover:opacity-90"
                     >
@@ -452,7 +433,14 @@ export function AccountTierModal({
 
               {/* Daily quota bar */}
               <div className="mt-3.5">
-                <div className="h-1.5 w-full overflow-hidden rounded-full bg-[var(--md-sys-color-surface-container)]">
+                <div
+                  role="progressbar"
+                  aria-label="今日 AI 额度使用进度"
+                  aria-valuemin={0}
+                  aria-valuemax={100}
+                  aria-valuenow={Math.round(usagePct)}
+                  className="h-1.5 w-full overflow-hidden rounded-full bg-[var(--md-sys-color-surface-container)]"
+                >
                   <div
                     className="h-full rounded-full transition-all duration-500"
                     style={{
@@ -480,36 +468,72 @@ export function AccountTierModal({
                   >
                     <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
                       {authMode === "register" && (
-                        <input
-                          type="text"
-                          placeholder="昵称（选填）"
-                          value={name}
-                          onChange={(e) => setName(e.target.value)}
-                          className="rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 text-xs text-slate-900 transition-colors focus:border-indigo-500 focus:bg-white focus-visible:outline-offset-[-2px]"
-                        />
+                        <FormField
+                          label="昵称（选填）"
+                          invalid={hasAuthError}
+                          describedBy={hasAuthError ? authErrorId : undefined}
+                        >
+                          {(controlProps) => (
+                            <input
+                              {...controlProps}
+                              type="text"
+                              autoComplete="name"
+                              placeholder="如：林同学"
+                              value={name}
+                              onChange={(e) => setName(e.target.value)}
+                              className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 text-xs text-slate-900 transition-colors focus:border-indigo-500 focus:bg-white"
+                            />
+                          )}
+                        </FormField>
                       )}
-                      <input
-                        type="email"
-                        required
-                        placeholder="邮箱地址"
-                        value={email}
-                        onChange={(e) => setEmail(e.target.value)}
-                        className="rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 text-xs text-slate-900 transition-colors focus:border-indigo-500 focus:bg-white focus-visible:outline-offset-[-2px]"
-                      />
-                      <input
-                        type="password"
-                        required
-                        minLength={6}
-                        placeholder="密码（至少 6 位）"
-                        value={password}
-                        onChange={(e) => setPassword(e.target.value)}
-                        className="rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 text-xs text-slate-900 transition-colors focus:border-indigo-500 focus:bg-white focus-visible:outline-offset-[-2px]"
-                      />
+                      <FormField
+                        label="邮箱地址"
+                        invalid={hasAuthError}
+                        describedBy={hasAuthError ? authErrorId : undefined}
+                      >
+                        {(controlProps) => (
+                          <input
+                            {...controlProps}
+                            type="email"
+                            required
+                            autoComplete="email"
+                            placeholder="name@example.com"
+                            value={email}
+                            onChange={(e) => setEmail(e.target.value)}
+                            className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 text-xs text-slate-900 transition-colors focus:border-indigo-500 focus:bg-white"
+                          />
+                        )}
+                      </FormField>
+                      <FormField
+                        label="密码"
+                        invalid={hasAuthError}
+                        describedBy={hasAuthError ? authErrorId : undefined}
+                      >
+                        {(controlProps) => (
+                          <input
+                            {...controlProps}
+                            type="password"
+                            required
+                            minLength={6}
+                            autoComplete={
+                              authMode === "register" ? "new-password" : "current-password"
+                            }
+                            placeholder="至少 6 位"
+                            value={password}
+                            onChange={(e) => setPassword(e.target.value)}
+                            className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 text-xs text-slate-900 transition-colors focus:border-indigo-500 focus:bg-white"
+                          />
+                        )}
+                      </FormField>
                     </div>
                     <div className="mt-3 flex justify-end gap-2">
                       <button
                         type="button"
-                        onClick={() => setAuthMode("none")}
+                        onClick={() => {
+                          setAuthMode("none");
+                          setError(null);
+                          setErrorSource(null);
+                        }}
                         className="rounded-full px-3.5 py-1.5 text-xs text-slate-500 hover:bg-slate-100"
                       >
                         取消
@@ -528,7 +552,11 @@ export function AccountTierModal({
             </div>
 
             {error && (
-              <p role="alert" className="mt-3 text-xs text-[var(--md-sys-color-error)]">
+              <p
+                id={hasAuthError ? authErrorId : undefined}
+                role="alert"
+                className="mt-3 text-xs text-[var(--md-sys-color-error)]"
+              >
                 {error}
               </p>
             )}
@@ -564,7 +592,7 @@ export function AccountTierModal({
                           ) : isPro ? (
                             <Zap className="size-4 fill-indigo-600 text-indigo-600" />
                           ) : (
-                            <Sparkles className="size-4 text-slate-400" />
+                            <Sparkles className="size-4 text-[var(--app-color-icon-muted)]" />
                           )}
                           <span
                             className={`text-base font-extrabold tracking-tight ${
@@ -594,7 +622,7 @@ export function AccountTierModal({
                       </div>
                       <p
                         className={`mt-1.5 text-[11px] ${
-                          isUltra ? "text-white/70" : "text-[var(--md-sys-color-on-surface-variant)]"
+                          isUltra ? "text-slate-300" : "text-[var(--md-sys-color-on-surface-variant)]"
                         }`}
                       >
                         {cfg.tagline}
@@ -619,7 +647,7 @@ export function AccountTierModal({
                                   ? "text-amber-300"
                                   : isPro
                                     ? "text-indigo-600"
-                                    : "text-slate-400"
+                                    : "text-[var(--app-color-icon-muted)]"
                               }`}
                             />
                             <span className={isUltra ? "text-white/85" : ""}>{perk}</span>
@@ -659,7 +687,7 @@ export function AccountTierModal({
                       ) : (
                         <div
                           className={`w-full rounded-full py-2 text-center text-xs ${
-                            isUltra ? "bg-white/5 text-white/55" : "bg-slate-50 text-slate-400"
+                            isUltra ? "bg-white/5 text-slate-200" : "bg-slate-50 text-[var(--app-color-text-muted)]"
                           }`}
                         >
                           使用下方兑换码升级
@@ -683,20 +711,20 @@ export function AccountTierModal({
             </div>
 
             {/* Referral unlock card */}
-            {snapshot.referral && (
+            {snapshot.account && snapshot.referral ? (
               <div className="mt-4 rounded-2xl border border-[var(--md-sys-color-outline-variant)]/80 bg-[var(--md-sys-color-surface-container-low)]/55 p-4">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-2 text-sm font-semibold text-[var(--md-sys-color-on-surface)]">
                     <Users className="size-4 text-[var(--md-sys-color-primary)]" aria-hidden />
-                    <span>邀请同学解锁更高额度</span>
+                    <span>邀请同学注册解锁更高额度</span>
                   </div>
                   <span className="rounded-full bg-white px-2.5 py-0.5 text-xs font-medium tabular-nums text-[var(--md-sys-color-on-surface)]">
                     已邀请 {snapshot.referral.invitedCount}/{snapshot.referral.ultraTarget} 人
                   </span>
                 </div>
                 <p className="mt-1.5 text-xs leading-relaxed text-[var(--md-sys-color-on-surface-variant)]">
-                  邀请 {snapshot.referral.proTarget} 位同学进入工作台自动解锁 Pro，邀请{" "}
-                  {snapshot.referral.ultraTarget} 位解锁 Ultra 并发定制。
+                  邀请 {snapshot.referral.proTarget} 位同学注册账号可领取 Pro 升级，邀请{" "}
+                  {snapshot.referral.ultraTarget} 位注册可领取 Ultra 并发定制。
                 </p>
                 <div className="mt-3 flex flex-wrap items-center gap-2">
                   <code className="min-w-0 flex-1 truncate rounded-xl border border-[var(--md-sys-color-outline-variant)]/70 bg-white px-3 py-2 text-xs text-[var(--md-sys-color-on-surface)]">
@@ -711,26 +739,81 @@ export function AccountTierModal({
                     <span>{copiedInvite ? "已复制链接" : "复制邀请链接"}</span>
                   </button>
                 </div>
+                {snapshot.referral.unlockedTier &&
+                  tiers.indexOf(snapshot.referral.unlockedTier) > tiers.indexOf(tier) && (
+                    <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-indigo-200 bg-indigo-50/70 px-3.5 py-2.5">
+                      <span className="text-xs font-medium text-indigo-800">
+                        已达成 {snapshot.allTiers[snapshot.referral.unlockedTier].name} 邀请条件，可立即领取升级。
+                      </span>
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => void handleClaimReferralReward()}
+                        className="rounded-full bg-indigo-600 px-3.5 py-1.5 text-xs font-semibold text-white transition-opacity hover:opacity-90 disabled:opacity-50"
+                      >
+                        领取 {snapshot.allTiers[snapshot.referral.unlockedTier].name} 升级
+                      </button>
+                    </div>
+                  )}
+              </div>
+            ) : (
+              <div className="mt-4 rounded-2xl border border-[var(--md-sys-color-outline-variant)]/80 bg-[var(--md-sys-color-surface-container-low)]/55 p-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 text-sm font-semibold text-[var(--md-sys-color-on-surface)]">
+                    <Users className="size-4 text-[var(--md-sys-color-primary)]" aria-hidden />
+                    <span>邀请同学注册解锁更高额度</span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAuthMode("register");
+                      setError(null);
+                    }}
+                    className="rounded-full bg-slate-900 px-3.5 py-1.5 text-xs font-medium text-white transition-opacity hover:opacity-90"
+                  >
+                    注册账号获取邀请链接
+                  </button>
+                </div>
+                <p className="mt-1.5 text-xs leading-relaxed text-[var(--md-sys-color-on-surface-variant)]">
+                  登录后可生成专属邀请链接，邀请同学完成账号注册即可领取 Pro / Ultra 会员额度。
+                </p>
               </div>
             )}
 
             {/* Optional redemption code bar */}
             {!snapshot.canSwitchTier && (
-              <form onSubmit={handleRedeem} className="mt-4 flex items-center gap-2">
-                <div className="relative flex-1">
-                  <KeyRound className="pointer-events-none absolute left-3 top-1/2 size-3.5 -translate-y-1/2 text-[var(--md-sys-color-on-surface-variant)]" />
-                  <input
-                    type="text"
-                    value={redeemCode}
-                    onChange={(e) => setRedeemCode(e.target.value)}
-                    placeholder="输入 Pro / Ultra 升级兑换码…"
-                    className="w-full rounded-xl border border-[var(--md-sys-color-outline-variant)] bg-white py-2 pl-9 pr-3 text-xs focus:border-[var(--md-sys-color-primary)]"
-                  />
-                </div>
+              <form onSubmit={handleRedeem} className="mt-4 flex items-start gap-2">
+                <FormField
+                  label="兑换码"
+                  layout="inline"
+                  error={redeemError}
+                  className="min-w-0 flex-1"
+                  labelClassName="shrink-0 text-xs font-medium text-[var(--md-sys-color-on-surface-variant)]"
+                >
+                  {(controlProps) => (
+                    <div className="relative min-w-0 flex-1">
+                      <KeyRound
+                        aria-hidden
+                        className="pointer-events-none absolute left-3 top-1/2 size-3.5 -translate-y-1/2 text-[var(--md-sys-color-on-surface-variant)]"
+                      />
+                      <input
+                        {...controlProps}
+                        type="text"
+                        value={redeemCode}
+                        onChange={(e) => {
+                          setRedeemCode(e.target.value);
+                          if (redeemError) setRedeemError(null);
+                        }}
+                        placeholder="输入 Pro / Ultra 升级兑换码…"
+                        className="w-full rounded-xl border border-[var(--md-sys-color-outline-variant)] bg-white py-2 pl-9 pr-3 text-xs focus:border-[var(--md-sys-color-primary)]"
+                      />
+                    </div>
+                  )}
+                </FormField>
                 <button
                   type="submit"
                   disabled={busy || !redeemCode.trim()}
-                  className="rounded-xl bg-[#0b0d17] px-4 py-2 text-xs font-semibold text-amber-200 hover:opacity-90 disabled:opacity-45"
+                  className="shrink-0 rounded-xl bg-[#0b0d17] px-4 py-2 text-xs font-semibold text-amber-200 hover:opacity-90 disabled:opacity-45"
                 >
                   兑换升级
                 </button>

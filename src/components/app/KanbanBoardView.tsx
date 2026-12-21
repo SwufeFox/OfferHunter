@@ -18,7 +18,11 @@ import {
   Users,
   type LucideIcon,
 } from "lucide-react";
+import { ResumePreviewFrame } from "@/components/app/ResumePreviewFrame";
 import { applyMaterialDynamicSeed } from "@/components/material/MaterialProvider";
+import { FormField } from "@/components/ui/FormField";
+import { useAnnounce } from "@/components/ui/LiveAnnouncer";
+import { Tab, TabList, TabPanel, Tabs } from "@/components/ui/Tabs";
 import { hydrateAvatarHtml } from "@/lib/avatar-placeholder";
 import { useAvatarPreviewUrl } from "@/lib/client/use-avatar-preview-url";
 import type { ClientOfferHuntDatabase, OfferStage, StoredOfferRecord } from "@/lib/storage/db";
@@ -49,6 +53,7 @@ export function KanbanBoardView({
   const [detailTab, setDetailTab] = useState<"resume" | "boss" | "email">("resume");
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const iframeRef = useRef<HTMLIFrameElement>(null);
+  const announcePolite = useAnnounce("polite");
 
   const selected: StoredOfferRecord | null =
     store.offers.find((o) => o.id === selectedId) ?? store.offers[0] ?? null;
@@ -62,6 +67,7 @@ export function KanbanBoardView({
   async function copyText(key: string, text: string) {
     await navigator.clipboard.writeText(text);
     setCopiedKey(key);
+    announcePolite(key.includes("-boss-") ? "已复制打招呼语" : "已复制直投邮件");
     setTimeout(() => setCopiedKey(null), 1600);
   }
 
@@ -113,46 +119,48 @@ export function KanbanBoardView({
   }
 
   return (
-    <div className="space-y-3.5">
-      {/* Borderless single-row toolbar */}
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-1 rounded-full bg-[var(--md-sys-color-surface-container-low)] p-1">
-          <button
-            type="button"
-            onClick={() => setTab("board")}
-            className={`relative inline-flex items-center gap-1.5 overflow-hidden rounded-full px-3.5 py-1.5 text-xs font-medium transition-colors ${
-              tab === "board"
-                ? "bg-[var(--md-sys-color-primary-container)] text-[var(--md-sys-color-on-primary-container)]"
-                : "text-[var(--md-sys-color-on-surface-variant)] hover:text-[var(--md-sys-color-on-surface)]"
-            }`}
+    <Tabs value={tab} onValueChange={setTab}>
+      <div className="space-y-3.5">
+        {/* Borderless single-row toolbar */}
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <TabList
+            aria-label="看板视图"
+            className="flex items-center gap-1 rounded-full bg-[var(--md-sys-color-surface-container-low)] p-1"
           >
-            <md-ripple />
-            投递看板 ({store.offers.length})
-          </button>
-          <button
-            type="button"
-            onClick={() => setTab("playbook")}
-            className={`relative inline-flex items-center gap-1.5 overflow-hidden rounded-full px-3.5 py-1.5 text-xs font-medium transition-colors ${
-              tab === "playbook"
-                ? "bg-[var(--md-sys-color-primary-container)] text-[var(--md-sys-color-on-primary-container)]"
-                : "text-[var(--md-sys-color-on-surface-variant)] hover:text-[var(--md-sys-color-on-surface)]"
-            }`}
-          >
-            <md-ripple />
-            海投攻略
-          </button>
+            <Tab
+              value="board"
+              className={`relative inline-flex items-center gap-1.5 overflow-hidden rounded-full px-3.5 py-1.5 text-xs font-medium transition-colors ${
+                tab === "board"
+                  ? "bg-[var(--md-sys-color-primary-container)] text-[var(--md-sys-color-on-primary-container)]"
+                  : "text-[var(--md-sys-color-on-surface-variant)] hover:text-[var(--md-sys-color-on-surface)]"
+              }`}
+            >
+              <md-ripple />
+              投递看板 ({store.offers.length})
+            </Tab>
+            <Tab
+              value="playbook"
+              className={`relative inline-flex items-center gap-1.5 overflow-hidden rounded-full px-3.5 py-1.5 text-xs font-medium transition-colors ${
+                tab === "playbook"
+                  ? "bg-[var(--md-sys-color-primary-container)] text-[var(--md-sys-color-on-primary-container)]"
+                  : "text-[var(--md-sys-color-on-surface-variant)] hover:text-[var(--md-sys-color-on-surface)]"
+              }`}
+            >
+              <md-ripple />
+              海投攻略
+            </Tab>
+          </TabList>
+
+          <md-outlined-button onClick={exportAllCsv}>
+            <span slot="icon" className="inline-flex items-center">
+              <Table2 className="size-4" />
+            </span>
+            导出 CSV
+          </md-outlined-button>
         </div>
 
-        <md-outlined-button onClick={exportAllCsv}>
-          <span slot="icon" className="inline-flex items-center">
-            <Table2 className="size-4" />
-          </span>
-          导出 CSV
-        </md-outlined-button>
-      </div>
-
-      {tab === "board" ? (
-        <div className="grid grid-cols-1 gap-4 xl:grid-cols-12">
+        <TabPanel value="board">
+          <div className="grid grid-cols-1 gap-4 xl:grid-cols-12">
           {/* Left: Pipeline List */}
           <div className="space-y-3 xl:col-span-4">
             {STAGES.map((st) => {
@@ -179,6 +187,7 @@ export function KanbanBoardView({
                         <button
                           key={item.id}
                           type="button"
+                          aria-current={active ? "true" : undefined}
                           onClick={() => {
                             setSelectedId(item.id);
                             applyMaterialDynamicSeed(item.aestheticDna.primaryColor);
@@ -234,10 +243,11 @@ export function KanbanBoardView({
                       href={selected.sourceUrl}
                       target="_blank"
                       rel="noreferrer"
-                      className="inline-flex items-center gap-0.5 text-[11px] font-medium text-[var(--md-sys-color-primary)] hover:underline"
+                      aria-label={`查看 ${selected.company} ${selected.role} 原链接（在新窗口打开）`}
+                      className="compact-target-tight gap-0.5 rounded-md text-[11px] font-medium text-[var(--md-sys-color-primary)] hover:underline"
                     >
                       原链接
-                      <ExternalLink className="size-3" />
+                      <ExternalLink className="size-3" aria-hidden="true" />
                     </a>
                   </div>
                   <p className="mt-0.5 text-[11px] text-[var(--md-sys-color-on-surface-variant)]">
@@ -260,132 +270,150 @@ export function KanbanBoardView({
                     <button
                       key={st.id}
                       type="button"
+                      aria-pressed={active}
                       onClick={() => onUpdateOffer(selected.id, { stage: st.id })}
-                      className={`relative inline-flex items-center gap-1 overflow-hidden rounded-full px-3 py-1 text-[11px] font-medium transition-colors ${
+                      className={`compact-target relative gap-1 overflow-hidden rounded-full px-3 py-1 text-[11px] font-medium transition-colors ${
                         active
                           ? "bg-[var(--md-sys-color-primary)] text-[var(--md-sys-color-on-primary)]"
                           : "bg-[var(--md-sys-color-surface-container-low)] text-[var(--md-sys-color-on-surface-variant)] hover:bg-[var(--md-sys-color-surface-container)]"
                       }`}
                     >
                       <md-ripple />
-                      <st.Icon className="size-3.5" />
+                      <st.Icon className="size-3.5" aria-hidden="true" />
                       {st.label}
                     </button>
                   );
                 })}
-                <input
-                  id="offer-notes"
-                  type="text"
-                  defaultValue={selected.notes}
-                  key={selected.id}
-                  onBlur={(e) => onUpdateOffer(selected.id, { notes: e.target.value })}
-                  placeholder="备注（HR 微信、一面时间…）"
-                  className="min-w-[160px] flex-1 rounded-full bg-[var(--md-sys-color-surface-container-low)] px-3.5 py-1 text-[11px] text-[var(--md-sys-color-on-surface)] placeholder:text-[var(--md-sys-color-on-surface-variant)]/70 focus:bg-[var(--md-sys-color-surface-container-lowest)]"
-                />
+                <FormField
+                  label="投递备注"
+                  layout="inline"
+                  className="min-w-[200px] flex-1"
+                  labelClassName="shrink-0 text-[11px] font-medium text-[var(--md-sys-color-on-surface-variant)]"
+                >
+                  {(controlProps) => (
+                    <input
+                      {...controlProps}
+                      type="text"
+                      defaultValue={selected.notes}
+                      key={selected.id}
+                      onBlur={(e) => onUpdateOffer(selected.id, { notes: e.target.value })}
+                      placeholder="HR 微信、一面时间…"
+                      className="min-w-0 flex-1 rounded-full border border-[var(--app-color-input-border)] bg-[var(--md-sys-color-surface-container-low)] px-3.5 py-1 text-[11px] text-[var(--md-sys-color-on-surface)] placeholder:text-[var(--app-color-text-muted)] focus:border-[var(--app-color-input-border-focus)] focus:bg-[var(--md-sys-color-surface-container-lowest)] focus:ring-1 focus:ring-[var(--app-color-input-border-focus)]"
+                    />
+                  )}
+                </FormField>
               </div>
 
               {/* Tabbed Content Bar (Resume first!) */}
-              <div className="my-3 flex flex-wrap items-center justify-between gap-2">
-                <div className="inline-flex items-center rounded-full bg-[var(--md-sys-color-surface-container-low)] p-0.5">
-                  {(
-                    [
-                      { id: "resume", label: "定制简历" },
-                      { id: "boss", label: "打招呼语" },
-                      { id: "email", label: "直投邮件" },
-                    ] as const
-                  ).map((t) => (
-                    <button
-                      key={t.id}
-                      type="button"
-                      onClick={() => setDetailTab(t.id)}
-                      className={`rounded-full px-3 py-1 text-xs font-medium transition-colors ${
-                        detailTab === t.id
-                          ? "bg-[var(--md-sys-color-surface-container-lowest)] text-[var(--md-sys-color-on-surface)] shadow-xs"
-                          : "text-[var(--md-sys-color-on-surface-variant)] hover:text-[var(--md-sys-color-on-surface)]"
-                      }`}
-                    >
-                      {t.label}
-                    </button>
-                  ))}
-                </div>
-
-                {detailTab === "resume" ? (
-                  <div className="flex items-center gap-1.5">
-                    <md-outlined-button
-                      onClick={() => {
-                        const standaloneHtml = hydrateAvatarHtml(
-                          selected.tailoredResume.html,
-                          store.profile.avatarUrl,
-                        );
-                        const blob = new Blob([standaloneHtml], {
-                          type: "text/html;charset=utf-8",
-                        });
-                        const url = URL.createObjectURL(blob);
-                        const a = document.createElement("a");
-                        a.href = url;
-                        a.download = `定制简历-${selected.company}.html`;
-                        a.click();
-                        URL.revokeObjectURL(url);
-                      }}
-                    >
-                      HTML
-                    </md-outlined-button>
-                    <md-filled-button onClick={() => iframeRef.current?.contentWindow?.print()}>
-                      <span slot="icon" className="inline-flex items-center">
-                        <Printer className="size-4" />
-                      </span>
-                      PDF
-                    </md-filled-button>
-                  </div>
-                ) : (
-                  <md-filled-tonal-button
-                    onClick={() =>
-                      copyText(
-                        `kb-${detailTab}-${selected.id}`,
-                        detailTab === "boss"
-                          ? selected.outreach.bossGreeting
-                          : `Subject: ${selected.outreach.coldEmailSubject}\n\n${selected.outreach.coldEmailBody}`
-                      )
-                    }
+              <Tabs value={detailTab} onValueChange={setDetailTab}>
+                <div className="my-3 flex flex-wrap items-center justify-between gap-2">
+                  <TabList
+                    aria-label="岗位详情"
+                    className="inline-flex items-center rounded-full bg-[var(--md-sys-color-surface-container-low)] p-0.5"
                   >
-                    <span slot="icon" className="inline-flex items-center">
-                      {copiedKey === `kb-${detailTab}-${selected.id}` ? (
-                        <Check className="size-4" />
-                      ) : (
-                        <Copy className="size-4" />
-                      )}
-                    </span>
-                    {copiedKey === `kb-${detailTab}-${selected.id}` ? "已复制" : "复制"}
-                  </md-filled-tonal-button>
-                )}
-              </div>
+                    {(
+                      [
+                        { id: "resume", label: "定制简历" },
+                        { id: "boss", label: "打招呼语" },
+                        { id: "email", label: "直投邮件" },
+                      ] as const
+                    ).map((t) => (
+                      <Tab
+                        key={t.id}
+                        value={t.id}
+                        className={`rounded-full px-3 py-1 text-xs font-medium transition-colors ${
+                          detailTab === t.id
+                            ? "bg-[var(--md-sys-color-surface-container-lowest)] text-[var(--md-sys-color-on-surface)] shadow-xs"
+                            : "text-[var(--md-sys-color-on-surface-variant)] hover:text-[var(--md-sys-color-on-surface)]"
+                        }`}
+                      >
+                        {t.label}
+                      </Tab>
+                    ))}
+                  </TabList>
 
-              {detailTab === "resume" ? (
-                <iframe
-                  ref={iframeRef}
-                  title={`已存档定制简历-${selected.company}`}
-                  sandbox="allow-same-origin allow-modals"
-                  srcDoc={selectedPreviewHtml}
-                  className="h-[calc(100vh-276px)] min-h-[480px] w-full rounded-[16px] border border-[var(--md-sys-color-outline-variant)]/70 bg-white"
-                />
-              ) : detailTab === "boss" ? (
-                <div className="min-h-[300px] rounded-[18px] bg-[var(--md-sys-color-surface-container-low)] p-5 text-sm leading-relaxed text-[var(--md-sys-color-on-surface)]">
-                  {selected.outreach.bossGreeting}
+                  {detailTab === "resume" ? (
+                    <div className="flex items-center gap-1.5">
+                      <md-outlined-button
+                        onClick={() => {
+                          const standaloneHtml = hydrateAvatarHtml(
+                            selected.tailoredResume.html,
+                            store.profile.avatarUrl,
+                          );
+                          const blob = new Blob([standaloneHtml], {
+                            type: "text/html;charset=utf-8",
+                          });
+                          const url = URL.createObjectURL(blob);
+                          const a = document.createElement("a");
+                          a.href = url;
+                          a.download = `定制简历-${selected.company}.html`;
+                          a.click();
+                          URL.revokeObjectURL(url);
+                        }}
+                      >
+                        HTML
+                      </md-outlined-button>
+                      <md-filled-button onClick={() => iframeRef.current?.contentWindow?.print()}>
+                        <span slot="icon" className="inline-flex items-center">
+                          <Printer className="size-4" />
+                        </span>
+                        PDF
+                      </md-filled-button>
+                    </div>
+                  ) : (
+                    <md-filled-tonal-button
+                      onClick={() =>
+                        copyText(
+                          `kb-${detailTab}-${selected.id}`,
+                          detailTab === "boss"
+                            ? selected.outreach.bossGreeting
+                            : `Subject: ${selected.outreach.coldEmailSubject}\n\n${selected.outreach.coldEmailBody}`
+                        )
+                      }
+                    >
+                      <span slot="icon" className="inline-flex items-center">
+                        {copiedKey === `kb-${detailTab}-${selected.id}` ? (
+                          <Check className="size-4" />
+                        ) : (
+                          <Copy className="size-4" />
+                        )}
+                      </span>
+                      {copiedKey === `kb-${detailTab}-${selected.id}` ? "已复制" : "复制"}
+                    </md-filled-tonal-button>
+                  )}
                 </div>
-              ) : (
-                <div className="min-h-[300px] space-y-3 rounded-[18px] bg-[var(--md-sys-color-surface-container-low)] p-5 text-sm leading-relaxed text-[var(--md-sys-color-on-surface)]">
-                  <div className="font-semibold text-[var(--md-sys-color-primary)]">
-                    {selected.outreach.coldEmailSubject}
+
+                <TabPanel value="resume">
+                  <ResumePreviewFrame
+                    iframeRef={iframeRef}
+                    title={`已存档定制简历-${selected.company}`}
+                    srcDoc={selectedPreviewHtml}
+                    className="h-[calc(100vh-276px)] min-h-[480px] w-full rounded-[16px] border border-[var(--md-sys-color-outline-variant)]/70 bg-white"
+                  />
+                </TabPanel>
+                <TabPanel value="boss">
+                  <div className="min-h-[300px] rounded-[18px] bg-[var(--md-sys-color-surface-container-low)] p-5 text-sm leading-relaxed text-[var(--md-sys-color-on-surface)]">
+                    {selected.outreach.bossGreeting}
                   </div>
-                  <div className="whitespace-pre-line text-[13.5px] text-[var(--md-sys-color-on-surface-variant)]">
-                    {selected.outreach.coldEmailBody}
+                </TabPanel>
+                <TabPanel value="email">
+                  <div className="min-h-[300px] space-y-3 rounded-[18px] bg-[var(--md-sys-color-surface-container-low)] p-5 text-sm leading-relaxed text-[var(--md-sys-color-on-surface)]">
+                    <div className="font-semibold text-[var(--md-sys-color-primary)]">
+                      {selected.outreach.coldEmailSubject}
+                    </div>
+                    <div className="whitespace-pre-line text-[13.5px] text-[var(--md-sys-color-on-surface-variant)]">
+                      {selected.outreach.coldEmailBody}
+                    </div>
                   </div>
-                </div>
-              )}
+                </TabPanel>
+              </Tabs>
             </div>
           )}
         </div>
-      ) : store.latestPlaybook ? (
+        </TabPanel>
+
+        <TabPanel value="playbook">
+          {store.latestPlaybook ? (
         <div className="space-y-5 rounded-[24px] bg-[var(--md-sys-color-surface-container-lowest)] p-6 shadow-xs">
           <div className="rounded-r-[20px] border-l-[3px] border-[var(--md-sys-color-primary)] bg-[var(--md-sys-color-surface-container-low)] p-4">
             <div className="inline-flex items-center gap-1.5 text-xs font-semibold text-[var(--md-sys-color-primary)]">
@@ -443,6 +471,8 @@ export function KanbanBoardView({
           </p>
         </div>
       )}
-    </div>
+        </TabPanel>
+      </div>
+    </Tabs>
   );
 }

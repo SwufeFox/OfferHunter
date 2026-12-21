@@ -1,6 +1,7 @@
-import { createHash, createHmac, randomBytes, scryptSync, timingSafeEqual } from "node:crypto";
+import { createHash, randomBytes, scrypt } from "node:crypto";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { promisify } from "node:util";
 import { cfStoreGet, cfStorePut } from "@/lib/storage/cf-store";
 import { usesR2Storage } from "@/lib/storage/db";
 import {
@@ -10,6 +11,7 @@ import {
   readHeaderValue,
   type HeaderLike,
 } from "./session";
+import { safeEqual, signCookieToken, verifyCookieToken } from "./signing-secret";
 import { getDefaultTier, isValidTier, type UserTier } from "./tiers";
 
 export const ACCOUNT_COOKIE_NAME = "oh_acct";
@@ -38,20 +40,7 @@ export interface PublicAccount {
 
 const ACCOUNTS_DIR = path.join(process.cwd(), ".offerhunt-data", "accounts");
 
-function getSigningSecret(): string {
-  return (
-    process.env.OFFERHUNT_AUTH_SECRET?.trim() ||
-    process.env.OPENAI_API_KEY?.trim() ||
-    "offerhunt-account-dev-secret"
-  );
-}
-
-function safeEqual(a: string, b: string): boolean {
-  const bufA = Buffer.from(a);
-  const bufB = Buffer.from(b);
-  if (bufA.length !== bufB.length) return false;
-  return timingSafeEqual(bufA, bufB);
-}
+export type AccountTokenPurpose = "oh_acct" | "oh_tier";
 
 export function normalizeEmail(raw: string): string {
   return raw.trim().toLowerCase();
@@ -61,23 +50,32 @@ function emailKey(email: string): string {
   return createHash("sha256").update(`oh-email:${normalizeEmail(email)}`).digest("hex").slice(0, 32);
 }
 
-function hashPassword(password: string, salt: string): string {
-  return scryptSync(password, salt, 32).toString("hex");
+const scryptAsync = promisify(scrypt) as (
+  password: string,
+  salt: string,
+  keylen: number,
+) => Promise<Buffer>;
+
+async function hashPassword(password: string, salt: string): Promise<string> {
+  const derived = await scryptAsync(password, salt, 32);
+  return derived.toString("hex");
 }
 
-function signToken(payload: string): string {
-  const sig = createHmac("sha256", getSigningSecret()).update(payload).digest("base64url");
-  return `${payload}.${sig}`;
+export function signToken(
+  payload: string,
+  purpose: AccountTokenPurpose,
+  maxAgeSeconds = ACCOUNT_COOKIE_MAX_AGE,
+  nowMs = Date.now(),
+): string {
+  return signCookieToken(payload, purpose, maxAgeSeconds, nowMs);
 }
 
-function verifySignedToken(token: string | undefined): string | null {
-  if (!token) return null;
-  const dot = token.lastIndexOf(".");
-  if (dot <= 0) return null;
-  const payload = token.slice(0, dot);
-  const providedSig = token.slice(dot + 1);
-  const expectedSig = createHmac("sha256", getSigningSecret()).update(payload).digest("base64url");
-  return safeEqual(providedSig, expectedSig) ? payload : null;
+export function verifySignedToken(
+  token: string | undefined,
+  purpose: AccountTokenPurpose,
+  nowMs = Date.now(),
+): string | null {
+  return verifyCookieToken(token, purpose, nowMs);
 }
 
 async function readJsonFile<T>(relKey: string): Promise<T | null> {
@@ -159,7 +157,7 @@ export async function registerAccount(input: {
     id: randomBytes(12).toString("hex"),
     email,
     name: (input.name ?? "").trim().slice(0, 32) || email.split("@")[0] || "求职者",
-    passwordHash: hashPassword(input.password, salt),
+    passwordHash: await hashPassword(input.password, salt),
     passwordSalt: salt,
     tier: input.initialTier ?? getDefaultTier(),
     workspaceId: input.currentWorkspaceId,
@@ -179,7 +177,7 @@ export async function loginAccount(input: {
   if (!account) {
     return { ok: false, error: "邮箱或密码不正确。" };
   }
-  const computed = hashPassword(input.password, account.passwordSalt);
+  const computed = await hashPassword(input.password, account.passwordSalt);
   if (!safeEqual(computed, account.passwordHash)) {
     return { ok: false, error: "邮箱或密码不正确。" };
   }
@@ -200,11 +198,15 @@ export async function updateAccountTier(
 
 export function buildAccountSessionCookie(account: AccountRecord, headers?: HeaderLike): string {
   const payload = `${account.id}:${account.workspaceId}:${account.tier}`;
-  return buildCookieString(ACCOUNT_COOKIE_NAME, signToken(payload), {
-    maxAge: ACCOUNT_COOKIE_MAX_AGE,
-    secure: isSecureRequest(headers),
-    httpOnly: true,
-  });
+  return buildCookieString(
+    ACCOUNT_COOKIE_NAME,
+    signToken(payload, "oh_acct", ACCOUNT_COOKIE_MAX_AGE),
+    {
+      maxAge: ACCOUNT_COOKIE_MAX_AGE,
+      secure: isSecureRequest(headers),
+      httpOnly: true,
+    },
+  );
 }
 
 export function buildClearAccountCookie(headers?: HeaderLike): string {
@@ -216,7 +218,7 @@ export function buildClearAccountCookie(headers?: HeaderLike): string {
 }
 
 export function buildGuestTierCookie(tier: UserTier, headers?: HeaderLike): string {
-  return buildCookieString(TIER_COOKIE_NAME, signToken(tier), {
+  return buildCookieString(TIER_COOKIE_NAME, signToken(tier, "oh_tier", ACCOUNT_COOKIE_MAX_AGE), {
     maxAge: ACCOUNT_COOKIE_MAX_AGE,
     secure: isSecureRequest(headers),
     httpOnly: true,
@@ -227,9 +229,11 @@ export function readAccountCookie(
   headers: HeaderLike | undefined,
 ): { accountId: string; workspaceId: string; tier: UserTier } | null {
   const cookies = parseCookieHeader(readHeaderValue(headers, "cookie"));
-  const verified = verifySignedToken(cookies[ACCOUNT_COOKIE_NAME]);
+  const verified = verifySignedToken(cookies[ACCOUNT_COOKIE_NAME], "oh_acct");
   if (!verified) return null;
-  const [accountId, workspaceId, tier] = verified.split(":");
+  const parts = verified.split(":");
+  if (parts.length !== 3) return null;
+  const [accountId, workspaceId, tier] = parts;
   if (!accountId || !workspaceId || !isValidTier(tier)) return null;
   return { accountId, workspaceId, tier };
 }
@@ -238,7 +242,7 @@ export function readEffectiveTier(headers: HeaderLike | undefined): UserTier {
   const acct = readAccountCookie(headers);
   if (acct) return acct.tier;
   const cookies = parseCookieHeader(readHeaderValue(headers, "cookie"));
-  const guestTier = verifySignedToken(cookies[TIER_COOKIE_NAME]);
+  const guestTier = verifySignedToken(cookies[TIER_COOKIE_NAME], "oh_tier");
   if (isValidTier(guestTier)) return guestTier;
   return getDefaultTier();
 }

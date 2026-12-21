@@ -4,38 +4,27 @@
  * instead of repeatedly asking the user for facts already available online.
  */
 
+import { SafeUrlError, safeFetch, validateSafeUrl } from "@/lib/security/safe-fetch";
+
 const GH_HEADERS: Record<string, string> = {
   Accept: "application/vnd.github+json",
   "User-Agent": "OfferHunt-Mentor-Inspector/1.0",
 };
 
-function isPrivateHost(hostname: string): boolean {
-  const h = hostname.toLowerCase();
-  if (
-    h === "localhost" ||
-    h.endsWith(".local") ||
-    h === "0.0.0.0" ||
-    h.startsWith("127.") ||
-    h.startsWith("10.") ||
-    h.startsWith("192.168.") ||
-    h.startsWith("169.254.") ||
-    h === "::1"
-  ) {
-    return true;
-  }
-  const m172 = h.match(/^172\.(\d+)\./);
-  if (m172 && Number(m172[1]) >= 16 && Number(m172[1]) <= 31) return true;
-  return false;
-}
-
 async function fetchJson<T>(url: string, timeoutMs = 6500): Promise<T | null> {
   try {
-    const res = await fetch(url, {
+    const res = await safeFetch(url, {
+      allowedProtocols: ["https:"],
       headers: GH_HEADERS,
-      signal: AbortSignal.timeout(timeoutMs),
+      timeoutMs,
+      maxRedirects: 3,
+      maxBytes: 1_048_576,
     });
-    if (!res.ok) return null;
-    return (await res.json()) as T;
+    if (!res.ok) {
+      await res.cancel();
+      return null;
+    }
+    return await res.json<T>();
   } catch {
     return null;
   }
@@ -217,28 +206,55 @@ async function inspectGithubUrl(parsed: URL): Promise<string> {
 }
 
 async function inspectGenericWebPage(url: string): Promise<string> {
+  // Always validate the target URL before contacting any third-party reader or opening a socket
+  let validatedUrl: string;
+  try {
+    const validated = await validateSafeUrl(url, {
+      allowedProtocols: ["https:", "http:"],
+      allowNonStandardPorts: false,
+    });
+    validatedUrl = validated.url.href;
+  } catch (err) {
+    if (err instanceof SafeUrlError) return err.message;
+    return "出于安全限制，不允许访问该网址。";
+  }
+
   // Prefer Jina Reader for clean Markdown extraction; fallback to direct HTML strip
   try {
-    const jinaRes = await fetch(`https://r.jina.ai/${url}`, {
+    const jinaRes = await safeFetch(`https://r.jina.ai/${validatedUrl}`, {
+      allowedProtocols: ["https:"],
       headers: { Accept: "text/plain", "User-Agent": "OfferHunt-Mentor-Inspector/1.0" },
-      signal: AbortSignal.timeout(7000),
+      timeoutMs: 7000,
+      maxRedirects: 3,
+      maxBytes: 512_000,
+      truncateBody: true,
     });
     if (jinaRes.ok) {
       const text = (await jinaRes.text()).trim();
       if (text.length > 80) {
-        return `网页内容摘录（${url}）：\n${text.slice(0, 2800)}`;
+        return `网页内容摘录（${validatedUrl}）：\n${text.slice(0, 2800)}`;
       }
+    } else {
+      await jinaRes.cancel();
     }
   } catch {
     // fallback below
   }
 
   try {
-    const res = await fetch(url, {
+    const res = await safeFetch(validatedUrl, {
+      allowedProtocols: ["https:", "http:"],
+      allowNonStandardPorts: false,
       headers: { "User-Agent": "OfferHunt-Mentor-Inspector/1.0" },
-      signal: AbortSignal.timeout(6000),
+      timeoutMs: 6000,
+      maxRedirects: 3,
+      maxBytes: 512_000,
+      truncateBody: true,
     });
-    if (!res.ok) return `无法读取网页（HTTP ${res.status}）。`;
+    if (!res.ok) {
+      await res.cancel();
+      return `无法读取网页（HTTP ${res.status}）。`;
+    }
     const html = await res.text();
     const stripped = html
       .replace(/<script[\s\S]*?<\/script>/gi, " ")
@@ -247,10 +263,13 @@ async function inspectGenericWebPage(url: string): Promise<string> {
       .replace(/\s+/g, " ")
       .trim();
     return stripped
-      ? `网页文本摘录（${url}）：\n${stripped.slice(0, 2400)}`
-      : `网页 ${url} 未提取到可读正文。`;
-  } catch {
-    return `读取网页 ${url} 超时或失败。`;
+      ? `网页文本摘录（${res.url || validatedUrl}）：\n${stripped.slice(0, 2400)}`
+      : `网页 ${validatedUrl} 未提取到可读正文。`;
+  } catch (err) {
+    if (err instanceof SafeUrlError && err.code !== "NETWORK_ERROR" && err.code !== "TIMEOUT") {
+      return err.message;
+    }
+    return `读取网页 ${validatedUrl} 超时或失败。`;
   }
 }
 
@@ -268,17 +287,21 @@ export async function inspectPublicWork(params: {
     return "请提供有效的公开 HTTPS 链接，或提供 githubAuthor 查询开源 PR。";
   }
 
-  const parsed = new URL(rawUrl);
-  if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
-    return "仅支持 HTTP/HTTPS 公开链接。";
-  }
-  if (isPrivateHost(parsed.hostname)) {
+  let validated;
+  try {
+    validated = await validateSafeUrl(rawUrl, {
+      allowedProtocols: ["https:", "http:"],
+      allowNonStandardPorts: false,
+    });
+  } catch (err) {
+    if (err instanceof SafeUrlError) return err.message;
     return "出于安全限制，不允许访问内网或本机地址。";
   }
 
+  const parsed = validated.url;
   if (parsed.hostname === "github.com" || parsed.hostname === "www.github.com") {
     return inspectGithubUrl(parsed);
   }
 
-  return inspectGenericWebPage(rawUrl);
+  return inspectGenericWebPage(parsed.href);
 }

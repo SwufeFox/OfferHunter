@@ -25,7 +25,7 @@ export async function GET(req: Request) {
 }
 
 export async function POST(req: Request) {
-  const guard = guardApiRequest(req, { rateLimit: "telemetry", requireAuth: false });
+  const guard = await guardApiRequest(req, { rateLimit: "telemetry", requireAuth: false });
   if (!guard.ok) return guard.response;
 
   const body = (await req.json().catch(() => null)) as {

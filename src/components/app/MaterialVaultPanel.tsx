@@ -1,6 +1,6 @@
 "use client";
 
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   AlertCircle,
   Braces,
@@ -17,6 +17,8 @@ import {
   X,
 } from "lucide-react";
 import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
+import { FormField } from "@/components/ui/FormField";
+import { useAnnounce } from "@/components/ui/LiveAnnouncer";
 import { resolveMaterialImageUrl } from "@/lib/avatar-placeholder";
 import { buildMaterialsFormData } from "@/lib/client/extract-material";
 import type { ClientMaterialItem, MaterialFormat } from "@/lib/storage/db";
@@ -78,6 +80,16 @@ export function MaterialVaultPanel({
   const [noteText, setNoteText] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [pendingDeleteId, setPendingDeleteId] = useState<string | null>(null);
+  const announcePolite = useAnnounce("polite");
+  const announceAssertive = useAnnounce("assertive");
+  const prevErrorRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    if (!prevErrorRef.current && error) {
+      announceAssertive(error);
+    }
+    prevErrorRef.current = error;
+  }, [error, announceAssertive]);
 
   const enabledCount = materials.filter((m) => m.enabled).length;
 
@@ -97,6 +109,7 @@ export function MaterialVaultPanel({
     }
     setUploading(true);
     setError(null);
+    announcePolite("正在解析上传的文件");
     try {
       const prepared = await buildMaterialsFormData(files);
       if (!prepared.hasItems) {
@@ -112,6 +125,7 @@ export function MaterialVaultPanel({
         setError(data.error || "导入失败，请稍后重试");
       } else {
         onStoreUpdated((prev) => applyStoreMutation(prev, data));
+        announcePolite("文件上传并解析完成");
         const warnings = [
           ...prepared.clientErrors,
           ...(Array.isArray(data.warnings) ? data.warnings : []),
@@ -132,6 +146,7 @@ export function MaterialVaultPanel({
     if (!noteText.trim()) return;
     setUploading(true);
     setError(null);
+    announcePolite("正在保存笔记");
     try {
       const res = await fetch("/api/materials", {
         method: "POST",
@@ -141,6 +156,7 @@ export function MaterialVaultPanel({
       const data = (await res.json()) as StoreMutationResult & { error?: string };
       if (res.ok) {
         onStoreUpdated((prev) => applyStoreMutation(prev, data));
+        announcePolite("笔记已存入素材库");
         setNoteTitle("");
         setNoteText("");
         setAddingNote(false);
@@ -303,22 +319,30 @@ export function MaterialVaultPanel({
             <StickyNote className="size-4 text-[var(--md-sys-color-primary)]" />
             记一条零散素材
           </div>
-          <input
-            type="text"
-            value={noteTitle}
-            onChange={(e) => setNoteTitle(e.target.value)}
-            aria-label="笔记标题"
-            placeholder="笔记标题，如实习复盘…"
-            className="w-full rounded-[14px] border border-[var(--md-sys-color-outline-variant)] bg-[var(--md-sys-color-surface-container-lowest)] px-3.5 py-2 text-xs text-[var(--md-sys-color-on-surface)] placeholder:text-[var(--md-sys-color-on-surface-variant)]/60 focus:border-[var(--md-sys-color-primary)]"
-          />
-          <textarea
-            value={noteText}
-            onChange={(e) => setNoteText(e.target.value)}
-            rows={4}
-            aria-label="笔记内容"
-            placeholder="粘贴项目记录、代码链接或成绩数据…"
-            className="w-full resize-none rounded-[14px] border border-[var(--md-sys-color-outline-variant)] bg-[var(--md-sys-color-surface-container-lowest)] p-3 text-xs leading-relaxed text-[var(--md-sys-color-on-surface)] placeholder:text-[var(--md-sys-color-on-surface-variant)]/60 focus:border-[var(--md-sys-color-primary)]"
-          />
+          <FormField label="笔记标题">
+            {(controlProps) => (
+              <input
+                {...controlProps}
+                type="text"
+                value={noteTitle}
+                onChange={(e) => setNoteTitle(e.target.value)}
+                placeholder="如实习复盘…"
+                className="w-full rounded-[14px] border border-[var(--md-sys-color-outline-variant)] bg-[var(--md-sys-color-surface-container-lowest)] px-3.5 py-2 text-xs text-[var(--md-sys-color-on-surface)] placeholder:text-[var(--md-sys-color-on-surface-variant)]/60 focus:border-[var(--md-sys-color-primary)]"
+              />
+            )}
+          </FormField>
+          <FormField label="笔记内容">
+            {(controlProps) => (
+              <textarea
+                {...controlProps}
+                value={noteText}
+                onChange={(e) => setNoteText(e.target.value)}
+                rows={4}
+                placeholder="粘贴项目记录、代码链接或成绩数据…"
+                className="w-full resize-none rounded-[14px] border border-[var(--md-sys-color-outline-variant)] bg-[var(--md-sys-color-surface-container-lowest)] p-3 text-xs leading-relaxed text-[var(--md-sys-color-on-surface)] placeholder:text-[var(--md-sys-color-on-surface-variant)]/60 focus:border-[var(--md-sys-color-primary)]"
+              />
+            )}
+          </FormField>
           <div className="flex items-center justify-end gap-2">
             <md-text-button type="button" onClick={() => setAddingNote(false)}>
               取消
@@ -336,8 +360,12 @@ export function MaterialVaultPanel({
 
       {/* Error / Warning Notice */}
       {error && (
-        <div className="flex items-start gap-2 rounded-[16px] bg-[var(--md-sys-color-error-container)] px-3.5 py-2.5 text-xs text-[var(--md-sys-color-error)]">
-          <AlertCircle className="mt-0.5 size-4 shrink-0" />
+        <div
+          role="alert"
+          aria-live="off"
+          className="flex items-start gap-2 rounded-[16px] bg-[var(--md-sys-color-error-container)] px-3.5 py-2.5 text-xs text-[var(--md-sys-color-error)]"
+        >
+          <AlertCircle aria-hidden="true" className="mt-0.5 size-4 shrink-0" />
           <span className="leading-relaxed">{error}</span>
         </div>
       )}
@@ -363,7 +391,7 @@ export function MaterialVaultPanel({
                 className={`group flex items-center justify-between gap-2.5 rounded-[16px] px-3 py-2 transition ${
                   m.enabled
                     ? "bg-[var(--md-sys-color-surface-container-low)]/85 hover:bg-[var(--md-sys-color-surface-container)]/75"
-                    : "bg-[var(--md-sys-color-surface-container-low)]/40 opacity-70 hover:opacity-100"
+                    : "bg-[var(--md-sys-color-surface-container-low)]/40 hover:bg-[var(--md-sys-color-surface-container-low)]/85"
                 }`}
               >
                 <label className="flex min-w-0 flex-1 cursor-pointer items-center gap-2.5">
@@ -395,12 +423,18 @@ export function MaterialVaultPanel({
                       className={`truncate text-xs font-medium ${
                         m.enabled
                           ? "text-[var(--md-sys-color-on-surface)]"
-                          : "text-[var(--md-sys-color-on-surface-variant)] line-through"
+                          : "text-[var(--app-color-text-muted)] line-through"
                       }`}
                     >
                       {m.name}
                     </div>
-                    <div className="mt-0.5 flex items-center gap-1.5 text-[10.5px] text-[var(--md-sys-color-on-surface-variant)]">
+                    <div
+                      className={`mt-0.5 flex items-center gap-1.5 text-[10.5px] ${
+                        m.enabled
+                          ? "text-[var(--md-sys-color-on-surface-variant)]"
+                          : "text-[var(--app-color-text-muted)]"
+                      }`}
+                    >
                       <span className="font-code uppercase">{m.format}</span>
                       <span>·</span>
                       <span>{formatMeta(m)}</span>
@@ -411,6 +445,12 @@ export function MaterialVaultPanel({
                 {resolvedImageUrl && (
                   <button
                     type="button"
+                    aria-pressed={isCurrentAvatar}
+                    aria-label={
+                      isCurrentAvatar
+                        ? `取消将 ${m.name} 设为简历头像`
+                        : `将 ${m.name} 设为头像`
+                    }
                     onClick={() => void setAsAvatar(isCurrentAvatar ? null : resolvedImageUrl, m.id)}
                     className={`shrink-0 rounded-full px-2.5 py-1 text-[11px] font-medium transition-colors ${
                       isCurrentAvatar

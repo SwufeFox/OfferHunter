@@ -1,3 +1,9 @@
+import {
+  SafeUrlError,
+  safeFetch,
+  validateSafeUrl,
+  type SafeFetchResponse,
+} from "@/lib/security/safe-fetch";
 import type { VerifiableLinkAudit } from "@/lib/types";
 
 const USER_AGENT =
@@ -7,45 +13,43 @@ async function fetchWithTimeout(
   url: string,
   timeoutMs = 6500,
   method: "GET" | "HEAD" = "GET",
-): Promise<Response> {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
-  try {
-    return await fetch(url, {
-      method,
-      headers: {
-        "User-Agent": USER_AGENT,
-        Accept: "text/html,application/json;q=0.9,*/*;q=0.8",
-      },
-      redirect: "follow",
-      signal: controller.signal,
-    });
-  } finally {
-    clearTimeout(timer);
-  }
+): Promise<SafeFetchResponse> {
+  return safeFetch(url, {
+    method,
+    allowedProtocols: ["https:", "http:"],
+    allowNonStandardPorts: false,
+    headers: {
+      "User-Agent": USER_AGENT,
+      Accept: "text/html,application/json;q=0.9,*/*;q=0.8",
+    },
+    timeoutMs,
+    maxRedirects: 3,
+    maxBytes: 1_048_576,
+    truncateBody: true,
+  });
 }
 
 async function fetchTextWithTimeout(
   url: string,
   timeoutMs = 4500,
 ): Promise<{ ok: boolean; status: number; text: string }> {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    const res = await fetch(url, {
+    const res = await safeFetch(url, {
+      allowedProtocols: ["https:", "http:"],
+      allowNonStandardPorts: false,
       headers: {
         "User-Agent": USER_AGENT,
         Accept: "application/json, application/rss+xml, text/xml, text/html;q=0.9, */*;q=0.8",
       },
-      redirect: "follow",
-      signal: controller.signal,
+      timeoutMs,
+      maxRedirects: 3,
+      maxBytes: 1_048_576,
+      truncateBody: true,
     });
     const text = await res.text();
     return { ok: res.ok, status: res.status, text };
   } catch {
     return { ok: false, status: 0, text: "" };
-  } finally {
-    clearTimeout(timer);
   }
 }
 
@@ -83,12 +87,12 @@ export async function auditUrlsAccessibility(urls: string[]): Promise<Verifiable
       try {
         let res = await fetchWithTimeout(url, 4500, "HEAD");
         if (res.status === 405 || res.status === 403 || res.status === 501) {
-          void res.body?.cancel().catch(() => undefined);
+          await res.cancel();
           res = await fetchWithTimeout(url, 4500, "GET");
         }
         const status = res.status;
         const ok = res.ok;
-        void res.body?.cancel().catch(() => undefined);
+        await res.cancel();
         if (ok) {
           return {
             url,
@@ -106,11 +110,15 @@ export async function auditUrlsAccessibility(urls: string[]): Promise<Verifiable
           note: `返回 HTTP ${status}，请确认仓库/站点是否已设为公开或链接拼写有误。`,
         };
       } catch (err) {
+        const note =
+          err instanceof SafeUrlError && err.code !== "NETWORK_ERROR" && err.code !== "TIMEOUT"
+            ? err.message
+            : "请求超时或无法连接，建议确认链接地址与公开网络可访问性。";
         return {
           url,
           label,
           status: "unreachable",
-          note: `请求超时或无法连接（${err instanceof Error ? err.message : "network error"}），建议确认国内/国际网络可访问性。`,
+          note,
         };
       }
     }),
@@ -2632,12 +2640,19 @@ export async function employerSiteFromPosting(postingUrl: string): Promise<strin
   if (posting.protocol !== "https:" || !/^(www\.)?(remotive|arbeitnow)\.com$/.test(posting.hostname))
     return "";
   try {
-    const res = await fetch(posting, {
-      redirect: "follow",
-      signal: AbortSignal.timeout(5500),
+    const res = await safeFetch(posting.href, {
+      allowedProtocols: ["https:"],
+      allowNonStandardPorts: false,
+      timeoutMs: 5500,
+      maxRedirects: 3,
+      maxBytes: 512_000,
+      truncateBody: true,
       headers: { "User-Agent": USER_AGENT },
     });
-    if (!res.ok) return "";
+    if (!res.ok) {
+      await res.cancel();
+      return "";
+    }
     const html = await res.text();
     for (const script of html.matchAll(
       /<script\b[^>]*type=["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/gi,
@@ -2725,13 +2740,16 @@ export async function resolveCompanyWebsiteUrl(
   // 2. Direct verified domain probe for concise ASCII brand names (e.g. Qonto -> https://qonto.com/)
   const slug = cleanName.toLowerCase().replace(/[^a-z0-9]/g, "");
   if (slug.length >= 3 && slug.length <= 24) {
-    for (const tld of ["com", "ai", "io"]) {
-      const candidate = `https://${slug}.${tld}/`;
-      try {
-        const probe = await fetch(candidate, {
+    const tlds = ["com", "ai", "io"] as const;
+    const probeResults = await Promise.allSettled(
+      tlds.map(async (tld): Promise<string> => {
+        const candidate = `https://${slug}.${tld}/`;
+        const probe = await safeFetch(candidate, {
           method: "HEAD",
-          redirect: "follow",
-          signal: AbortSignal.timeout(2500),
+          allowedProtocols: ["https:"],
+          allowNonStandardPorts: false,
+          timeoutMs: 2500,
+          maxRedirects: 3,
           headers: { "User-Agent": USER_AGENT },
         });
         if (probe.ok || (probe.status >= 300 && probe.status < 400)) {
@@ -2740,8 +2758,12 @@ export async function resolveCompanyWebsiteUrl(
             return `${finalUrl.origin}/`;
           }
         }
-      } catch {
-        // try next TLD
+        return "";
+      }),
+    );
+    for (const result of probeResults) {
+      if (result.status === "fulfilled" && result.value) {
+        return result.value;
       }
     }
   }
@@ -3452,8 +3474,15 @@ async function enrichShortPostingSnippets(offers: RawWebOffer[]): Promise<RawWeb
   await Promise.allSettled(
     toEnrich.map(async (offer) => {
       try {
-        const res = await fetchWithTimeout(`https://r.jina.ai/${offer.sourceUrl}`, 4500);
-        if (!res.ok) return;
+        const validated = await validateSafeUrl(offer.sourceUrl, {
+          allowedProtocols: ["https:"],
+          allowNonStandardPorts: false,
+        });
+        const res = await fetchWithTimeout(`https://r.jina.ai/${validated.url.href}`, 4500);
+        if (!res.ok) {
+          await res.cancel();
+          return;
+        }
         const text = (await res.text())
           .replace(/\s+/g, " ")
           .trim()

@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { appendFile, mkdir, readdir, readFile } from "node:fs/promises";
 import path from "node:path";
-import { cfStoreGet, cfStoreListKeys, cfStorePut } from "@/lib/storage/cf-store";
+import { cfStoreListValues, cfStorePut } from "@/lib/storage/cf-store";
 import { usesR2Storage } from "@/lib/storage/db";
 
 export const ALLOWED_EVENT_NAMES = new Set([
@@ -125,7 +125,21 @@ export async function recordTelemetryEvent(input: {
   }
 }
 
-export async function summarizeTelemetry(days = 7): Promise<{
+export interface TelemetryErrorEntry {
+  ts: number;
+  event: string;
+  meta?: Record<string, string | number | boolean>;
+}
+
+export interface TelemetryFeedbackEntry {
+  ts: number;
+  widHash: string;
+  rating: string;
+  context: string;
+  comment?: string;
+}
+
+export interface TelemetrySummary {
   days: number;
   totalEvents: number;
   uniqueUsers: number;
@@ -145,33 +159,158 @@ export async function summarizeTelemetry(days = 7): Promise<{
   };
   pricingVotes: Record<string, number>;
   referralsByCode: Record<string, number>;
-  recentErrors: Array<{ ts: number; event: string; meta?: Record<string, string | number | boolean> }>;
-  feedbacks: Array<{
-    ts: number;
-    widHash: string;
-    rating: string;
-    context: string;
-    comment?: string;
-  }>;
-}> {
-  const records: TelemetryRecord[] = [];
+  recentErrors: TelemetryErrorEntry[];
+  feedbacks: TelemetryFeedbackEntry[];
+}
+
+const RECENT_ERRORS_LIMIT = 50;
+const FEEDBACKS_LIMIT = 100;
+
+class BoundedTopK<T extends { ts: number }> {
+  private readonly items: T[] = [];
+  private readonly maxSize: number;
+
+  constructor(maxSize: number) {
+    this.maxSize = maxSize;
+  }
+
+  get size(): number {
+    return this.items.length;
+  }
+
+  push(item: T): void {
+    if (this.maxSize <= 0) return;
+    if (this.items.length === this.maxSize && item.ts <= this.items[this.maxSize - 1].ts) {
+      return;
+    }
+
+    let lo = 0;
+    let hi = this.items.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1;
+      if (this.items[mid].ts >= item.ts) {
+        lo = mid + 1;
+      } else {
+        hi = mid;
+      }
+    }
+
+    if (this.items.length === this.maxSize) {
+      this.items.pop();
+    }
+    this.items.splice(lo, 0, item);
+  }
+
+  toArray(): T[] {
+    return this.items.slice();
+  }
+}
+
+export function createTelemetryAggregator(days: number) {
+  let totalEvents = 0;
+  const users = new Set<string>();
+  const authUnlockedUsers = new Set<string>();
+  const workspaceEnteredUsers = new Set<string>();
+  const assistantQuestionShownUsers = new Set<string>();
+  const conversationStartedUsers = new Set<string>();
+  const userRepliedUsers = new Set<string>();
+  const profilePatchCreatedUsers = new Set<string>();
+  const mentoredUsers = new Set<string>();
+  const huntedUsers = new Set<string>();
+  const ahaUsers = new Set<string>();
+  const upgradeUsers = new Set<string>();
+  const pricingVotes: Record<string, number> = {};
+  const referralsByCode: Record<string, number> = {};
+  const eventCounts: Record<string, number> = {};
+  const recentErrors = new BoundedTopK<TelemetryErrorEntry>(RECENT_ERRORS_LIMIT);
+  const feedbacks = new BoundedTopK<TelemetryFeedbackEntry>(FEEDBACKS_LIMIT);
+
+  return {
+    ingest(r: TelemetryRecord): void {
+      totalEvents++;
+      users.add(r.widHash);
+      eventCounts[r.event] = (eventCounts[r.event] ?? 0) + 1;
+      if (r.event === "auth_unlocked") authUnlockedUsers.add(r.widHash);
+      if (r.event === "workspace_entered") workspaceEnteredUsers.add(r.widHash);
+      if (r.event === "assistant_question_shown") assistantQuestionShownUsers.add(r.widHash);
+      if (r.event === "conversation_started") conversationStartedUsers.add(r.widHash);
+      if (r.event === "user_replied") userRepliedUsers.add(r.widHash);
+      if (r.event === "profile_patch_created") profilePatchCreatedUsers.add(r.widHash);
+      if (r.event === "mentor_completed") mentoredUsers.add(r.widHash);
+      if (r.event === "hunt_completed") huntedUsers.add(r.widHash);
+      if (r.event === "resume_exported" || r.event === "outreach_copied") ahaUsers.add(r.widHash);
+      if (r.event === "tier_modal_opened") upgradeUsers.add(r.widHash);
+      if (r.event === "pricing_vote" && typeof r.meta?.price === "string") {
+        pricingVotes[r.meta.price] = (pricingVotes[r.meta.price] ?? 0) + 1;
+      }
+      if (r.event === "referral_attributed" && typeof r.meta?.ref === "string") {
+        referralsByCode[r.meta.ref] = (referralsByCode[r.meta.ref] ?? 0) + 1;
+      }
+      if (r.event.endsWith("_error") || r.event.endsWith("_failed")) {
+        recentErrors.push({ ts: r.ts, event: r.event, meta: r.meta });
+      }
+      if (r.event === "feedback_submitted" && r.feedback) {
+        feedbacks.push({
+          ts: r.ts,
+          widHash: r.widHash,
+          rating: r.feedback.rating,
+          context: r.feedback.context,
+          comment: r.feedback.comment,
+        });
+      }
+    },
+    getBufferSizes(): { recentErrors: number; feedbacks: number } {
+      return {
+        recentErrors: recentErrors.size,
+        feedbacks: feedbacks.size,
+      };
+    },
+    finalize(): TelemetrySummary {
+      return {
+        days,
+        totalEvents,
+        uniqueUsers: users.size,
+        eventCounts,
+        funnel: {
+          visited: users.size,
+          authUnlocked: authUnlockedUsers.size,
+          workspaceEntered: workspaceEnteredUsers.size,
+          assistantQuestionShown: assistantQuestionShownUsers.size,
+          conversationStarted: conversationStartedUsers.size,
+          userReplied: userRepliedUsers.size,
+          profilePatchCreated: profilePatchCreatedUsers.size,
+          mentored: mentoredUsers.size,
+          hunted: huntedUsers.size,
+          ahaAction: ahaUsers.size,
+          openedUpgrade: upgradeUsers.size,
+        },
+        pricingVotes,
+        referralsByCode,
+        recentErrors: recentErrors.toArray(),
+        feedbacks: feedbacks.toArray(),
+      };
+    },
+  };
+}
+
+export async function summarizeTelemetry(days = 7): Promise<TelemetrySummary> {
   const clampedDays = Math.min(30, Math.max(1, Math.floor(days)));
-  const cutoffDate = new Date(Date.now() - (clampedDays - 1) * 24 * 60 * 60 * 1000)
+  const now = Date.now();
+  const cutoffDate = new Date(now - (clampedDays - 1) * 24 * 60 * 60 * 1000)
     .toISOString()
     .slice(0, 10);
+  const aggregator = createTelemetryAggregator(clampedDays);
 
   if (usesR2Storage()) {
     const dates: string[] = [];
     for (let i = 0; i < clampedDays; i++) {
-      dates.push(formatDateKey(Date.now() - i * 24 * 60 * 60 * 1000));
+      dates.push(formatDateKey(now - i * 24 * 60 * 60 * 1000));
     }
     for (const date of dates) {
-      const keys = await cfStoreListKeys(`telemetry/${date}/`, 500);
-      for (const key of keys) {
-        const item = await cfStoreGet(key);
-        if (!item) continue;
+      const items = await cfStoreListValues(`telemetry/${date}/`, 500);
+      for (const item of items) {
         try {
-          records.push(JSON.parse(item.text) as TelemetryRecord);
+          aggregator.ingest(JSON.parse(item.text) as TelemetryRecord);
         } catch {
           // ignore malformed entry
         }
@@ -188,7 +327,7 @@ export async function summarizeTelemetry(days = 7): Promise<{
         for (const line of content.split(/\r?\n/)) {
           if (!line.trim()) continue;
           try {
-            records.push(JSON.parse(line) as TelemetryRecord);
+            aggregator.ingest(JSON.parse(line) as TelemetryRecord);
           } catch {
             // ignore malformed line
           }
@@ -199,90 +338,5 @@ export async function summarizeTelemetry(days = 7): Promise<{
     }
   }
 
-  const users = new Set<string>();
-  const authUnlockedUsers = new Set<string>();
-  const workspaceEnteredUsers = new Set<string>();
-  const assistantQuestionShownUsers = new Set<string>();
-  const conversationStartedUsers = new Set<string>();
-  const userRepliedUsers = new Set<string>();
-  const profilePatchCreatedUsers = new Set<string>();
-  const mentoredUsers = new Set<string>();
-  const huntedUsers = new Set<string>();
-  const ahaUsers = new Set<string>();
-  const upgradeUsers = new Set<string>();
-  const pricingVotes: Record<string, number> = {};
-  const referralsByCode: Record<string, number> = {};
-  const eventCounts: Record<string, number> = {};
-  const recentErrors: Array<{
-    ts: number;
-    event: string;
-    meta?: Record<string, string | number | boolean>;
-  }> = [];
-  const feedbacks: Array<{
-    ts: number;
-    widHash: string;
-    rating: string;
-    context: string;
-    comment?: string;
-  }> = [];
-
-  for (const r of records) {
-    users.add(r.widHash);
-    eventCounts[r.event] = (eventCounts[r.event] ?? 0) + 1;
-    if (r.event === "auth_unlocked") authUnlockedUsers.add(r.widHash);
-    if (r.event === "workspace_entered") workspaceEnteredUsers.add(r.widHash);
-    if (r.event === "assistant_question_shown") assistantQuestionShownUsers.add(r.widHash);
-    if (r.event === "conversation_started") conversationStartedUsers.add(r.widHash);
-    if (r.event === "user_replied") userRepliedUsers.add(r.widHash);
-    if (r.event === "profile_patch_created") profilePatchCreatedUsers.add(r.widHash);
-    if (r.event === "mentor_completed") mentoredUsers.add(r.widHash);
-    if (r.event === "hunt_completed") huntedUsers.add(r.widHash);
-    if (r.event === "resume_exported" || r.event === "outreach_copied") ahaUsers.add(r.widHash);
-    if (r.event === "tier_modal_opened") upgradeUsers.add(r.widHash);
-    if (r.event === "pricing_vote" && typeof r.meta?.price === "string") {
-      pricingVotes[r.meta.price] = (pricingVotes[r.meta.price] ?? 0) + 1;
-    }
-    if (r.event === "referral_attributed" && typeof r.meta?.ref === "string") {
-      referralsByCode[r.meta.ref] = (referralsByCode[r.meta.ref] ?? 0) + 1;
-    }
-    if (r.event.endsWith("_error") || r.event.endsWith("_failed")) {
-      recentErrors.push({ ts: r.ts, event: r.event, meta: r.meta });
-    }
-    if (r.event === "feedback_submitted" && r.feedback) {
-      feedbacks.push({
-        ts: r.ts,
-        widHash: r.widHash,
-        rating: r.feedback.rating,
-        context: r.feedback.context,
-        comment: r.feedback.comment,
-      });
-    }
-  }
-
-  recentErrors.sort((a, b) => b.ts - a.ts);
-  feedbacks.sort((a, b) => b.ts - a.ts);
-
-  return {
-    days: clampedDays,
-    totalEvents: records.length,
-    uniqueUsers: users.size,
-    eventCounts,
-    funnel: {
-      visited: users.size,
-      authUnlocked: authUnlockedUsers.size,
-      workspaceEntered: workspaceEnteredUsers.size,
-      assistantQuestionShown: assistantQuestionShownUsers.size,
-      conversationStarted: conversationStartedUsers.size,
-      userReplied: userRepliedUsers.size,
-      profilePatchCreated: profilePatchCreatedUsers.size,
-      mentored: mentoredUsers.size,
-      hunted: huntedUsers.size,
-      ahaAction: ahaUsers.size,
-      openedUpgrade: upgradeUsers.size,
-    },
-    pricingVotes,
-    referralsByCode,
-    recentErrors: recentErrors.slice(0, 50),
-    feedbacks: feedbacks.slice(0, 100),
-  };
+  return aggregator.finalize();
 }

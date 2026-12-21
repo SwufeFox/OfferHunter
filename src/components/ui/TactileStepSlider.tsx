@@ -2,6 +2,7 @@
 
 import { useRef, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
+import { useMotionPreference } from "@/components/app/MotionPreferenceProvider";
 
 export interface StepSliderOption<T extends string> {
   id: T;
@@ -44,6 +45,7 @@ export function TactileStepSlider<T extends string>({
   onChange,
   compact = false,
 }: TactileStepSliderProps<T>) {
+  const { reducedMotion } = useMotionPreference();
   const trackRef = useRef<HTMLDivElement>(null);
   const [dragging, setDragging] = useState(false);
   const [dragPct, setDragPct] = useState<number | null>(null);
@@ -121,6 +123,7 @@ export function TactileStepSlider<T extends string>({
         aria-valuemax={count - 1}
         aria-valuenow={activeIdx}
         aria-valuetext={current.label}
+        aria-disabled={disabled}
         onKeyDown={(e) => {
           if (disabled) return;
           if (e.key === "ArrowRight" || e.key === "ArrowUp") {
@@ -184,26 +187,41 @@ export function TactileStepSlider<T extends string>({
             }
           >
             {/* Twinkling stardust particles */}
-            {STARDUST.map((star, i) => (
-              <motion.span
-                key={i}
-                aria-hidden
-                style={{
-                  left: star.left,
-                  top: star.top,
-                  width: star.size,
-                  height: star.size,
-                }}
-                animate={{ opacity: [0.3, 1, 0.35], scale: [0.85, 1.25, 0.85] }}
-                transition={{
-                  duration: 2.2,
-                  delay: star.delay,
-                  repeat: Infinity,
-                  ease: "easeInOut",
-                }}
-                className="pointer-events-none absolute rounded-full bg-white shadow-[0_0_4px_rgba(255,255,255,0.9)]"
-              />
-            ))}
+            {STARDUST.map((star, i) =>
+              reducedMotion ? (
+                <span
+                  key={i}
+                  aria-hidden
+                  style={{
+                    left: star.left,
+                    top: star.top,
+                    width: star.size,
+                    height: star.size,
+                    opacity: 0.65,
+                  }}
+                  className="pointer-events-none absolute rounded-full bg-white shadow-[0_0_4px_rgba(255,255,255,0.9)]"
+                />
+              ) : (
+                <motion.span
+                  key={i}
+                  aria-hidden
+                  style={{
+                    left: star.left,
+                    top: star.top,
+                    width: star.size,
+                    height: star.size,
+                  }}
+                  animate={{ opacity: [0.3, 1, 0.35], scale: [0.85, 1.25, 0.85] }}
+                  transition={{
+                    duration: 2.2,
+                    delay: star.delay,
+                    repeat: Infinity,
+                    ease: "easeInOut",
+                  }}
+                  className="pointer-events-none absolute rounded-full bg-white shadow-[0_0_4px_rgba(255,255,255,0.9)]"
+                />
+              ),
+            )}
           </motion.div>
         </div>
 
@@ -235,8 +253,9 @@ export function TactileStepSlider<T extends string>({
               key={opt.id}
               type="button"
               disabled={disabled}
+              aria-pressed={isCurrent}
               onClick={() => onChange(opt.id)}
-              className={`rounded-md px-1.5 py-0.5 text-[10.5px] transition-colors ${
+              className={`compact-target rounded-md px-1.5 py-0.5 text-[10.5px] transition-colors ${
                 isCurrent
                   ? "font-semibold text-[#5b4ce6]"
                   : "text-[var(--md-sys-color-on-surface-variant)]/80"

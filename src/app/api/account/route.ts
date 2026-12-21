@@ -6,18 +6,26 @@ import {
   buildGuestTierCookie,
   getAccountById,
   loginAccount,
+  normalizeEmail,
   readAccountCookie,
   readEffectiveTier,
   registerAccount,
   toPublicAccount,
   updateAccountTier,
   verifyTierUpgradeCode,
+  type AccountRecord,
 } from "@/lib/security/accounts";
+import {
+  getRateLimitKeys,
+  isInviteGateEnabled,
+  isRequestAuthenticated,
+} from "@/lib/security/access";
 import { getBetaBudgetSnapshot } from "@/lib/security/beta-budget";
 import { checkRateLimit, peekRateLimitCount } from "@/lib/security/rate-limit";
 import {
   claimReferralAttribution,
   getOrCreateReferralStats,
+  sanitizeRefCode,
   toPublicReferralSummary,
 } from "@/lib/security/referrals";
 import {
@@ -32,12 +40,28 @@ const TIER_RANK: Record<UserTier, number> = { free: 0, pro: 1, ultra: 2 };
 
 export const runtime = "nodejs";
 
-async function buildAccountPayload(req: Request, overrideTier?: UserTier) {
+function buildInviteGateDeniedResponse() {
+  return NextResponse.json(
+    { error: "当前处于内测阶段，请先输入邀请码解锁。", code: "AUTH_REQUIRED" },
+    { status: 401, headers: { "Cache-Control": "private, no-store" } },
+  );
+}
+
+async function buildAccountPayload(
+  req: Request,
+  overrideTier?: UserTier,
+  overrideAccount?: AccountRecord | null,
+) {
   const acctCookie = readAccountCookie(req.headers);
   const guestSession = resolveWorkspaceSession(req.headers);
   const ip = getClientIp(req.headers);
 
-  let account = acctCookie ? await getAccountById(acctCookie.accountId) : null;
+  let account =
+    overrideAccount !== undefined
+      ? overrideAccount
+      : acctCookie
+        ? await getAccountById(acctCookie.accountId)
+        : null;
   if (account && overrideTier) {
     account = { ...account, tier: overrideTier };
   }
@@ -45,76 +69,72 @@ async function buildAccountPayload(req: Request, overrideTier?: UserTier) {
   const tier: UserTier = overrideTier ?? account?.tier ?? readEffectiveTier(req.headers);
   const tierConfig = getTierConfig(tier);
 
-  const usedToday = peekRateLimitCount(`ai:day:${workspaceId}`, 24 * 60 * 60 * 1000);
-  const used10m = peekRateLimitCount(`ai:short:${ip}:${workspaceId}`, 10 * 60 * 1000);
-  const [betaBudget, referralStats] = await Promise.all([
+  const { shortKey, dailyKey } = getRateLimitKeys("ai", {
+    ip,
+    accountId: account?.id ?? null,
+  });
+  const [usedToday, used10m, betaBudget, referralStats] = await Promise.all([
+    peekRateLimitCount(dailyKey, 24 * 60 * 60 * 1000),
+    peekRateLimitCount(shortKey, 10 * 60 * 1000),
     getBetaBudgetSnapshot(),
-    getOrCreateReferralStats(workspaceId).catch(() => null),
+    account
+      ? getOrCreateReferralStats(account.workspaceId, {
+          accountId: account.id,
+          clientIp: ip,
+        }).catch(() => null)
+      : Promise.resolve(null),
   ]);
   const referral = referralStats ? toPublicReferralSummary(referralStats) : undefined;
-  let effectiveTier = tier;
-  let autoUpgradedTier: UserTier | null = null;
-  if (
-    !overrideTier &&
-    referral?.unlockedTier &&
-    TIER_RANK[referral.unlockedTier] > TIER_RANK[effectiveTier]
-  ) {
-    effectiveTier = referral.unlockedTier;
-    autoUpgradedTier = referral.unlockedTier;
-  }
-  const effectiveTierConfig = getTierConfig(effectiveTier);
 
   return {
     account: account ? toPublicAccount(account) : null,
-    tier: effectiveTier,
-    tierConfig: effectiveTierConfig,
+    tier,
+    tierConfig,
     usage: {
       usedToday,
-      dailyLimit: effectiveTierConfig.aiPerDay,
+      dailyLimit: tierConfig.aiPerDay,
       used10m,
-      limit10m: effectiveTierConfig.aiPer10m,
+      limit10m: tierConfig.aiPer10m,
     },
     betaBudget,
     referral,
     canSwitchTier: allowSelfTierSwitch(),
     allTiers: TIER_CONFIGS,
-    _autoUpgradedTier: autoUpgradedTier,
   };
 }
 
 export async function GET(req: Request) {
+  if (isInviteGateEnabled() && !isRequestAuthenticated(req.headers)) {
+    return buildInviteGateDeniedResponse();
+  }
   const guestSession = resolveWorkspaceSession(req.headers);
   const workspaceCookie = buildWorkspaceCookieHeader(guestSession, req.headers);
-  const { _autoUpgradedTier, ...payload } = await buildAccountPayload(req);
+  const payload = await buildAccountPayload(req);
   const res = NextResponse.json(payload, {
     headers: { "Cache-Control": "private, no-store", Vary: "Cookie" },
   });
   if (workspaceCookie) res.headers.append("Set-Cookie", workspaceCookie);
-  if (_autoUpgradedTier) {
-    const acctCookie = readAccountCookie(req.headers);
-    if (acctCookie) {
-      const updated = await updateAccountTier(acctCookie.accountId, _autoUpgradedTier).catch(() => null);
-      if (updated) {
-        res.headers.append("Set-Cookie", buildAccountSessionCookie(updated, req.headers));
-      } else {
-        res.headers.append("Set-Cookie", buildGuestTierCookie(_autoUpgradedTier, req.headers));
-      }
-    } else {
-      res.headers.append("Set-Cookie", buildGuestTierCookie(_autoUpgradedTier, req.headers));
-    }
-    void recordTelemetryEvent({
-      workspaceId: payload.account?.id ?? guestSession.workspaceId,
-      event: "referral_reward_claimed",
-      meta: { tier: _autoUpgradedTier, invitedCount: payload.referral?.invitedCount ?? 0 },
-    });
-  }
   return res;
 }
 
 export async function POST(req: Request) {
+  if (isInviteGateEnabled() && !isRequestAuthenticated(req.headers)) {
+    return NextResponse.json(
+      { error: "当前处于内测阶段，请先输入邀请码解锁。", code: "AUTH_REQUIRED" },
+      { status: 401, headers: { "Cache-Control": "private, no-store" } },
+    );
+  }
+
   const ip = getClientIp(req.headers);
   const body = (await req.json().catch(() => ({}))) as {
-    action?: "register" | "login" | "logout" | "switch_tier" | "redeem_code" | "claim_referral";
+    action?:
+      | "register"
+      | "login"
+      | "logout"
+      | "switch_tier"
+      | "redeem_code"
+      | "claim_referral"
+      | "claim_referral_reward";
     email?: string;
     password?: string;
     name?: string;
@@ -124,14 +144,24 @@ export async function POST(req: Request) {
     channel?: string;
   };
 
+  const acctCookie = readAccountCookie(req.headers);
   const guestSession = resolveWorkspaceSession(req.headers);
+  const workspaceCookie = buildWorkspaceCookieHeader(guestSession, req.headers);
   const currentTier = readEffectiveTier(req.headers);
 
+  if (
+    (body.action === "claim_referral" || body.action === "claim_referral_reward") &&
+    isInviteGateEnabled() &&
+    !isRequestAuthenticated(req.headers)
+  ) {
+    return buildInviteGateDeniedResponse();
+  }
+
   // Never block logout or tier upgrades behind tight IP rate limits (e.g. campus NAT WiFi).
-  // Scope brute-force protection specifically to password login / registration / code redemption.
+  // Scope brute-force protection specifically to password login / registration / code redemption / referrals.
   if (body.action === "login" || body.action === "register") {
-    const emailBucket = (body.email ?? "").trim().toLowerCase().slice(0, 80) || "anon";
-    const rl = checkRateLimit(`acct:${body.action}:${ip}:${emailBucket}`, 15, 5 * 60 * 1000);
+    const emailBucket = normalizeEmail(body.email ?? "").slice(0, 80) || "anon";
+    const rl = await checkRateLimit(`acct:${body.action}:${ip}:${emailBucket}`, 15, 5 * 60 * 1000);
     if (!rl.allowed) {
       return NextResponse.json(
         { error: `该账号尝试次数过多，请 ${rl.retryAfterSec} 秒后再试。` },
@@ -139,10 +169,35 @@ export async function POST(req: Request) {
       );
     }
   } else if (body.action === "redeem_code") {
-    const rl = checkRateLimit(`acct:redeem:${ip}:${guestSession.workspaceId}`, 20, 10 * 60 * 1000);
+    const targetId = acctCookie ? `acct:${acctCookie.accountId}` : "guest";
+    const rl = await checkRateLimit(`acct:redeem:${ip}:${targetId}`, 20, 10 * 60 * 1000);
     if (!rl.allowed) {
       return NextResponse.json(
         { error: `兑换尝试过于频繁，请 ${rl.retryAfterSec} 秒后再试。` },
+        { status: 429, headers: { "Retry-After": String(rl.retryAfterSec) } },
+      );
+    }
+  } else if (body.action === "claim_referral") {
+    const ipRl = await checkRateLimit(`acct:referral:ip:${ip}`, 5, 10 * 60 * 1000);
+    if (!ipRl.allowed) {
+      return NextResponse.json(
+        { error: `邀请码核验过于频繁，请 ${ipRl.retryAfterSec} 秒后再试。` },
+        { status: 429, headers: { "Retry-After": String(ipRl.retryAfterSec) } },
+      );
+    }
+    const refBucket = sanitizeRefCode(body.refCode).toLowerCase() || "empty";
+    const refRl = await checkRateLimit(`acct:referral:code:${refBucket}`, 10, 10 * 60 * 1000);
+    if (!refRl.allowed) {
+      return NextResponse.json(
+        { error: `该邀请码当前请求过多，请 ${refRl.retryAfterSec} 秒后再试。` },
+        { status: 429, headers: { "Retry-After": String(refRl.retryAfterSec) } },
+      );
+    }
+  } else if (body.action === "claim_referral_reward") {
+    const rl = await checkRateLimit(`acct:referral_reward:ip:${ip}`, 10, 10 * 60 * 1000);
+    if (!rl.allowed) {
+      return NextResponse.json(
+        { error: `奖励领取尝试过于频繁，请 ${rl.retryAfterSec} 秒后再试。` },
         { status: 429, headers: { "Retry-After": String(rl.retryAfterSec) } },
       );
     }
@@ -159,7 +214,7 @@ export async function POST(req: Request) {
     if (!result.ok) {
       return NextResponse.json({ error: result.error }, { status: 400 });
     }
-    const payload = await buildAccountPayload(req, result.account.tier);
+    const payload = await buildAccountPayload(req, result.account.tier, result.account);
     const res = NextResponse.json(
       { ...payload, account: toPublicAccount(result.account) },
       { headers: { "Cache-Control": "private, no-store" } },
@@ -176,24 +231,10 @@ export async function POST(req: Request) {
     if (!result.ok) {
       return NextResponse.json({ error: result.error }, { status: 401 });
     }
-    const tierConfig = getTierConfig(result.account.tier);
-    const usedToday = peekRateLimitCount(`ai:day:${result.account.workspaceId}`, 24 * 60 * 60 * 1000);
-    const used10m = peekRateLimitCount(`ai:short:${ip}:${result.account.workspaceId}`, 10 * 60 * 1000);
-    const betaBudget = await getBetaBudgetSnapshot();
+    const payload = await buildAccountPayload(req, result.account.tier, result.account);
     const res = NextResponse.json(
       {
-        account: toPublicAccount(result.account),
-        tier: result.account.tier,
-        tierConfig,
-        usage: {
-          usedToday,
-          dailyLimit: tierConfig.aiPerDay,
-          used10m,
-          limit10m: tierConfig.aiPer10m,
-        },
-        betaBudget,
-        canSwitchTier: allowSelfTierSwitch(),
-        allTiers: TIER_CONFIGS,
+        ...payload,
         workspaceChanged: result.account.workspaceId !== guestSession.workspaceId,
       },
       { headers: { "Cache-Control": "private, no-store" } },
@@ -221,7 +262,6 @@ export async function POST(req: Request) {
     if (!isValidTier(body.tier)) {
       return NextResponse.json({ error: "无效的会员等级。" }, { status: 400 });
     }
-    const acctCookie = readAccountCookie(req.headers);
     let updatedAccount = null;
     if (acctCookie) {
       try {
@@ -232,6 +272,7 @@ export async function POST(req: Request) {
     }
     const payload = await buildAccountPayload(req, body.tier);
     const res = NextResponse.json(payload, { headers: { "Cache-Control": "private, no-store" } });
+    if (workspaceCookie) res.headers.append("Set-Cookie", workspaceCookie);
     if (updatedAccount) {
       res.headers.append("Set-Cookie", buildAccountSessionCookie(updatedAccount, req.headers));
     } else if (!acctCookie) {
@@ -248,7 +289,6 @@ export async function POST(req: Request) {
     if (!unlockedTier) {
       return NextResponse.json({ error: "兑换码无效或已过期。" }, { status: 400 });
     }
-    const acctCookie = readAccountCookie(req.headers);
     let updatedAccount = null;
     if (acctCookie) {
       try {
@@ -259,6 +299,7 @@ export async function POST(req: Request) {
     }
     const payload = await buildAccountPayload(req, unlockedTier);
     const res = NextResponse.json(payload, { headers: { "Cache-Control": "private, no-store" } });
+    if (workspaceCookie) res.headers.append("Set-Cookie", workspaceCookie);
     if (updatedAccount) {
       res.headers.append("Set-Cookie", buildAccountSessionCookie(updatedAccount, req.headers));
     } else {
@@ -269,15 +310,24 @@ export async function POST(req: Request) {
 
   if (body.action === "claim_referral") {
     const acctCookie = readAccountCookie(req.headers);
-    const workspaceId = acctCookie?.workspaceId ?? guestSession.workspaceId;
+    const account = acctCookie ? await getAccountById(acctCookie.accountId) : null;
+    if (!account) {
+      return NextResponse.json(
+        { error: "请先注册并登录账号后再完成邀请绑定。", code: "ACCOUNT_REQUIRED" },
+        { status: 401, headers: { "Cache-Control": "private, no-store" } },
+      );
+    }
     const result = await claimReferralAttribution({
-      inviteeWorkspaceId: workspaceId,
+      inviteeAccountId: account.id,
+      inviteeWorkspaceId: account.workspaceId,
+      inviteeEmail: account.email,
+      inviteeIp: ip,
       refCode: body.refCode ?? "",
       channel: body.channel,
     });
     if (result.attributed) {
       void recordTelemetryEvent({
-        workspaceId,
+        workspaceId: account.workspaceId,
         event: "referral_attributed",
         meta: {
           ref: result.refCode,
@@ -285,7 +335,58 @@ export async function POST(req: Request) {
         },
       });
     }
-    return NextResponse.json(result, { headers: { "Cache-Control": "private, no-store" } });
+    const status =
+      result.reason === "self_referral" ||
+      result.reason === "same_ip_cooldown" ||
+      result.reason === "ip_cooldown"
+        ? 403
+        : 200;
+    return NextResponse.json(result, {
+      status,
+      headers: { "Cache-Control": "private, no-store" },
+    });
+  }
+
+  if (body.action === "claim_referral_reward") {
+    const acctCookie = readAccountCookie(req.headers);
+    const account = acctCookie ? await getAccountById(acctCookie.accountId) : null;
+    if (!account) {
+      return NextResponse.json(
+        { error: "请先注册并登录账号后再领取邀请奖励。", code: "ACCOUNT_REQUIRED" },
+        { status: 401, headers: { "Cache-Control": "private, no-store" } },
+      );
+    }
+
+    const referralStats = await getOrCreateReferralStats(account.workspaceId, {
+      accountId: account.id,
+      clientIp: ip,
+    });
+    const summary = toPublicReferralSummary(referralStats);
+    if (!summary.unlockedTier || TIER_RANK[summary.unlockedTier] <= TIER_RANK[account.tier]) {
+      return NextResponse.json(
+        { error: "当前暂无可领取的邀请升级奖励。" },
+        { status: 400, headers: { "Cache-Control": "private, no-store" } },
+      );
+    }
+
+    const updatedAccount = await updateAccountTier(account.id, summary.unlockedTier);
+    if (!updatedAccount) {
+      return NextResponse.json(
+        { error: "账号状态更新失败，请稍后重试。" },
+        { status: 500, headers: { "Cache-Control": "private, no-store" } },
+      );
+    }
+
+    void recordTelemetryEvent({
+      workspaceId: updatedAccount.id,
+      event: "referral_reward_claimed",
+      meta: { tier: updatedAccount.tier, invitedCount: summary.invitedCount },
+    });
+
+    const payload = await buildAccountPayload(req, updatedAccount.tier, updatedAccount);
+    const res = NextResponse.json(payload, { headers: { "Cache-Control": "private, no-store" } });
+    res.headers.append("Set-Cookie", buildAccountSessionCookie(updatedAccount, req.headers));
+    return res;
   }
 
   return NextResponse.json({ error: "不支持的操作。" }, { status: 400 });

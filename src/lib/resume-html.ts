@@ -25,21 +25,28 @@ function formatInlineHtml(text: string): string {
   return escapeHtml(stripMetaNoise(text))
     .replace(
       /\[([^\]]+)\]\((https?:\/\/[^)]+)\)/g,
-      `<a href="$2" target="_blank" rel="noreferrer">$1</a>`,
+      `<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>`,
     )
     .replace(/\*\*(.+?)\*\*/g, `<strong>$1</strong>`);
 }
 
 export function sanitizeResumeCss(raw: string): string {
-  return raw
-    .replace(/<\/style/gi, "")
-    .replace(/<script[\s\S]*?<\/script>/gi, "")
-    .replace(/@import\b[^;]*;?/gi, "")
-    .replace(/expression\s*\(/gi, "")
-    .replace(/javascript\s*:/gi, "")
-    .replace(/url\s*\(\s*(['"]?)\s*(?!data:image\/)[^)]*\)/gi, "none")
-    .trim()
-    .slice(0, 14_000);
+  let css = raw;
+  let prev: string;
+  do {
+    prev = css;
+    css = css
+      .replace(/<script[\s\S]*?<\/script>/gi, "")
+      .replace(/<\/?style[^>]*>/gi, "")
+      .replace(/</g, "")
+      .replace(/>/g, " ")
+      .replace(/@import\b[^;]*;?/gi, "")
+      .replace(/expression\s*\(/gi, "")
+      .replace(/javascript\s*:/gi, "")
+      .replace(/url\s*\(\s*(?!['"]?\s*data:image\/)[^)]*\)/gi, "none");
+  } while (css !== prev);
+
+  return css.trim().slice(0, 14_000);
 }
 
 export const DEFAULT_RESUME_CSS = `
@@ -189,6 +196,37 @@ html, body {
   background: #f8fafc;
   color: #475569;
   font-size: 9.4pt;
+}
+@media (max-width: 480px) {
+  .resume-sheet {
+    padding: 16px 14px;
+  }
+  .resume-header {
+    flex-wrap: wrap;
+    gap: 12px;
+  }
+  .resume-name {
+    font-size: 17pt;
+    overflow-wrap: anywhere;
+  }
+  .resume-avatar {
+    width: 56px;
+    height: 70px;
+  }
+  .resume-meta,
+  .resume-meta a,
+  .bullet-row,
+  .bullet-row a,
+  .resume-para,
+  .resume-quote,
+  .exp-title,
+  .exp-context {
+    overflow-wrap: anywhere;
+    word-break: break-word;
+  }
+}
+@media print {
+  .resume-sheet { max-width: none; padding: 0; }
 }
 `;
 
@@ -404,6 +442,7 @@ export function buildResumeDocumentHtml(
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data: blob:;" />
   <title>${escapeHtml(options.title || "OfferHunt 定制简历")}</title>
   <style>${css}</style>
 </head>

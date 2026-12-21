@@ -1,4 +1,3 @@
-import { createHash } from "node:crypto";
 import { getCloudflareContext } from "@opennextjs/cloudflare";
 
 interface D1PreparedStatement {
@@ -12,9 +11,23 @@ interface D1DatabaseLike {
   prepare(query: string): D1PreparedStatement;
 }
 
+interface R2ObjectLike {
+  httpEtag?: string;
+  etag?: string;
+}
+
+interface R2ObjectBodyLike extends R2ObjectLike {
+  text(): Promise<string>;
+}
+
 interface R2BucketLike {
-  get(key: string): Promise<{ text(): Promise<string>; httpEtag?: string; etag?: string } | null>;
-  head(key: string): Promise<{ httpEtag?: string; etag?: string } | null>;
+  get(
+    key: string,
+    options?: {
+      onlyIf?: { etagMatches?: string; etagDoesNotMatch?: string };
+    },
+  ): Promise<R2ObjectBodyLike | R2ObjectLike | null>;
+  head(key: string): Promise<R2ObjectLike | null>;
   put(
     key: string,
     value: string,
@@ -22,7 +35,7 @@ interface R2BucketLike {
       onlyIf?: { etagMatches?: string; etagDoesNotMatch?: string };
       httpMetadata?: { contentType?: string };
     },
-  ): Promise<{ httpEtag?: string; etag?: string } | null>;
+  ): Promise<R2ObjectLike | null>;
   delete(key: string): Promise<void>;
   list(options?: { prefix?: string; limit?: number }): Promise<{ objects: Array<{ key: string }> }>;
 }
@@ -31,6 +44,15 @@ interface CfEnvBindings {
   STORE_DB?: D1DatabaseLike;
   STORE_BUCKET?: R2BucketLike;
   OFFERHUNT_STORAGE?: string;
+}
+
+export function getCloudRequestContext(): object | null {
+  try {
+    const ctx = getCloudflareContext();
+    return ctx && typeof ctx === "object" ? ctx : null;
+  } catch {
+    return null;
+  }
 }
 
 function getCfEnv(): CfEnvBindings {
@@ -57,9 +79,25 @@ export function usesCloudStorage(): boolean {
   return getCloudStorageMode() !== "local";
 }
 
-function computeEtag(value: string): string {
-  return createHash("sha256").update(value).digest("hex").slice(0, 24);
+let lastRevisionMs = 0;
+let revisionCounter = 0;
+
+export function createRevisionToken(): string {
+  const now = Date.now();
+  if (now > lastRevisionMs) {
+    lastRevisionMs = now;
+    revisionCounter = 0;
+  } else {
+    revisionCounter += 1;
+  }
+  const randomSuffix = globalThis.crypto.randomUUID().replace(/-/g, "").slice(0, 12);
+  return `${lastRevisionMs.toString(36)}-${revisionCounter.toString(36)}-${randomSuffix}`;
 }
+
+export type CloudConditionalGetResult =
+  | { status: "missing" }
+  | { status: "unchanged"; etag: string }
+  | { status: "changed"; text: string; etag: string };
 
 export async function cfStoreGet(key: string): Promise<{ text: string; etag: string } | null> {
   const mode = getCloudStorageMode();
@@ -77,12 +115,47 @@ export async function cfStoreGet(key: string): Promise<{ text: string; etag: str
   if (mode === "r2") {
     if (!env.STORE_BUCKET) throw new Error("STORE_BUCKET R2 绑定缺失");
     const obj = await env.STORE_BUCKET.get(key);
-    if (!obj) return null;
+    if (!obj || !("text" in obj) || typeof obj.text !== "function") return null;
     const text = await obj.text();
-    return { text, etag: obj.httpEtag ?? obj.etag ?? computeEtag(text) };
+    return { text, etag: obj.httpEtag ?? obj.etag ?? createRevisionToken() };
   }
 
   return null;
+}
+
+export async function cfStoreGetIfChanged(
+  key: string,
+  knownEtag: string,
+): Promise<CloudConditionalGetResult> {
+  const mode = getCloudStorageMode();
+  const env = getCfEnv();
+
+  if (mode === "d1") {
+    if (!env.STORE_DB) throw new Error("STORE_DB D1 绑定缺失");
+    const row = await env.STORE_DB.prepare(
+      "SELECT etag, CASE WHEN etag = ? THEN NULL ELSE value END AS value FROM kv_blobs WHERE key = ?",
+    )
+      .bind(knownEtag, key)
+      .first<{ etag: string; value: string | null }>();
+    if (!row) return { status: "missing" };
+    if (row.value === null) return { status: "unchanged", etag: row.etag };
+    return { status: "changed", text: row.value, etag: row.etag };
+  }
+
+  if (mode === "r2") {
+    if (!env.STORE_BUCKET) throw new Error("STORE_BUCKET R2 绑定缺失");
+    const obj = await env.STORE_BUCKET.get(key, {
+      onlyIf: { etagDoesNotMatch: knownEtag },
+    });
+    if (!obj) return { status: "missing" };
+    if (!("text" in obj) || typeof obj.text !== "function") {
+      return { status: "unchanged", etag: obj.httpEtag ?? obj.etag ?? knownEtag };
+    }
+    const text = await obj.text();
+    return { status: "changed", text, etag: obj.httpEtag ?? obj.etag ?? createRevisionToken() };
+  }
+
+  return { status: "missing" };
 }
 
 export async function cfStoreHead(key: string): Promise<string | null> {
@@ -113,7 +186,7 @@ export async function cfStorePut(
 ): Promise<string | null> {
   const mode = getCloudStorageMode();
   const env = getCfEnv();
-  const nextEtag = computeEtag(value);
+  const nextEtag = createRevisionToken();
 
   if (mode === "d1") {
     if (!env.STORE_DB) throw new Error("STORE_DB D1 绑定缺失");
@@ -194,6 +267,55 @@ export async function cfStoreListKeys(prefix: string, limit = 500): Promise<stri
     if (!env.STORE_BUCKET) throw new Error("STORE_BUCKET R2 绑定缺失");
     const listed = await env.STORE_BUCKET.list({ prefix, limit });
     return listed.objects.map((o) => o.key);
+  }
+
+  return [];
+}
+
+const R2_LIST_VALUES_CONCURRENCY = 6;
+
+export async function cfStoreListValues(
+  prefix: string,
+  limit = 500,
+): Promise<Array<{ key: string; text: string }>> {
+  if (limit <= 0) return [];
+  const mode = getCloudStorageMode();
+  const env = getCfEnv();
+
+  if (mode === "d1") {
+    if (!env.STORE_DB) throw new Error("STORE_DB D1 绑定缺失");
+    const res = await env.STORE_DB.prepare(
+      "SELECT key, value FROM kv_blobs WHERE key >= ? AND key < ? ORDER BY key ASC LIMIT ?",
+    )
+      .bind(prefix, `${prefix}\uffff`, limit)
+      .all<{ key: string; value: string }>();
+    return (res.results ?? []).map((r) => ({ key: r.key, text: r.value }));
+  }
+
+  if (mode === "r2") {
+    if (!env.STORE_BUCKET) throw new Error("STORE_BUCKET R2 绑定缺失");
+    const bucket = env.STORE_BUCKET;
+    const listed = await bucket.list({ prefix, limit });
+    const keys = listed.objects.map((o) => o.key);
+    if (keys.length === 0) return [];
+
+    const results: Array<{ key: string; text: string } | null> = new Array(keys.length).fill(null);
+    let nextIndex = 0;
+    const workerCount = Math.min(R2_LIST_VALUES_CONCURRENCY, keys.length);
+
+    async function worker(): Promise<void> {
+      while (nextIndex < keys.length) {
+        const idx = nextIndex++;
+        const key = keys[idx];
+        const obj = await bucket.get(key);
+        if (!obj || !("text" in obj) || typeof obj.text !== "function") continue;
+        const text = await obj.text();
+        results[idx] = { key, text };
+      }
+    }
+
+    await Promise.all(Array.from({ length: workerCount }, () => worker()));
+    return results.filter((item): item is { key: string; text: string } => item !== null);
   }
 
   return [];

@@ -1,4 +1,4 @@
-import { createHmac, timingSafeEqual } from "node:crypto";
+import { createHmac } from "node:crypto";
 import {
   buildCookieString,
   buildWorkspaceCookieHeader,
@@ -13,6 +13,7 @@ import {
 import { readAccountCookie, readEffectiveTier } from "./accounts";
 import { recordBetaAiCall } from "./beta-budget";
 import { checkRateLimit } from "./rate-limit";
+import { deriveSigningKey, safeEqual } from "./signing-secret";
 import { getTierConfig, type TierConfig, type UserTier } from "./tiers";
 
 export const AUTH_COOKIE_NAME = "oh_auth";
@@ -31,24 +32,10 @@ export function isInviteGateEnabled(): boolean {
   return getConfiguredInviteCodes().length > 0;
 }
 
-function getSigningSecret(): string {
-  return (
-    process.env.OFFERHUNT_AUTH_SECRET?.trim() ||
-    process.env.OPENAI_API_KEY?.trim() ||
-    getConfiguredInviteCodes().join("|") ||
-    "offerhunt-local-dev"
-  );
-}
-
 function signInviteCode(code: string): string {
-  return createHmac("sha256", getSigningSecret()).update(`invite:${code}`).digest("base64url");
-}
-
-function safeEqual(a: string, b: string): boolean {
-  const bufA = Buffer.from(a);
-  const bufB = Buffer.from(b);
-  if (bufA.length !== bufB.length) return false;
-  return timingSafeEqual(bufA, bufB);
+  return createHmac("sha256", deriveSigningKey("oh_auth"))
+    .update(`invite:${code}`)
+    .digest("base64url");
 }
 
 export function verifyInviteCode(input: string): string | null {
@@ -153,10 +140,21 @@ function getRateLimits(
   };
 }
 
-export function guardApiRequest(
+export function getRateLimitKeys(
+  profile: RateLimitProfile,
+  identity: { ip: string; accountId: string | null },
+): { shortKey: string; dailyKey: string } {
+  const principal = identity.accountId ? `acct:${identity.accountId}` : `ip:${identity.ip}`;
+  return {
+    shortKey: `${profile}:short:${principal}`,
+    dailyKey: `${profile}:day:${principal}`,
+  };
+}
+
+export async function guardApiRequest(
   req: Request,
   options: { rateLimit?: RateLimitProfile; requireAuth?: boolean } = {},
-): GuardResult | GuardError {
+): Promise<GuardResult | GuardError> {
   const acct = readAccountCookie(req.headers);
   const guestSession = resolveWorkspaceSession(req.headers);
   const workspaceId = acct?.workspaceId ?? guestSession.workspaceId;
@@ -185,11 +183,11 @@ export function guardApiRequest(
 
   if (options.rateLimit) {
     const cfg = getRateLimits(options.rateLimit, tierConfig);
-    const shortCheck = checkRateLimit(
-      `${options.rateLimit}:short:${ip}:${workspaceId}`,
-      cfg.shortLimit,
-      cfg.shortWindowMs,
-    );
+    const { shortKey, dailyKey } = getRateLimitKeys(options.rateLimit, {
+      ip,
+      accountId: acct?.accountId ?? null,
+    });
+    const shortCheck = await checkRateLimit(shortKey, cfg.shortLimit, cfg.shortWindowMs);
     if (!shortCheck.allowed) {
       const upgradeHint =
         tier === "free"
@@ -218,11 +216,7 @@ export function guardApiRequest(
     }
 
     if (cfg.dailyLimit) {
-      const dailyCheck = checkRateLimit(
-        `${options.rateLimit}:day:${workspaceId}`,
-        cfg.dailyLimit,
-        24 * 60 * 60 * 1000,
-      );
+      const dailyCheck = await checkRateLimit(dailyKey, cfg.dailyLimit, 24 * 60 * 60 * 1000);
       if (!dailyCheck.allowed) {
         const upgradeHint =
           tier !== "ultra" ? `升级 ${tier === "free" ? "Pro / Ultra" : "Ultra"} 即可解锁更高每日配额。` : "";

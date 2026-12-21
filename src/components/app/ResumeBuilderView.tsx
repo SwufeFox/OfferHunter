@@ -1,6 +1,6 @@
 "use client";
 
-import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
+import { memo, type ReactNode, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import {
   AlertCircle,
@@ -21,8 +21,12 @@ import {
   UserCircle2,
   UserX,
 } from "lucide-react";
+import { useMotionPreference } from "@/components/app/MotionPreferenceProvider";
 import { ResumeEvidence } from "@/components/app/ResumeEvidence";
+import { ResumePreviewFrame } from "@/components/app/ResumePreviewFrame";
 import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
+import { FormField } from "@/components/ui/FormField";
+import { useAnnounce } from "@/components/ui/LiveAnnouncer";
 import { TactileStepSlider, type StepSliderOption } from "@/components/ui/TactileStepSlider";
 import { hydrateAvatarHtml, resolveMaterialImageUrl } from "@/lib/avatar-placeholder";
 import { useAvatarPreviewUrl } from "@/lib/client/use-avatar-preview-url";
@@ -340,11 +344,114 @@ function buildPrintableResumeHtml(
 </html>`;
 }
 
+function renderOutlineLine(
+  raw: string,
+  idx: number,
+  t: (typeof THEMES)[VisualTheme],
+): ReactNode {
+  const line = raw.trim();
+  if (!line) return <div key={idx} className="h-1.5" />;
+
+  if (line.startsWith("# ") && !line.startsWith("##")) {
+    return (
+      <h1
+        key={idx}
+        className={`text-2xl font-bold tracking-tight text-[var(--md-sys-color-on-surface)] ${t.headingClass}`}
+      >
+        {line.slice(2)}
+      </h1>
+    );
+  }
+
+  if (line.startsWith("## ")) {
+    return (
+      <h2
+        key={idx}
+        style={{ color: t.accent, borderColor: t.accent }}
+        className={`mt-5 border-b-2 pb-1 text-base font-bold ${t.headingClass}`}
+      >
+        {line.slice(3)}
+      </h2>
+    );
+  }
+
+  if (line.startsWith("### ")) {
+    return (
+      <h3
+        key={idx}
+        style={{ borderLeftColor: t.accent }}
+        className="mt-3.5 rounded-r-md border-l-[3px] bg-[var(--md-sys-color-surface-container-low)] px-2.5 py-1 text-[13px] font-semibold text-[var(--md-sys-color-on-surface)]"
+      >
+        {line.slice(4)}
+      </h3>
+    );
+  }
+
+  if (line.startsWith("#### ")) {
+    return (
+      <h4 key={idx} style={{ color: t.accent }} className="mt-2.5 text-[13.5px] font-bold">
+        {line.slice(5)}
+      </h4>
+    );
+  }
+
+  if (line.startsWith("> ")) {
+    return (
+      <blockquote
+        key={idx}
+        style={{ borderLeftColor: t.accent }}
+        className="my-2 border-l-2 bg-[var(--md-sys-color-surface-container-low)]/60 py-1.5 pl-3 pr-2 text-[13px] text-[var(--md-sys-color-on-surface-variant)]"
+      >
+        {renderInlineRichText(line.slice(2), t.accent)}
+      </blockquote>
+    );
+  }
+
+  if (/^(?:-\s+|\*\s+)亮点[:：]/.test(line)) {
+    return (
+      <p key={idx} style={{ color: t.accent }} className="font-semibold">
+        {renderInlineRichText(line.replace(/^(?:-\s+|\*\s+)/, ""), t.accent)}
+      </p>
+    );
+  }
+
+  if (/^(?:-\s+|\*\s+)/.test(line)) {
+    const content = line.replace(/^(?:-\s+|\*\s+)/, "");
+    const boldMatch = content.match(/^\*\*(.+?)\*\*[:：]?\s*(.*)$/);
+    if (boldMatch) {
+      return (
+        <div key={idx} className="flex items-start gap-2 pl-2">
+          <span className="mt-2 h-1 w-1 shrink-0 rounded-full bg-[var(--md-sys-color-on-surface-variant)]/50" />
+          <p>
+            <strong style={{ color: t.accent }}>{boldMatch[1]}</strong>
+            {boldMatch[2] ? <> · {renderInlineRichText(boldMatch[2], t.accent)}</> : null}
+          </p>
+        </div>
+      );
+    }
+    return (
+      <div
+        key={idx}
+        className="flex items-start gap-2 pl-2 text-[var(--md-sys-color-on-surface-variant)]"
+      >
+        <span className="mt-2 h-1 w-1 shrink-0 rounded-full bg-[var(--md-sys-color-on-surface-variant)]/50" />
+        <p>{renderInlineRichText(content, t.accent)}</p>
+      </div>
+    );
+  }
+
+  return (
+    <p key={idx} className="text-[var(--md-sys-color-on-surface-variant)]">
+      {renderInlineRichText(line, t.accent)}
+    </p>
+  );
+}
+
 /**
  * Renders the live streaming or user-edited Markdown outline directly as crisp, styled HTML DOM
  * so the user watches every heading, highlight, and STAR bullet materialize live.
  */
-function LiveHtmlOutline({
+const LiveHtmlOutline = memo(function LiveHtmlOutline({
   markdown,
   theme,
   streaming,
@@ -358,7 +465,41 @@ function LiveHtmlOutline({
   avatarUrl?: string;
 }) {
   const t = THEMES[theme];
-  const lines = markdown.split(/\r?\n/);
+  const lineCacheRef = useRef<{
+    theme: VisualTheme;
+    rawLines: string[];
+    nodes: ReactNode[];
+  }>({ theme, rawLines: [], nodes: [] });
+
+  const renderedLines = useMemo(() => {
+    const cache = lineCacheRef.current;
+    if (cache.theme !== theme) {
+      cache.theme = theme;
+      cache.rawLines = [];
+      cache.nodes = [];
+    }
+
+    const lines = markdown.split(/\r?\n/);
+    const completedCount = Math.max(0, lines.length - 1);
+    const nextNodes: ReactNode[] = new Array(lines.length);
+
+    for (let idx = 0; idx < lines.length; idx++) {
+      const raw = lines[idx]!;
+      if (
+        idx < completedCount &&
+        idx < cache.rawLines.length &&
+        cache.rawLines[idx] === raw
+      ) {
+        nextNodes[idx] = cache.nodes[idx];
+      } else {
+        nextNodes[idx] = renderOutlineLine(raw, idx, t);
+      }
+    }
+
+    cache.rawLines = lines.slice(0, completedCount);
+    cache.nodes = nextNodes.slice(0, completedCount);
+    return nextNodes;
+  }, [markdown, theme, t]);
 
   return (
     <article
@@ -374,104 +515,7 @@ function LiveHtmlOutline({
         />
       )}
       <div className="space-y-1.5 text-[13.5px] leading-relaxed [overflow-wrap:anywhere]">
-        {lines.map((raw, idx) => {
-          const line = raw.trim();
-          if (!line) return <div key={idx} className="h-1.5" />;
-
-          if (line.startsWith("# ") && !line.startsWith("##")) {
-            return (
-              <h1
-                key={idx}
-                className={`text-2xl font-bold tracking-tight text-[var(--md-sys-color-on-surface)] ${t.headingClass}`}
-              >
-                {line.slice(2)}
-              </h1>
-            );
-          }
-
-          if (line.startsWith("## ")) {
-            return (
-              <h2
-                key={idx}
-                style={{ color: t.accent, borderColor: t.accent }}
-                className={`mt-5 border-b-2 pb-1 text-base font-bold ${t.headingClass}`}
-              >
-                {line.slice(3)}
-              </h2>
-            );
-          }
-
-          if (line.startsWith("### ")) {
-            return (
-              <h3
-                key={idx}
-                style={{ borderLeftColor: t.accent }}
-                className="mt-3.5 rounded-r-md border-l-[3px] bg-[var(--md-sys-color-surface-container-low)] px-2.5 py-1 text-[13px] font-semibold text-[var(--md-sys-color-on-surface)]"
-              >
-                {line.slice(4)}
-              </h3>
-            );
-          }
-
-          if (line.startsWith("#### ")) {
-            return (
-              <h4 key={idx} style={{ color: t.accent }} className="mt-2.5 text-[13.5px] font-bold">
-                {line.slice(5)}
-              </h4>
-            );
-          }
-
-          if (line.startsWith("> ")) {
-            return (
-              <blockquote
-                key={idx}
-                style={{ borderLeftColor: t.accent }}
-                className="my-2 border-l-2 bg-[var(--md-sys-color-surface-container-low)]/60 py-1.5 pl-3 pr-2 text-[13px] text-[var(--md-sys-color-on-surface-variant)]"
-              >
-                {renderInlineRichText(line.slice(2), t.accent)}
-              </blockquote>
-            );
-          }
-
-          if (/^(?:-\s+|\*\s+)亮点[:：]/.test(line)) {
-            return (
-              <p key={idx} style={{ color: t.accent }} className="font-semibold">
-                {renderInlineRichText(line.replace(/^(?:-\s+|\*\s+)/, ""), t.accent)}
-              </p>
-            );
-          }
-
-          if (/^(?:-\s+|\*\s+)/.test(line)) {
-            const content = line.replace(/^(?:-\s+|\*\s+)/, "");
-            const boldMatch = content.match(/^\*\*(.+?)\*\*[:：]?\s*(.*)$/);
-            if (boldMatch) {
-              return (
-                <div key={idx} className="flex items-start gap-2 pl-2">
-                  <span className="mt-2 h-1 w-1 shrink-0 rounded-full bg-[var(--md-sys-color-on-surface-variant)]/50" />
-                  <p>
-                    <strong style={{ color: t.accent }}>{boldMatch[1]}</strong>
-                    {boldMatch[2] ? <> · {renderInlineRichText(boldMatch[2], t.accent)}</> : null}
-                  </p>
-                </div>
-              );
-            }
-            return (
-              <div
-                key={idx}
-                className="flex items-start gap-2 pl-2 text-[var(--md-sys-color-on-surface-variant)]"
-              >
-                <span className="mt-2 h-1 w-1 shrink-0 rounded-full bg-[var(--md-sys-color-on-surface-variant)]/50" />
-                <p>{renderInlineRichText(content, t.accent)}</p>
-              </div>
-            );
-          }
-
-          return (
-            <p key={idx} className="text-[var(--md-sys-color-on-surface-variant)]">
-              {renderInlineRichText(line, t.accent)}
-            </p>
-          );
-        })}
+        {renderedLines}
 
         {streaming && (
           <span
@@ -482,7 +526,7 @@ function LiveHtmlOutline({
       </div>
     </article>
   );
-}
+});
 
 const GENERATION_STAGES = [
   { minSec: 0, title: "筛选经历", desc: "挑选与目标岗位最相关的项目…" },
@@ -498,6 +542,7 @@ function M3WavyProgress({
   progress: number;
   color: string;
 }) {
+  const { reducedMotion } = useMotionPreference();
   const pct = Math.max(8, Math.min(96, progress));
   // Build a seamless repeating sine wave path spanning 0..1200 (wavelength = 28px, amplitude = 3.2px)
   const wavelength = 28;
@@ -513,27 +558,50 @@ function M3WavyProgress({
   }
 
   return (
-    <div className="relative flex h-4 w-full items-center" role="progressbar" aria-valuenow={Math.round(pct)} aria-valuemin={0} aria-valuemax={100}>
+    <div
+      className="relative flex h-4 w-full items-center"
+      role="progressbar"
+      aria-label="简历生成进度"
+      aria-valuenow={Math.round(pct)}
+      aria-valuemin={0}
+      aria-valuemax={100}
+    >
       {/* Active wavy portion */}
       <div
         className="relative h-4 shrink-0 overflow-hidden transition-[width] duration-500 ease-out"
         style={{ width: `${pct}%` }}
       >
-        <motion.svg
-          viewBox="0 0 1200 14"
-          preserveAspectRatio="none"
-          className="h-4 w-[1200px] max-w-none"
-          animate={{ x: [0, -wavelength] }}
-          transition={{ duration: 0.9, repeat: Infinity, ease: "linear" }}
-        >
-          <path
-            d={waveD}
-            fill="none"
-            stroke={color}
-            strokeWidth="3.5"
-            strokeLinecap="round"
-          />
-        </motion.svg>
+        {reducedMotion ? (
+          <svg
+            viewBox="0 0 1200 14"
+            preserveAspectRatio="none"
+            className="h-4 w-[1200px] max-w-none"
+          >
+            <path
+              d={waveD}
+              fill="none"
+              stroke={color}
+              strokeWidth="3.5"
+              strokeLinecap="round"
+            />
+          </svg>
+        ) : (
+          <motion.svg
+            viewBox="0 0 1200 14"
+            preserveAspectRatio="none"
+            className="h-4 w-[1200px] max-w-none"
+            animate={{ x: [0, -wavelength] }}
+            transition={{ duration: 0.9, repeat: Infinity, ease: "linear" }}
+          >
+            <path
+              d={waveD}
+              fill="none"
+              stroke={color}
+              strokeWidth="3.5"
+              strokeLinecap="round"
+            />
+          </motion.svg>
+        )}
       </div>
 
       {/* M3 Expressive gap + flat inactive track + end stop dot */}
@@ -562,6 +630,7 @@ function GeneratingResumeCanvas({
   theme: VisualTheme;
   experienceTitles: string[];
 }) {
+  const { reducedMotion } = useMotionPreference();
   const t = THEMES[theme];
   const stageIdx = GENERATION_STAGES.reduce(
     (acc, stage, idx) => (elapsedSec >= stage.minSec ? idx : acc),
@@ -570,20 +639,30 @@ function GeneratingResumeCanvas({
   const current = GENERATION_STAGES[stageIdx]!;
   // Smoothly approach 92% as elapsedSec increases
   const progressPct = Math.min(92, 18 + elapsedSec * 6.5);
+  const pulseClass = reducedMotion ? "" : "animate-pulse";
 
   return (
     <div className="mx-auto min-h-[560px] w-full max-w-[780px] rounded-[20px] border border-[var(--md-sys-color-outline-variant)]/70 bg-white px-6 py-8 shadow-xs sm:px-10">
       {/* Live stage header */}
       <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl bg-[var(--md-sys-color-surface-container-low)] px-4 py-3.5">
         <div className="flex items-center gap-3">
-          <motion.span
-            className="relative flex size-9 shrink-0 items-center justify-center rounded-full text-white"
-            style={{ backgroundColor: t.accent }}
-            animate={{ scale: [1, 1.07, 1] }}
-            transition={{ duration: 1.8, repeat: Infinity, ease: "easeInOut" }}
-          >
-            <Sparkles className="size-4" />
-          </motion.span>
+          {reducedMotion ? (
+            <span
+              className="relative flex size-9 shrink-0 items-center justify-center rounded-full text-white"
+              style={{ backgroundColor: t.accent }}
+            >
+              <Sparkles className="size-4" />
+            </span>
+          ) : (
+            <motion.span
+              className="relative flex size-9 shrink-0 items-center justify-center rounded-full text-white"
+              style={{ backgroundColor: t.accent }}
+              animate={{ scale: [1, 1.07, 1] }}
+              transition={{ duration: 1.8, repeat: Infinity, ease: "easeInOut" }}
+            >
+              <Sparkles className="size-4" />
+            </motion.span>
+          )}
           <div className="min-w-0">
             <AnimatePresence mode="wait" initial={false}>
               <motion.div
@@ -623,7 +702,7 @@ function GeneratingResumeCanvas({
                     ? "font-semibold text-[#1f1f1f]"
                     : done
                       ? "text-[#444746]"
-                      : "text-[#444746]/55"
+                      : "text-[var(--app-color-text-muted)]"
                 }`}
               >
                 {s.title}
@@ -637,7 +716,7 @@ function GeneratingResumeCanvas({
       <div className="mt-8 space-y-6">
         <div className="space-y-2.5 border-b border-[var(--md-sys-color-outline-variant)]/50 pb-5">
           <div className="flex items-center gap-3">
-            <div className="h-6 w-32 animate-pulse rounded-md bg-[var(--md-sys-color-surface-container)]" />
+            <div className={`h-6 w-32 ${pulseClass} rounded-md bg-[var(--md-sys-color-surface-container)]`} />
             <span
               className="rounded-full px-2.5 py-0.5 text-[11px] font-medium"
               style={{
@@ -648,8 +727,8 @@ function GeneratingResumeCanvas({
               {targetRole}
             </span>
           </div>
-          <div className="h-3.5 w-3/4 animate-pulse rounded bg-[var(--md-sys-color-surface-container-low)]" />
-          <div className="h-3 w-1/2 animate-pulse rounded bg-[var(--md-sys-color-surface-container-low)]" />
+          <div className={`h-3.5 w-3/4 ${pulseClass} rounded bg-[var(--md-sys-color-surface-container-low)]`} />
+          <div className={`h-3 w-1/2 ${pulseClass} rounded bg-[var(--md-sys-color-surface-container-low)]`} />
         </div>
 
         <div className="space-y-5">
@@ -662,12 +741,12 @@ function GeneratingResumeCanvas({
                 <span className="text-xs font-medium text-[var(--md-sys-color-on-surface-variant)]">
                   {title}
                 </span>
-                <div className="h-3 w-20 animate-pulse rounded bg-[var(--md-sys-color-surface-container-low)]" />
+                <div className={`h-3 w-20 ${pulseClass} rounded bg-[var(--md-sys-color-surface-container-low)]`} />
               </div>
               <div className="space-y-1.5 pl-2">
-                <div className="h-3 w-11/12 animate-pulse rounded bg-[var(--md-sys-color-surface-container-low)]" />
-                <div className="h-3 w-4/5 animate-pulse rounded bg-[var(--md-sys-color-surface-container-low)]" />
-                <div className="h-3 w-2/3 animate-pulse rounded bg-[var(--md-sys-color-surface-container-low)]" />
+                <div className={`h-3 w-11/12 ${pulseClass} rounded bg-[var(--md-sys-color-surface-container-low)]`} />
+                <div className={`h-3 w-4/5 ${pulseClass} rounded bg-[var(--md-sys-color-surface-container-low)]`} />
+                <div className={`h-3 w-2/3 ${pulseClass} rounded bg-[var(--md-sys-color-surface-container-low)]`} />
               </div>
             </div>
           ))}
@@ -686,6 +765,7 @@ function DesigningOverlay({
   prompt: string;
   aiStages: string[];
 }) {
+  const { reducedMotion } = useMotionPreference();
   const activeStage = aiStages.at(-1) || `正在构思「${prompt || "定制"}」视觉方案…`;
   const progressPct = Math.min(94, 18 + aiStages.length * 18 + elapsedSec * 3.5);
 
@@ -698,12 +778,14 @@ function DesigningOverlay({
       className="absolute inset-0 z-20 flex items-center justify-center overflow-hidden rounded-[20px] bg-white/65 backdrop-blur-[4px]"
     >
       {/* Subtle sweeping shimmer light across the resume sheet */}
-      <motion.div
-        aria-hidden
-        className="pointer-events-none absolute inset-y-0 w-1/2 -skew-x-12 bg-gradient-to-r from-transparent via-[#6366f1]/12 to-transparent"
-        animate={{ x: ["-120%", "260%"] }}
-        transition={{ duration: 2.1, repeat: Infinity, ease: "easeInOut" }}
-      />
+      {!reducedMotion && (
+        <motion.div
+          aria-hidden
+          className="pointer-events-none absolute inset-y-0 w-1/2 -skew-x-12 bg-gradient-to-r from-transparent via-[#6366f1]/12 to-transparent"
+          animate={{ x: ["-120%", "260%"] }}
+          transition={{ duration: 2.1, repeat: Infinity, ease: "easeInOut" }}
+        />
+      )}
 
       <motion.div
         initial={{ scale: 0.96, y: 8 }}
@@ -714,13 +796,19 @@ function DesigningOverlay({
       >
         <div className="flex items-center justify-between gap-2">
           <div className="flex min-w-0 items-center gap-2.5">
-            <motion.span
-              className="flex size-8 shrink-0 items-center justify-center rounded-full bg-gradient-to-tr from-[#2563eb] via-[#6366f1] to-[#a855f7] text-white shadow-xs"
-              animate={{ rotate: [0, 12, -10, 0], scale: [1, 1.08, 1] }}
-              transition={{ duration: 2, repeat: Infinity, ease: "easeInOut" }}
-            >
-              <Palette className="size-4" />
-            </motion.span>
+            {reducedMotion ? (
+              <span className="flex size-8 shrink-0 items-center justify-center rounded-full bg-gradient-to-tr from-[#2563eb] via-[#6366f1] to-[#a855f7] text-white shadow-xs">
+                <Palette className="size-4" />
+              </span>
+            ) : (
+              <motion.span
+                className="flex size-8 shrink-0 items-center justify-center rounded-full bg-gradient-to-tr from-[#2563eb] via-[#6366f1] to-[#a855f7] text-white shadow-xs"
+                animate={{ rotate: [0, 12, -10, 0], scale: [1, 1.08, 1] }}
+                transition={{ duration: 2, repeat: Infinity, ease: "easeInOut" }}
+              >
+                <Palette className="size-4" />
+              </motion.span>
+            )}
             <AnimatePresence mode="wait" initial={false}>
               <motion.div
                 key={activeStage}
@@ -752,7 +840,7 @@ function DesigningOverlay({
               <li
                 key={`${st}-${i}`}
                 className={`flex items-center gap-1.5 truncate ${
-                  i === arr.length - 1 ? "font-medium text-[#1f1f1f]" : "opacity-65"
+                  i === arr.length - 1 ? "font-medium text-[#1f1f1f]" : "text-[var(--app-color-text-muted)]"
                 }`}
               >
                 <span className="size-1.5 shrink-0 rounded-full bg-[#5b4ce6]" />
@@ -810,6 +898,12 @@ export function ResumeBuilderView({
   const editor = useRef<HTMLTextAreaElement>(null);
   const iframeRef = useRef<HTMLIFrameElement>(null);
   const abortRef = useRef<AbortController | null>(null);
+  const streamRafRef = useRef<number | null>(null);
+  const streamBufferRef = useRef("");
+  const aiEditRafRef = useRef<number | null>(null);
+  const pendingAiEditRef = useRef<{ id: string; markdown: string } | null>(null);
+  const previewTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const lastAiPreviewFlushRef = useRef<number>(0);
   const [editedById, setEditedById] = useState<Record<string, string>>({});
   const [copied, setCopied] = useState(false);
   const [pendingDeleteId, setPendingDeleteId] = useState<string | null>(null);
@@ -817,14 +911,27 @@ export function ResumeBuilderView({
   const [visualPrompt, setVisualPrompt] = useState("");
   const [boldness, setBoldness] = useState<DesignBoldness>("balanced");
   const [showVisualPanel, setShowVisualPanel] = useState(false);
+  const visualPanelId = useId();
   const [designing, setDesigning] = useState(false);
   const [designElapsedSec, setDesignElapsedSec] = useState(0);
   const [designStages, setDesignStages] = useState<string[]>([]);
   const [designError, setDesignError] = useState<string | null>(null);
+  const designErrorId = useId();
   const [savingEdit, setSavingEdit] = useState(false);
   const [aiEditPrompt, setAiEditPrompt] = useState("");
   const [aiEditing, setAiEditing] = useState(false);
   const [aiEditError, setAiEditError] = useState<string | null>(null);
+  const aiEditErrorId = useId();
+  const announcePolite = useAnnounce("polite");
+  const announceAssertive = useAnnounce("assertive");
+  const prevErrorRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    if (!prevErrorRef.current && error) {
+      announceAssertive(error);
+    }
+    prevErrorRef.current = error;
+  }, [error, announceAssertive]);
 
   const AI_EDIT_PRESETS = [
     { label: "精简到一页", prompt: "在不丢失核心亮点的前提下，把全文精简压缩到标准单页 A4 最佳篇幅，去掉冗余措辞。" },
@@ -833,6 +940,38 @@ export function ResumeBuilderView({
     { label: "转为英文版", prompt: "将整份简历润色为地道、简洁的硅谷技术简历英文版，保持事实与分工 100% 一致。" },
   ] as const;
 
+  const cancelStreamRaf = useCallback(() => {
+    if (streamRafRef.current !== null) {
+      cancelAnimationFrame(streamRafRef.current);
+      streamRafRef.current = null;
+    }
+  }, []);
+
+  const cancelAiEditRaf = useCallback(() => {
+    if (aiEditRafRef.current !== null) {
+      cancelAnimationFrame(aiEditRafRef.current);
+      aiEditRafRef.current = null;
+    }
+    pendingAiEditRef.current = null;
+  }, []);
+
+  const clearPreviewTimer = useCallback(() => {
+    if (previewTimerRef.current !== null) {
+      clearTimeout(previewTimerRef.current);
+      previewTimerRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      cancelStreamRaf();
+      cancelAiEditRaf();
+      clearPreviewTimer();
+      abortRef.current?.abort();
+      abortRef.current = null;
+    };
+  }, [cancelStreamRaf, cancelAiEditRaf, clearPreviewTimer]);
+
   async function handleAiEdit(customInstruction?: string) {
     if (!selected || aiEditing) return;
     const instruction = (customInstruction ?? aiEditPrompt).trim();
@@ -840,6 +979,7 @@ export function ResumeBuilderView({
     const targetId = selected.id;
     setAiEditing(true);
     setAiEditError(null);
+    lastAiPreviewFlushRef.current = 0;
     try {
       const res = await fetch("/api/edit-resume", {
         method: "POST",
@@ -905,7 +1045,16 @@ export function ResumeBuilderView({
                   .replace(/^```(?:markdown|md)?\s*/i, "")
                   .replace(/```$/i, "");
                 if (cleaned.trim()) {
-                  setEditedById((prev) => ({ ...prev, [targetId]: cleaned }));
+                  pendingAiEditRef.current = { id: targetId, markdown: cleaned };
+                  if (aiEditRafRef.current === null) {
+                    aiEditRafRef.current = requestAnimationFrame(() => {
+                      aiEditRafRef.current = null;
+                      const pending = pendingAiEditRef.current;
+                      if (pending) {
+                        setEditedById((prev) => ({ ...prev, [pending.id]: pending.markdown }));
+                      }
+                    });
+                  }
                 }
               } else if (
                 currentEvent === "done" &&
@@ -913,6 +1062,7 @@ export function ResumeBuilderView({
                 typeof payload.updatedAt === "number"
               ) {
                 completed = true;
+                cancelAiEditRaf();
                 const patchResult: StoreMutationResult = {
                   patch: payload.patch,
                   updatedAt: payload.updatedAt,
@@ -935,6 +1085,7 @@ export function ResumeBuilderView({
       }
 
       if (!completed) {
+        cancelAiEditRaf();
         setEditedById((prev) => {
           const next = { ...prev };
           delete next[targetId];
@@ -942,8 +1093,10 @@ export function ResumeBuilderView({
         });
       }
     } catch {
+      cancelAiEditRaf();
       setAiEditError("网络中断，AI 精修失败。");
     } finally {
+      cancelAiEditRaf();
       setAiEditing(false);
     }
   }
@@ -951,6 +1104,7 @@ export function ResumeBuilderView({
   async function commitEditedMarkdown(recordId: string, nextMd: string) {
     if (savingEdit) return;
     setSavingEdit(true);
+    announcePolite("正在保存简历修改");
     try {
       const res = await fetch("/api/store", {
         method: "POST",
@@ -965,6 +1119,7 @@ export function ResumeBuilderView({
           delete next[recordId];
           return next;
         });
+        announcePolite("简历修改已保存");
       }
     } finally {
       setSavingEdit(false);
@@ -1019,6 +1174,73 @@ export function ResumeBuilderView({
       ? (editedById[selected.id] ?? selected.markdown)
       : "";
 
+  const activeMarkdownRef = useRef(activeMarkdown);
+  activeMarkdownRef.current = activeMarkdown;
+
+  const [previewMarkdown, setPreviewMarkdown] = useState(activeMarkdown);
+  const prevFlushContextRef = useRef({
+    selectedId: selected?.id ?? null,
+    isEditing,
+    aiEditing,
+    streaming,
+    showAvatar,
+  });
+
+  useEffect(() => {
+    const prev = prevFlushContextRef.current;
+    const currentSelectedId = selected?.id ?? null;
+    const contextChanged =
+      prev.selectedId !== currentSelectedId ||
+      (prev.isEditing && !isEditing) ||
+      (prev.aiEditing && !aiEditing) ||
+      (prev.streaming && !streaming) ||
+      prev.showAvatar !== showAvatar;
+
+    prevFlushContextRef.current = {
+      selectedId: currentSelectedId,
+      isEditing,
+      aiEditing,
+      streaming,
+      showAvatar,
+    };
+
+    if (streaming) {
+      clearPreviewTimer();
+      return;
+    }
+
+    if (!isEditing || contextChanged) {
+      clearPreviewTimer();
+      setPreviewMarkdown(activeMarkdown);
+      return;
+    }
+
+    if (aiEditing) {
+      const now = Date.now();
+      const elapsed = now - lastAiPreviewFlushRef.current;
+      if (elapsed >= 250) {
+        clearPreviewTimer();
+        lastAiPreviewFlushRef.current = now;
+        setPreviewMarkdown(activeMarkdown);
+      } else if (previewTimerRef.current === null) {
+        previewTimerRef.current = setTimeout(() => {
+          previewTimerRef.current = null;
+          lastAiPreviewFlushRef.current = Date.now();
+          setPreviewMarkdown(activeMarkdownRef.current);
+        }, 250 - elapsed);
+      }
+      return;
+    }
+
+    clearPreviewTimer();
+    previewTimerRef.current = setTimeout(() => {
+      previewTimerRef.current = null;
+      setPreviewMarkdown(activeMarkdown);
+    }, 200);
+
+    return clearPreviewTimer;
+  }, [activeMarkdown, selected?.id, isEditing, aiEditing, streaming, showAvatar, clearPreviewTimer]);
+
   const hasData = Boolean(
     store.profile.name ||
       store.profile.experiences.length ||
@@ -1026,16 +1248,19 @@ export function ResumeBuilderView({
       store.materials.some((m) => m.enabled),
   );
 
+  const isWaitingForFirstToken = streaming && !liveMarkdown.trim();
+
   useEffect(() => {
-    if (!streaming) {
+    if (!isWaitingForFirstToken) {
       setElapsedSec(0);
       return;
     }
     const timer = setInterval(() => setElapsedSec((s) => s + 1), 1000);
     return () => clearInterval(timer);
-  }, [streaming]);
+  }, [isWaitingForFirstToken]);
 
   function handleStopBuild() {
+    cancelStreamRaf();
     abortRef.current?.abort();
     abortRef.current = null;
     trackEvent("resume_aborted");
@@ -1044,6 +1269,8 @@ export function ResumeBuilderView({
   async function handleBuild() {
     const controller = new AbortController();
     abortRef.current = controller;
+    cancelStreamRaf();
+    streamBufferRef.current = "";
     setStreaming(true);
     setLiveMarkdown("");
     setError(null);
@@ -1085,8 +1312,15 @@ export function ResumeBuilderView({
           if (!dataStr) continue;
           const parsed = JSON.parse(dataStr);
           if (evName === "delta" && parsed.text) {
-            setLiveMarkdown((prev) => prev + parsed.text);
+            streamBufferRef.current += parsed.text;
+            if (streamRafRef.current === null) {
+              streamRafRef.current = requestAnimationFrame(() => {
+                streamRafRef.current = null;
+                setLiveMarkdown(streamBufferRef.current);
+              });
+            }
           } else if (evName === "result") {
+            cancelStreamRaf();
             if (parsed.patch && typeof parsed.updatedAt === "number") {
               onStoreUpdated((prev) =>
                 applyStoreMutation(prev, {
@@ -1106,6 +1340,7 @@ export function ResumeBuilderView({
         setError("流式连接中断");
       }
     } finally {
+      cancelStreamRaf();
       if (abortRef.current === controller) abortRef.current = null;
       setStreaming(false);
     }
@@ -1120,21 +1355,30 @@ export function ResumeBuilderView({
     return () => clearInterval(timer);
   }, [designing]);
 
+  const resolveResumeDocHtml = useCallback(
+    (markdown: string) => {
+      if (!markdown.trim()) return "";
+      const markdownModified = Boolean(selected && markdown !== selected.markdown);
+      // Preserve exact HTML when imported from 投递 or already rendered, unless user edited markdown or applied customCss
+      if (!markdownModified && selected?.html && !selected.customCss && showAvatar) {
+        return selected.html;
+      }
+      return buildResumeDocumentHtml(markdown, {
+        title: selected ? `${selected.targetRole} - 定制简历` : "OfferHunt 定制简历",
+        avatarUrl: effectiveAvatarUrl,
+        customCss: selected?.customCss,
+      });
+    },
+    [selected, effectiveAvatarUrl, showAvatar],
+  );
+
   const rawResumeDocHtml = useMemo(() => {
-    if (!activeMarkdown.trim()) return "";
-    // Preserve exact HTML when imported from 投递 or already rendered, unless user edited markdown or applied customCss
-    if (!isModified && selected?.html && !selected.customCss && showAvatar) {
-      return selected.html;
-    }
-    return buildResumeDocumentHtml(activeMarkdown, {
-      title: selected ? `${selected.targetRole} - 定制简历` : "OfferHunt 定制简历",
-      avatarUrl: effectiveAvatarUrl,
-      customCss: selected?.customCss,
-    });
-  }, [activeMarkdown, selected, effectiveAvatarUrl, isModified, showAvatar]);
+    if (streaming) return "";
+    return resolveResumeDocHtml(previewMarkdown);
+  }, [streaming, previewMarkdown, resolveResumeDocHtml]);
 
   const liveResumeDocHtml = useMemo(
-    () => hydrateAvatarHtml(rawResumeDocHtml, avatarPreviewUrl),
+    () => (rawResumeDocHtml ? hydrateAvatarHtml(rawResumeDocHtml, avatarPreviewUrl) : ""),
     [rawResumeDocHtml, avatarPreviewUrl],
   );
 
@@ -1203,18 +1447,68 @@ export function ResumeBuilderView({
   function exportPdf() {
     if (!activeMarkdown.trim()) return;
     trackEvent("resume_exported", { format: "pdf", customCss: Boolean(selected?.customCss) });
+    const isPreviewUpToDate = previewMarkdown === activeMarkdown;
     const frameWin = iframeRef.current?.contentWindow;
-    if (frameWin && viewMode === "outline" && !streaming) {
+    if (isPreviewUpToDate && frameWin && viewMode === "outline" && !streaming) {
       frameWin.focus();
       frameWin.print();
       return;
     }
-    const printWin = window.open("", "_blank", "width=860,height=1020");
-    if (!printWin) return;
-    printWin.document.write(hydrateAvatarHtml(rawResumeDocHtml, effectiveAvatarUrl));
-    printWin.document.close();
-    printWin.focus();
-    setTimeout(() => printWin.print(), 250);
+    const rawHtmlToPrint =
+      isPreviewUpToDate && rawResumeDocHtml
+        ? rawResumeDocHtml
+        : resolveResumeDocHtml(activeMarkdown);
+    const tempFrame = document.createElement("iframe");
+    tempFrame.setAttribute("sandbox", "allow-same-origin allow-modals");
+    tempFrame.setAttribute("aria-hidden", "true");
+    tempFrame.tabIndex = -1;
+    tempFrame.style.position = "fixed";
+    tempFrame.style.width = "0";
+    tempFrame.style.height = "0";
+    tempFrame.style.border = "0";
+    tempFrame.style.opacity = "0";
+    tempFrame.style.pointerEvents = "none";
+
+    let cleaned = false;
+    let loadTimeoutId: number | undefined;
+    let fallbackTimeoutId: number | undefined;
+
+    const cleanup = () => {
+      if (cleaned) return;
+      cleaned = true;
+      if (loadTimeoutId !== undefined) window.clearTimeout(loadTimeoutId);
+      if (fallbackTimeoutId !== undefined) window.clearTimeout(fallbackTimeoutId);
+      tempFrame.remove();
+    };
+
+    loadTimeoutId = window.setTimeout(cleanup, 10_000);
+
+    tempFrame.addEventListener(
+      "load",
+      () => {
+        if (loadTimeoutId !== undefined) {
+          window.clearTimeout(loadTimeoutId);
+          loadTimeoutId = undefined;
+        }
+        const printWin = tempFrame.contentWindow;
+        if (!printWin) {
+          cleanup();
+          return;
+        }
+        printWin.addEventListener("afterprint", cleanup, { once: true });
+        fallbackTimeoutId = window.setTimeout(cleanup, 60_000);
+        try {
+          printWin.focus();
+          printWin.print();
+        } catch {
+          cleanup();
+        }
+      },
+      { once: true },
+    );
+
+    document.body.appendChild(tempFrame);
+    tempFrame.srcdoc = hydrateAvatarHtml(rawHtmlToPrint, effectiveAvatarUrl);
   }
 
   async function handleDelete(id: string) {
@@ -1245,26 +1539,34 @@ export function ResumeBuilderView({
   return (
     <div className="space-y-3">
       <div className="rounded-[18px] bg-white p-3">
-        <div className="flex flex-wrap items-center gap-2.5 sm:gap-3">
-          <input
-            name="role"
-            aria-label="目标岗位"
-            value={targetRole}
-            disabled={streaming}
-            onChange={(e) => setRoleInput(e.target.value)}
-            placeholder="目标岗位，如前端开发实习生…"
-            className="min-w-0 basis-full rounded-xl bg-[var(--md-sys-color-surface-container-low)] px-3.5 py-2.5 text-sm text-[var(--md-sys-color-on-surface)] transition-colors focus:bg-white disabled:opacity-60 sm:basis-64 sm:px-4"
-          />
-          <textarea
-            name="requirements"
-            aria-label="岗位要求（选填）"
-            rows={1}
-            value={targetJd}
-            disabled={streaming}
-            onChange={(e) => setTargetJd(e.target.value)}
-            placeholder="选填：粘贴招聘原文或关键词…"
-            className="max-h-32 min-w-0 basis-full resize-none rounded-xl bg-[var(--md-sys-color-surface-container-low)] px-3.5 py-2.5 text-sm text-[var(--md-sys-color-on-surface)] transition-colors [field-sizing:content] focus:bg-white disabled:opacity-60 sm:flex-1 sm:basis-56 sm:px-4"
-          />
+        <div className="flex flex-wrap items-end gap-2.5 sm:gap-3">
+          <FormField label="目标岗位" className="min-w-0 basis-full sm:basis-64">
+            {(controlProps) => (
+              <input
+                {...controlProps}
+                name="role"
+                value={targetRole}
+                disabled={streaming}
+                onChange={(e) => setRoleInput(e.target.value)}
+                placeholder="如前端开发实习生…"
+                className="w-full rounded-xl bg-[var(--md-sys-color-surface-container-low)] px-3.5 py-2.5 text-sm text-[var(--md-sys-color-on-surface)] transition-colors focus:bg-white focus:ring-1 focus:ring-[var(--md-sys-color-primary)]/45 disabled:opacity-60 sm:px-4"
+              />
+            )}
+          </FormField>
+          <FormField label="岗位要求（选填）" className="min-w-0 basis-full sm:flex-1 sm:basis-56">
+            {(controlProps) => (
+              <textarea
+                {...controlProps}
+                name="requirements"
+                rows={1}
+                value={targetJd}
+                disabled={streaming}
+                onChange={(e) => setTargetJd(e.target.value)}
+                placeholder="粘贴招聘原文或关键词…"
+                className="max-h-32 w-full resize-none rounded-xl bg-[var(--md-sys-color-surface-container-low)] px-3.5 py-2.5 text-sm text-[var(--md-sys-color-on-surface)] transition-colors [field-sizing:content] focus:bg-white focus:ring-1 focus:ring-[var(--md-sys-color-primary)]/45 disabled:opacity-60 sm:px-4"
+              />
+            )}
+          </FormField>
           {hasData ? (
             streaming ? (
               <button
@@ -1299,8 +1601,12 @@ export function ResumeBuilderView({
       </div>
 
       {error && (
-        <div className="flex items-center gap-2.5 rounded-[20px] bg-[var(--md-sys-color-error-container)] px-4 py-3 text-xs text-[var(--md-sys-color-error)]">
-          <AlertCircle className="size-4 shrink-0" />
+        <div
+          role="alert"
+          aria-live="off"
+          className="flex items-center gap-2.5 rounded-[20px] bg-[var(--md-sys-color-error-container)] px-4 py-3 text-xs text-[var(--md-sys-color-error)]"
+        >
+          <AlertCircle aria-hidden="true" className="size-4 shrink-0" />
           <span>{error}</span>
         </div>
       )}
@@ -1324,6 +1630,10 @@ export function ResumeBuilderView({
                   const isActive = !streaming && selected?.id === rec.id;
                   const hasLocalEdit =
                     editedById[rec.id] !== undefined && editedById[rec.id] !== rec.markdown;
+                  const createdTime = new Date(rec.createdAt).toLocaleTimeString("zh-CN", {
+                    hour: "2-digit",
+                    minute: "2-digit",
+                  });
                   return (
                     <div
                       key={rec.id}
@@ -1335,6 +1645,7 @@ export function ResumeBuilderView({
                     >
                       <button
                         type="button"
+                        aria-current={isActive ? "true" : undefined}
                         onClick={() => {
                           setSelectedId(rec.id);
                         }}
@@ -1345,21 +1656,18 @@ export function ResumeBuilderView({
                             {rec.targetRole}
                           </span>
                           {hasLocalEdit && (
-                            <span className="shrink-0 rounded-full bg-[var(--md-sys-color-primary)]/15 px-1.5 py-0.5 text-[10px] font-medium text-[var(--md-sys-color-primary)]">
+                            <span className="shrink-0 rounded-full bg-[var(--md-sys-color-primary-container)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--md-sys-color-on-primary-container)]">
                               已编辑
                             </span>
                           )}
                         </div>
                         <div className="mt-0.5 text-[11px] text-[var(--md-sys-color-on-surface-variant)]">
-                          {new Date(rec.createdAt).toLocaleTimeString("zh-CN", {
-                            hour: "2-digit",
-                            minute: "2-digit",
-                          })}
+                          {createdTime}
                         </div>
                       </button>
                       <button
                         type="button"
-                        aria-label="删除版本"
+                        aria-label={`删除版本 ${rec.targetRole}（${createdTime}）`}
                         onClick={() => setPendingDeleteId(rec.id)}
                         className="shrink-0 rounded-lg p-1.5 text-[var(--md-sys-color-on-surface-variant)] transition-colors hover:bg-[var(--md-sys-color-error-container)]/70 hover:text-[var(--md-sys-color-error)]"
                       >
@@ -1404,6 +1712,8 @@ export function ResumeBuilderView({
                     {!streaming && selected && viewMode === "outline" && (
                       <button
                         type="button"
+                        aria-expanded={showVisualPanel}
+                        aria-controls={visualPanelId}
                         onClick={() => setShowVisualPanel((v) => !v)}
                         className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-medium transition-colors ${
                           showVisualPanel || selected.customCss
@@ -1411,7 +1721,7 @@ export function ResumeBuilderView({
                             : "bg-[var(--md-sys-color-surface-container-low)] text-[var(--md-sys-color-on-surface)] hover:bg-[var(--md-sys-color-surface-container)]"
                         }`}
                       >
-                        <Palette className="size-3.5" />
+                        <Palette className="size-3.5" aria-hidden="true" />
                         <span>{designing ? "视觉定制中…" : "定制视觉"}</span>
                       </button>
                     )}
@@ -1428,6 +1738,7 @@ export function ResumeBuilderView({
                     {hasAnyAvatar && !streaming && (
                       <button
                         type="button"
+                        aria-pressed={showAvatar}
                         onClick={() => setShowAvatar((v) => !v)}
                         className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-xs font-medium transition-colors ${
                           showAvatar
@@ -1436,9 +1747,9 @@ export function ResumeBuilderView({
                         }`}
                       >
                         {showAvatar ? (
-                          <UserCircle2 className="size-3.5" />
+                          <UserCircle2 className="size-3.5" aria-hidden="true" />
                         ) : (
-                          <UserX className="size-3.5" />
+                          <UserX className="size-3.5" aria-hidden="true" />
                         )}
                         {showAvatar ? "头像" : "无头像"}
                       </button>
@@ -1530,6 +1841,9 @@ export function ResumeBuilderView({
                             viewMode === "latex" ? latexText : activeMarkdown,
                           );
                           setCopied(true);
+                          announcePolite(
+                            viewMode === "latex" ? "已复制 LaTeX 源码" : "已复制简历内容",
+                          );
                           setTimeout(() => setCopied(false), 1500);
                         }}
                       >
@@ -1548,6 +1862,7 @@ export function ResumeBuilderView({
                 <AnimatePresence initial={false}>
                   {showVisualPanel && !streaming && selected && viewMode === "outline" && (
                     <motion.div
+                      id={visualPanelId}
                       initial={{ opacity: 0, height: 0 }}
                       animate={{ opacity: 1, height: "auto" }}
                       exit={{ opacity: 0, height: 0 }}
@@ -1562,14 +1877,25 @@ export function ResumeBuilderView({
                             void handleDesignVisual();
                           }}
                         >
-                          <input
-                            type="text"
-                            value={visualPrompt}
-                            disabled={designing}
-                            onChange={(e) => setVisualPrompt(e.target.value)}
-                            placeholder="输入风格或官网链接（如：瑞士两栏 / Linear 深色页首）"
-                            className="min-w-0 flex-1 basis-56 rounded-xl border border-transparent bg-[var(--md-sys-color-surface-container-low)] px-3.5 py-2 text-xs text-[var(--md-sys-color-on-surface)] transition-colors focus:bg-white disabled:opacity-60"
-                          />
+                          <FormField
+                            label="视觉风格描述"
+                            layout="inline"
+                            invalid={Boolean(designError)}
+                            describedBy={designError ? designErrorId : undefined}
+                            className="min-w-0 flex-1 basis-56"
+                          >
+                            {(controlProps) => (
+                              <input
+                                {...controlProps}
+                                type="text"
+                                value={visualPrompt}
+                                disabled={designing}
+                                onChange={(e) => setVisualPrompt(e.target.value)}
+                                placeholder="输入风格或官网链接（如：瑞士两栏 / Linear 深色页首）"
+                                className="min-w-0 flex-1 rounded-xl border border-transparent bg-[var(--md-sys-color-surface-container-low)] px-3.5 py-2 text-xs text-[var(--md-sys-color-on-surface)] transition-colors focus:border-[var(--md-sys-color-primary)]/50 focus:bg-white disabled:opacity-60"
+                              />
+                            )}
+                          </FormField>
                           <button
                             type="submit"
                             disabled={designing || !visualPrompt.trim()}
@@ -1598,7 +1924,7 @@ export function ResumeBuilderView({
                                 type="button"
                                 disabled={designing}
                                 onClick={() => void handleDesignVisual(item.prompt)}
-                                className="rounded-full bg-[var(--md-sys-color-surface-container-low)] px-2.5 py-1 text-[11px] text-[var(--md-sys-color-on-surface-variant)] transition-colors hover:bg-[var(--md-sys-color-primary-container)]/60 hover:text-[var(--md-sys-color-on-primary-container)] disabled:opacity-50 sm:py-0.5"
+                                className="compact-target rounded-full bg-[var(--md-sys-color-surface-container-low)] px-2.5 py-1 text-[11px] text-[var(--md-sys-color-on-surface-variant)] transition-colors hover:bg-[var(--md-sys-color-primary-container)]/60 hover:text-[var(--md-sys-color-on-primary-container)] disabled:opacity-50"
                               >
                                 {item.label}
                               </button>
@@ -1621,7 +1947,11 @@ export function ResumeBuilderView({
                           </p>
                         )}
                         {designError && (
-                          <p role="alert" className="text-xs text-[var(--md-sys-color-error)]">
+                          <p
+                            id={designErrorId}
+                            role="alert"
+                            className="text-xs text-[var(--md-sys-color-error)]"
+                          >
                             {designError}
                           </p>
                         )}
@@ -1649,14 +1979,26 @@ export function ResumeBuilderView({
                               aiEditing ? "animate-spin" : ""
                             }`}
                           />
-                          <input
-                            type="text"
-                            value={aiEditPrompt}
-                            disabled={aiEditing}
-                            onChange={(e) => setAiEditPrompt(e.target.value)}
-                            placeholder="告诉 AI 怎么改这份简历（如：把第一段压缩成 2 条要点、突出系统设计）…"
-                            className="min-w-0 flex-1 bg-transparent py-1 text-sm text-[var(--md-sys-color-on-surface)] placeholder:text-[var(--md-sys-color-on-surface-variant)]/65 disabled:opacity-60"
-                          />
+                          <FormField
+                            label="AI 精修"
+                            layout="inline"
+                            invalid={Boolean(aiEditError)}
+                            describedBy={aiEditError ? aiEditErrorId : undefined}
+                            className="min-w-0 flex-1"
+                            labelClassName="shrink-0 text-xs font-medium text-[var(--md-sys-color-on-surface-variant)]"
+                          >
+                            {(controlProps) => (
+                              <input
+                                {...controlProps}
+                                type="text"
+                                value={aiEditPrompt}
+                                disabled={aiEditing}
+                                onChange={(e) => setAiEditPrompt(e.target.value)}
+                                placeholder="告诉 AI 怎么改这份简历（如：把第一段压缩成 2 条要点、突出系统设计）…"
+                                className="min-w-0 flex-1 bg-transparent py-1 text-sm text-[var(--md-sys-color-on-surface)] placeholder:text-[var(--md-sys-color-on-surface-variant)]/65 disabled:opacity-60"
+                              />
+                            )}
+                          </FormField>
                           <button
                             type="submit"
                             aria-label="执行 AI 精修"
@@ -1684,7 +2026,11 @@ export function ResumeBuilderView({
                           </button>
                         ))}
                         {aiEditError && (
-                          <span role="alert" className="ml-auto text-[11px] text-[var(--md-sys-color-error)]">
+                          <span
+                            id={aiEditErrorId}
+                            role="alert"
+                            className="ml-auto text-[11px] text-[var(--md-sys-color-error)]"
+                          >
                             {aiEditError}
                           </span>
                         )}
@@ -1697,7 +2043,7 @@ export function ResumeBuilderView({
                         <div className="flex items-center justify-between px-4 pt-3 pb-2">
                           <div className="flex items-center gap-2 text-xs font-medium text-[var(--md-sys-color-on-surface-variant)]">
                             <span>Markdown</span>
-                            <span className="tabular-nums opacity-70">{activeMarkdown.trim().length} 字</span>
+                            <span className="tabular-nums text-[var(--app-color-text-muted)]">{activeMarkdown.trim().length} 字</span>
                             {selected.sourceOfferId && (
                               <span className="rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] font-medium text-emerald-700">
                                 同步至投递页
@@ -1707,55 +2053,65 @@ export function ResumeBuilderView({
                           {isModified && (
                             <button
                               type="button"
-                              onClick={() =>
+                              onClick={() => {
+                                clearPreviewTimer();
                                 setEditedById((prev) => {
                                   const next = { ...prev };
                                   delete next[selected.id];
                                   return next;
-                                })
-                              }
-                              className="text-[11px] text-[var(--md-sys-color-on-surface-variant)] hover:text-[var(--md-sys-color-on-surface)]"
+                                });
+                                setPreviewMarkdown(selected.markdown);
+                              }}
+                              className="compact-target-tight shrink-0 rounded-md px-1 text-[11px] text-[var(--md-sys-color-on-surface-variant)] hover:text-[var(--md-sys-color-on-surface)]"
                             >
                               撤销修改
                             </button>
                           )}
                         </div>
-                        <textarea
-                          ref={editor}
-                          value={activeMarkdown}
-                          disabled={aiEditing}
-                          onChange={(e) =>
-                            setEditedById((prev) => ({
-                              ...prev,
-                              [selected.id]: e.target.value,
-                            }))
-                          }
-                          spellCheck={false}
-                          aria-label="编辑简历内容"
-                          placeholder="编辑 Markdown 正文…"
-                          className="min-h-[640px] w-full flex-1 resize-y bg-white px-5 pb-5 pt-2 font-mono text-[12.5px] leading-7 text-zinc-800 focus-visible:outline-offset-[-2px] disabled:opacity-60"
-                        />
+                        <FormField
+                          label="编辑简历内容（Markdown）"
+                          className="flex flex-1 flex-col gap-0"
+                          labelClassName="px-5 pt-1 text-[11px] font-medium text-[var(--md-sys-color-on-surface-variant)]"
+                        >
+                          {(controlProps) => (
+                            <textarea
+                              {...controlProps}
+                              ref={editor}
+                              value={activeMarkdown}
+                              disabled={aiEditing}
+                              onChange={(e) =>
+                                setEditedById((prev) => ({
+                                  ...prev,
+                                  [selected.id]: e.target.value,
+                                }))
+                              }
+                              spellCheck={false}
+                              placeholder="编辑 Markdown 正文…"
+                              className="min-h-[640px] w-full flex-1 resize-y bg-white px-5 pb-5 pt-2 font-mono text-[12.5px] leading-7 text-zinc-800 disabled:opacity-60"
+                            />
+                          )}
+                        </FormField>
                       </div>
 
                       {/* Live Preview Pane (sandboxed A4 iframe reflecting AI custom CSS) */}
-                      <div className="relative">
-                        <iframe
-                          ref={iframeRef}
-                          title="简历实时预览"
-                          sandbox="allow-same-origin allow-modals"
-                          srcDoc={liveResumeDocHtml}
-                          className="min-h-[700px] w-full rounded-[20px] bg-white shadow-[0_1px_4px_rgba(15,23,42,0.04)]"
-                        />
-                        <AnimatePresence>
-                          {designing && (
-                            <DesigningOverlay
-                              elapsedSec={designElapsedSec}
-                              prompt={visualPrompt}
-                              aiStages={designStages}
-                            />
-                          )}
-                        </AnimatePresence>
-                      </div>
+                      <ResumePreviewFrame
+                        iframeRef={iframeRef}
+                        title="简历实时预览"
+                        srcDoc={liveResumeDocHtml}
+                        inert={designing}
+                        className="min-h-[700px] w-full rounded-[20px] bg-white shadow-[0_1px_4px_rgba(15,23,42,0.04)]"
+                        overlay={
+                          <AnimatePresence>
+                            {designing && (
+                              <DesigningOverlay
+                                elapsedSec={designElapsedSec}
+                                prompt={visualPrompt}
+                                aiStages={designStages}
+                              />
+                            )}
+                          </AnimatePresence>
+                        }
+                      />
                     </div>
                   </div>
                 ) : streaming && !liveMarkdown.trim() ? (
@@ -1786,26 +2142,33 @@ export function ResumeBuilderView({
                         : ""
                     }`}
                   >
-                    <iframe
-                      ref={iframeRef}
+                    <ResumePreviewFrame
+                      iframeRef={iframeRef}
                       title={selected ? `${selected.targetRole} 简历预览` : "简历预览"}
-                      sandbox="allow-same-origin allow-modals"
                       srcDoc={liveResumeDocHtml}
+                      inert={designing}
                       className="h-[min(1080px,calc(100dvh-210px))] min-h-[680px] w-full rounded-[20px] border border-[var(--md-sys-color-outline-variant)]/60 bg-white shadow-xs"
+                      overlay={
+                        <AnimatePresence>
+                          {designing && (
+                            <DesigningOverlay
+                              elapsedSec={designElapsedSec}
+                              prompt={visualPrompt}
+                              aiStages={designStages}
+                            />
+                          )}
+                        </AnimatePresence>
+                      }
                     />
-                    <AnimatePresence>
-                      {designing && (
-                        <DesigningOverlay
-                          elapsedSec={designElapsedSec}
-                          prompt={visualPrompt}
-                          aiStages={designStages}
-                        />
-                      )}
-                    </AnimatePresence>
                   </motion.div>
                 )
               ) : (
-                <pre className="font-code max-h-[620px] overflow-auto rounded-[24px] border border-[var(--md-sys-color-outline-variant)] bg-[var(--md-sys-color-surface-container-lowest)] p-6 text-xs leading-relaxed text-[var(--md-sys-color-on-surface)]">
+                <pre
+                  tabIndex={0}
+                  role="region"
+                  aria-label={selected ? `${selected.targetRole} LaTeX 源码` : "简历 LaTeX 源码"}
+                  className="font-code max-h-[620px] overflow-auto rounded-[24px] border border-[var(--md-sys-color-outline-variant)] bg-[var(--md-sys-color-surface-container-lowest)] p-6 text-xs leading-relaxed text-[var(--md-sys-color-on-surface)]"
+                >
                   {selected
                     ? loadingLatexId === selected.id
                       ? "正在加载 LaTeX 源码…"

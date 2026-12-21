@@ -3,7 +3,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import {
+  ArrowDown,
   ArrowLeft,
+  ArrowUp,
   Check,
   ChevronDown,
   ChevronRight,
@@ -17,10 +19,13 @@ import {
 import { applyMaterialDynamicSeed } from "@/components/material/MaterialProvider";
 import { ImportJdDrawer } from "@/components/app/ImportJdDrawer";
 import { ResumeEvidence } from "@/components/app/ResumeEvidence";
+import { ResumePreviewFrame } from "@/components/app/ResumePreviewFrame";
 import { WebsiteStyle } from "@/components/app/WebsiteStyle";
 import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
 import { AgentStageTimeline, type AgentStageItem } from "@/components/ui/AgentStageTimeline";
 import { DinoRunnerGame } from "@/components/ui/DinoRunnerGame";
+import { useAnnounce } from "@/components/ui/LiveAnnouncer";
+import { Tab, TabList, TabPanel, Tabs } from "@/components/ui/Tabs";
 import { TactileStepSlider, type StepSliderOption } from "@/components/ui/TactileStepSlider";
 import {
   buildMailtoUrl,
@@ -42,6 +47,7 @@ import type { OfferHuntReport, ProgressStepEvent, RunSummary } from "@/lib/types
 
 type CompanyScale = "all" | "startup" | "bigtech";
 type DetailTab = "resume" | "boss" | "email" | "playbook";
+type OfferControlKind = "card" | "up" | "down" | "stage";
 
 const SCALE_OPTIONS: readonly StepSliderOption<CompanyScale>[] = [
   { id: "startup", label: "小而美", emoji: "🌱", hint: "初创 / 独立团队，节奏快、直接聊老板" },
@@ -136,6 +142,7 @@ function renderActionableStep(text: string) {
           href={cleaned}
           target="_blank"
           rel="noreferrer"
+          aria-label={`${cleaned}（在新窗口打开）`}
           className="font-medium text-[var(--md-sys-color-primary)] underline underline-offset-2"
         >
           {cleaned}
@@ -205,6 +212,7 @@ export function OfferHuntWorkspace({
   const [draggingOfferId, setDraggingOfferId] = useState<string | null>(null);
   const [dragOverOfferId, setDragOverOfferId] = useState<string | null>(null);
   const [dragOverStage, setDragOverStage] = useState<OfferStage | null>(null);
+  const [reorderAnnouncement, setReorderAnnouncement] = useState("");
   const [companyScale, setCompanyScale] = useState<CompanyScale>("all");
   const [detailTab, setDetailTab] = useState<DetailTab>("resume");
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
@@ -215,9 +223,44 @@ export function OfferHuntWorkspace({
   const autoTriggeredRef = useRef(false);
   const abortRef = useRef<AbortController | null>(null);
   const iframeRef = useRef<HTMLIFrameElement>(null);
+  const offerControlRefs = useRef<Map<string, HTMLElement>>(new Map());
+  const pendingFocusRef = useRef<{
+    offerId: string;
+    preferred: OfferControlKind;
+    fallbacks: OfferControlKind[];
+  } | null>(null);
+  const announcePolite = useAnnounce("polite");
   const mobileBackButtonRef = useRef<HTMLButtonElement | null>(null);
-  const offerCardRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
   const prevMobileDetailOpenRef = useRef(mobileDetailOpen);
+
+  const registerOfferControlRef = useCallback(
+    (offerId: string, kind: OfferControlKind) => (el: HTMLElement | null) => {
+      const key = `${offerId}:${kind}`;
+      if (el) {
+        offerControlRefs.current.set(key, el);
+      } else {
+        offerControlRefs.current.delete(key);
+      }
+    },
+    [],
+  );
+
+  useEffect(() => {
+    const pending = pendingFocusRef.current;
+    if (!pending) return;
+    const candidates: OfferControlKind[] = [pending.preferred, ...pending.fallbacks];
+    for (const kind of candidates) {
+      const el = offerControlRefs.current.get(`${pending.offerId}:${kind}`);
+      if (!el || !el.isConnected) continue;
+      if ((el instanceof HTMLButtonElement || el instanceof HTMLSelectElement) && el.disabled) {
+        continue;
+      }
+      el.focus();
+      pendingFocusRef.current = null;
+      return;
+    }
+    pendingFocusRef.current = null;
+  }, [store.offers]);
 
   useEffect(() => {
     if (prevMobileDetailOpenRef.current === mobileDetailOpen) return;
@@ -229,7 +272,7 @@ export function OfferHuntWorkspace({
         backBtn.focus();
       }
     } else if (selectedOfferId) {
-      const cardBtn = offerCardRefs.current.get(selectedOfferId);
+      const cardBtn = offerControlRefs.current.get(`${selectedOfferId}:card`);
       if (cardBtn && cardBtn.offsetParent !== null) {
         cardBtn.focus();
       }
@@ -354,7 +397,10 @@ export function OfferHuntWorkspace({
     setError(null);
     setTailoringIds((prev) => [...prev, offerId]);
     setTailorElapsedById((prev) => ({ ...prev, [offerId]: 0 }));
-    setTailorProgress((prev) => ({ ...prev, [offerId]: "已锁定岗位，正在分析匹配度…" }));
+    const initialMilestone = "已锁定岗位，正在分析匹配度…";
+    setTailorProgress((prev) => ({ ...prev, [offerId]: initialMilestone }));
+    announcePolite(initialMilestone);
+    let lastMilestone = initialMilestone;
     trackEvent("offer_tailor_started", {
       tier: userTier,
       readyCount: store.offers.filter((o) => o.packageReady !== false).length,
@@ -368,6 +414,10 @@ export function OfferHuntWorkspace({
             const step = ev as ProgressStepEvent;
             if (step.label) {
               setTailorProgress((prev) => ({ ...prev, [offerId]: step.label }));
+              if (step.label !== lastMilestone) {
+                lastMilestone = step.label;
+                announcePolite(step.label);
+              }
             }
           },
           onResult(data) {
@@ -377,6 +427,7 @@ export function OfferHuntWorkspace({
                 updatedAt: data.updatedAt,
               };
               onStoreUpdated((prev) => applyStoreMutation(prev, result));
+              announcePolite("定制简历与打招呼已生成");
               trackEvent("offer_tailor_completed", { tier: userTier });
             }
           },
@@ -399,9 +450,22 @@ export function OfferHuntWorkspace({
 
   async function handleTailorAllParallel() {
     if (!isUltra) return;
-    const unready = store.offers.filter((o) => o.packageReady === false);
+    const unready = store.offers.filter(
+      (o) => o.packageReady === false && !tailoringIds.includes(o.id),
+    );
     if (unready.length === 0) return;
-    await Promise.all(unready.map((o) => handleTailorOffer(o.id)));
+    const maxConcurrency = 2;
+    const queue = [...unready];
+    const workerCount = Math.min(maxConcurrency, queue.length);
+    await Promise.all(
+      Array.from({ length: workerCount }, async () => {
+        while (queue.length > 0) {
+          const next = queue.shift();
+          if (!next) break;
+          await handleTailorOffer(next.id);
+        }
+      }),
+    );
   }
 
   const offers: StoredOfferRecord[] = store.offers;
@@ -433,6 +497,15 @@ export function OfferHuntWorkspace({
   async function copyText(key: string, text: string) {
     await navigator.clipboard.writeText(text);
     setCopiedKey(key);
+    if (key.startsWith("plain-")) {
+      announcePolite("已复制表单纯文本");
+    } else if (key.startsWith("boss-")) {
+      announcePolite("已复制打招呼语");
+    } else if (key.startsWith("email-")) {
+      announcePolite("已复制直投邮件");
+    } else {
+      announcePolite("已复制内容");
+    }
     setTimeout(() => setCopiedKey(null), 1600);
     trackEvent("outreach_copied", { tab: key, tier: userTier });
   }
@@ -460,6 +533,13 @@ export function OfferHuntWorkspace({
     const orderedIds = nextStageList.map((o) => o.id);
     const rankMap = new Map(orderedIds.map((id, idx) => [id, idx]));
     const stageChanged = dragged.stage !== targetStage;
+    const targetPosition = nextStageList.findIndex((o) => o.id === draggedId) + 1;
+    const targetStageLabel = STAGES.find((s) => s.id === targetStage)?.label ?? targetStage;
+    setReorderAnnouncement(
+      stageChanged
+        ? `已将「${dragged.company}」移至「${targetStageLabel}」阶段，第 ${targetPosition} 位（共 ${nextStageList.length} 项）`
+        : `已将「${dragged.company}」移至「${targetStageLabel}」第 ${targetPosition} 位（共 ${nextStageList.length} 项）`,
+    );
 
     // Optimistic update for snappy drag-and-drop
     const nextOffers = store.offers.map((o) => {
@@ -654,7 +734,7 @@ export function OfferHuntWorkspace({
                 <button
                   type="button"
                   onClick={() => onOpenAccountModal("batch_nudge")}
-                  className="shrink-0 rounded-full bg-slate-900 px-2.5 py-0.5 text-[10px] font-semibold text-amber-200 transition-opacity hover:opacity-90"
+                  className="compact-target shrink-0 rounded-full bg-slate-900 px-2.5 py-0.5 text-[10px] font-semibold text-amber-200 transition-opacity hover:opacity-90"
                 >
                   解锁并发
                 </button>
@@ -669,11 +749,17 @@ export function OfferHuntWorkspace({
                 "saved",
               ];
 
-              const renderOfferCard = (offer: StoredOfferRecord) => {
+              const renderOfferCard = (
+                offer: StoredOfferRecord,
+                idx: number,
+                groupOffers: StoredOfferRecord[],
+              ) => {
                 const active = offer.id === selectedOffer?.id;
                 const isDragging = draggingOfferId === offer.id;
                 const isDragOver = dragOverOfferId === offer.id && draggingOfferId !== offer.id;
                 const timeLabel = formatShortTime(offer.updatedAt || offer.savedAt);
+                const isFirst = idx === 0;
+                const isLast = idx === groupOffers.length - 1;
                 return (
                   <div
                     key={offer.id}
@@ -713,73 +799,161 @@ export function OfferHuntWorkspace({
                     {isDragOver && (
                       <div className="mb-1 h-0.5 rounded-full bg-[var(--md-sys-color-primary)]" />
                     )}
-                    <button
-                      ref={(el) => {
-                        if (el) {
-                          offerCardRefs.current.set(offer.id, el);
-                        } else {
-                          offerCardRefs.current.delete(offer.id);
-                        }
-                      }}
-                      aria-pressed={active}
-                      type="button"
-                      onClick={() => {
-                        setSelectedOfferId(offer.id);
-                        setMobileDetailOpen(true);
-                        applyMaterialDynamicSeed(offer.aestheticDna.primaryColor);
-                      }}
-                      className={`group relative block w-full overflow-hidden rounded-2xl px-3 py-2.5 text-left transition-colors lg:rounded-xl lg:px-3 lg:py-2.5 ${
+                    <div
+                      className={`rounded-2xl transition-colors lg:rounded-xl ${
                         active
                           ? "bg-white ring-1 ring-[var(--md-sys-color-outline-variant)]/80 lg:bg-[var(--md-sys-color-primary-container)]/55 lg:ring-1.5 lg:ring-[var(--md-sys-color-primary)]"
                           : "bg-white hover:bg-[var(--md-sys-color-surface-container-low)] lg:bg-[var(--md-sys-color-surface-container-lowest)]"
                       }`}
                     >
-                      <md-ripple />
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="flex min-w-0 items-center gap-2">
-                          <GripVertical
-                            aria-hidden
-                            className="hidden size-3.5 shrink-0 cursor-grab text-[var(--md-sys-color-on-surface-variant)]/35 transition-opacity group-hover:text-[var(--md-sys-color-on-surface-variant)]/80 lg:block"
-                          />
-                          <span
-                            className="h-2.5 w-2.5 shrink-0 rounded-full"
-                            style={{ backgroundColor: offer.aestheticDna.primaryColor }}
-                          />
-                          <span className="truncate text-[14px] font-semibold text-[var(--md-sys-color-on-surface)] lg:text-[13px]">
-                            {offer.company}
+                      <button
+                        ref={registerOfferControlRef(offer.id, "card")}
+                        aria-pressed={active}
+                        type="button"
+                        onClick={() => {
+                          setSelectedOfferId(offer.id);
+                          setMobileDetailOpen(true);
+                          applyMaterialDynamicSeed(offer.aestheticDna.primaryColor);
+                        }}
+                        className="group relative block w-full overflow-hidden rounded-t-2xl px-3 pt-2.5 pb-2 text-left focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--md-sys-color-primary)] lg:rounded-t-xl"
+                      >
+                        <md-ripple />
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="flex min-w-0 items-center gap-2">
+                            <GripVertical
+                              aria-hidden
+                              className="hidden size-3.5 shrink-0 cursor-grab text-[var(--md-sys-color-on-surface-variant)]/35 transition-opacity group-hover:text-[var(--md-sys-color-on-surface-variant)]/80 lg:block"
+                            />
+                            <span
+                              className="h-2.5 w-2.5 shrink-0 rounded-full"
+                              style={{ backgroundColor: offer.aestheticDna.primaryColor }}
+                            />
+                            <span className="truncate text-[14px] font-semibold text-[var(--md-sys-color-on-surface)] lg:text-[13px]">
+                              {offer.company}
+                            </span>
                           </span>
-                        </span>
-                        <span className="flex shrink-0 items-center gap-1.5">
-                          {offer.packageReady === false && tailoringIds.includes(offer.id) ? (
-                            <span className="text-[11px] font-medium text-[var(--md-sys-color-primary)]">
-                              生成中…
-                            </span>
-                          ) : (
-                            <span className="text-[11px] tabular-nums text-[var(--md-sys-color-on-surface-variant)]">
-                              {timeLabel}
-                            </span>
-                          )}
-                          <ChevronRight
-                            aria-hidden
-                            className="size-4 text-[var(--md-sys-color-on-surface-variant)]/60 lg:hidden"
-                          />
-                        </span>
+                          <span className="flex shrink-0 items-center gap-1.5">
+                            {offer.packageReady === false && tailoringIds.includes(offer.id) ? (
+                              <span className="text-[11px] font-medium text-[var(--md-sys-color-primary)]">
+                                生成中…
+                              </span>
+                            ) : (
+                              <span className="text-[11px] tabular-nums text-[var(--md-sys-color-on-surface-variant)]">
+                                {timeLabel}
+                              </span>
+                            )}
+                            <ChevronRight
+                              aria-hidden
+                              className="size-4 text-[var(--app-color-icon-muted)] lg:hidden"
+                            />
+                          </span>
+                        </div>
+                        <div className="mt-1 flex items-center justify-between gap-2 pl-4.5 lg:pl-7">
+                          <span className="truncate text-xs text-[var(--md-sys-color-on-surface-variant)] lg:text-[11px]">
+                            {offer.role}
+                          </span>
+                          <span className="shrink-0 text-[11px] text-[var(--md-sys-color-on-surface-variant)]">
+                            {offer.location || sourceLabel(offer)}
+                          </span>
+                        </div>
+                      </button>
+                      <div
+                        className="flex items-center justify-between gap-1.5 border-t border-[var(--md-sys-color-outline-variant)]/40 px-2.5 py-1.5"
+                        onClick={(e) => e.stopPropagation()}
+                      >
+                        <select
+                          ref={registerOfferControlRef(offer.id, "stage")}
+                          aria-label={`切换「${offer.company}」所在阶段`}
+                          value={offer.stage}
+                          onClick={(e) => e.stopPropagation()}
+                          onChange={(e) => {
+                            e.stopPropagation();
+                            const nextStage = e.target.value as OfferStage;
+                            if (nextStage === offer.stage) return;
+                            pendingFocusRef.current = {
+                              offerId: offer.id,
+                              preferred: "stage",
+                              fallbacks: ["card"],
+                            };
+                            void commitStageReorder(nextStage, offer.id, null);
+                          }}
+                          className="min-h-6 h-7 min-w-0 flex-1 rounded-lg border border-[var(--md-sys-color-outline-variant)]/70 bg-[var(--md-sys-color-surface-container-low)]/75 px-2 text-[11px] font-medium text-[var(--md-sys-color-on-surface-variant)] transition-colors hover:bg-[var(--md-sys-color-surface-container-low)] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--md-sys-color-primary)]"
+                        >
+                          {stageDisplayOrder.map((stId) => {
+                            const stageMeta = STAGES.find((s) => s.id === stId)!;
+                            return (
+                              <option key={stId} value={stId}>
+                                {stageMeta.label}
+                              </option>
+                            );
+                          })}
+                        </select>
+                        <div className="flex shrink-0 items-center gap-1">
+                          <button
+                            ref={registerOfferControlRef(offer.id, "up")}
+                            type="button"
+                            disabled={isFirst}
+                            aria-label={`上移「${offer.company}」`}
+                            title="上移"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              if (isFirst) return;
+                              pendingFocusRef.current = {
+                                offerId: offer.id,
+                                preferred: "up",
+                                fallbacks: ["down", "card"],
+                              };
+                              void commitStageReorder(
+                                offer.stage,
+                                offer.id,
+                                groupOffers[idx - 1].id,
+                              );
+                            }}
+                            className="inline-flex h-7 w-7 min-h-6 min-w-6 items-center justify-center rounded-lg border border-[var(--md-sys-color-outline-variant)]/70 bg-[var(--md-sys-color-surface-container-low)]/75 text-[var(--md-sys-color-on-surface-variant)] transition-colors hover:bg-[var(--md-sys-color-surface-container)] hover:text-[var(--md-sys-color-on-surface)] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--md-sys-color-primary)] disabled:cursor-not-allowed disabled:opacity-35"
+                          >
+                            <ArrowUp aria-hidden className="size-3.5" />
+                          </button>
+                          <button
+                            ref={registerOfferControlRef(offer.id, "down")}
+                            type="button"
+                            disabled={isLast}
+                            aria-label={`下移「${offer.company}」`}
+                            title="下移"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              if (isLast) return;
+                              pendingFocusRef.current = {
+                                offerId: offer.id,
+                                preferred: "down",
+                                fallbacks: ["up", "card"],
+                              };
+                              void commitStageReorder(
+                                offer.stage,
+                                offer.id,
+                                groupOffers[idx + 2]?.id ?? null,
+                              );
+                            }}
+                            className="inline-flex h-7 w-7 min-h-6 min-w-6 items-center justify-center rounded-lg border border-[var(--md-sys-color-outline-variant)]/70 bg-[var(--md-sys-color-surface-container-low)]/75 text-[var(--md-sys-color-on-surface-variant)] transition-colors hover:bg-[var(--md-sys-color-surface-container)] hover:text-[var(--md-sys-color-on-surface)] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--md-sys-color-primary)] disabled:cursor-not-allowed disabled:opacity-35"
+                          >
+                            <ArrowDown aria-hidden className="size-3.5" />
+                          </button>
+                        </div>
                       </div>
-                      <div className="mt-1 flex items-center justify-between gap-2 pl-4.5 lg:pl-7">
-                        <span className="truncate text-xs text-[var(--md-sys-color-on-surface-variant)] lg:text-[11px]">
-                          {offer.role}
-                        </span>
-                        <span className="shrink-0 text-[11px] text-[var(--md-sys-color-on-surface-variant)]">
-                          {offer.location || sourceLabel(offer)}
-                        </span>
-                      </div>
-                    </button>
+                    </div>
                   </div>
                 );
               };
 
               return (
                 <div className="space-y-2.5">
+                  <div
+                    role="status"
+                    aria-live="polite"
+                    aria-atomic="true"
+                    className="sr-only"
+                  >
+                    {reorderAnnouncement}
+                  </div>
                   {stageDisplayOrder.map((stageId) => {
                     const meta = STAGES.find((s) => s.id === stageId)!;
                     const groupOffers = sortOffersByOrderAndTime(
@@ -821,14 +995,16 @@ export function OfferHuntWorkspace({
                             />
                             <span aria-hidden>{meta.emoji}</span>
                             <span>{meta.label}</span>
-                            <span className="tabular-nums opacity-70">({groupOffers.length})</span>
+                            <span className="tabular-nums text-[var(--app-color-text-muted)]">({groupOffers.length})</span>
                           </span>
                           {groupOffers.length > 1 && (
-                            <span className="hidden text-[10px] opacity-55 lg:inline">可拖动排序</span>
+                            <span className="text-[10px] text-[var(--app-color-text-muted)]">支持按钮或拖动排序</span>
                           )}
                         </summary>
                         <div className="mt-1.5 space-y-2 lg:space-y-1.5">
-                          {groupOffers.map(renderOfferCard)}
+                          {groupOffers.map((offer, idx) =>
+                            renderOfferCard(offer, idx, groupOffers),
+                          )}
                           {groupOffers.length === 0 && isStageTarget && (
                             <div className="rounded-xl border border-dashed border-[var(--md-sys-color-primary)]/50 py-3 text-center text-[11px] text-[var(--md-sys-color-primary)]">
                               拖到这里移入「{meta.label}」
@@ -876,7 +1052,7 @@ export function OfferHuntWorkspace({
                           type="button"
                           disabled={tailoringIds.includes(selectedOffer.id)}
                           onClick={() => void handleTailorOffer(selectedOffer.id)}
-                          className="inline-flex items-center gap-1 rounded-full bg-amber-50 px-2.5 py-0.5 text-[11px] font-medium text-amber-800 transition-colors hover:bg-amber-100 disabled:opacity-50"
+                          className="compact-target gap-1 rounded-full bg-amber-50 px-2.5 py-0.5 text-[11px] font-medium text-amber-800 transition-colors hover:bg-amber-100 disabled:opacity-50"
                         >
                           {tailoringIds.includes(selectedOffer.id) ? "刷新中…" : "档案已更新 · 刷新"}
                         </button>
@@ -909,9 +1085,11 @@ export function OfferHuntWorkspace({
                       href={selectedOffer.sourceUrl}
                       target="_blank"
                       rel="noreferrer"
-                      className="inline-flex items-center gap-0.5 text-[var(--md-sys-color-primary)] hover:underline"
+                      aria-label={`查看 ${selectedOffer.company} ${selectedOffer.role} ${selectedOffer.sourceKind === "posting" ? "原文" : "来源"}（在新窗口打开）`}
+                      className="compact-target-tight gap-0.5 rounded-md text-[var(--md-sys-color-primary)] hover:underline"
                     >
-                      {selectedOffer.sourceKind === "posting" ? "原文" : "来源"} ↗
+                      {selectedOffer.sourceKind === "posting" ? "原文" : "来源"}{" "}
+                      <span aria-hidden="true">↗</span>
                     </a>
                   </div>
                 </div>
@@ -951,10 +1129,13 @@ export function OfferHuntWorkspace({
                             type="button"
                             title={`退回「${prev.label}」`}
                             aria-label={`退回${prev.label}`}
-                            onClick={() => void onUpdateOffer(selectedOffer.id, { stage: prev.id })}
+                            onClick={() => {
+                              void onUpdateOffer(selectedOffer.id, { stage: prev.id });
+                              announcePolite(`已退回至「${prev.label}」`);
+                            }}
                             className="inline-flex size-6 items-center justify-center rounded-full text-[var(--md-sys-color-on-surface-variant)] transition-colors hover:bg-white hover:text-[var(--md-sys-color-on-surface)]"
                           >
-                            <Undo2 className="size-3.5" />
+                            <Undo2 aria-hidden="true" className="size-3.5" />
                           </button>
                         )}
                         <span className="inline-flex items-center gap-1 px-2 text-xs font-medium text-[var(--md-sys-color-on-surface)]">
@@ -966,6 +1147,8 @@ export function OfferHuntWorkspace({
                             type="button"
                             onClick={() => {
                               const nextStage = cur.nextStage!;
+                              const nextStageLabel =
+                                STAGES.find((s) => s.id === nextStage)?.label ?? nextStage;
                               if (nextStage === "offer") {
                                 const key = Date.now();
                                 setCelebrateKey(key);
@@ -974,6 +1157,11 @@ export function OfferHuntWorkspace({
                                 }, 1000);
                               }
                               void onUpdateOffer(selectedOffer.id, { stage: nextStage });
+                              announcePolite(
+                                nextStage === "offer"
+                                  ? `恭喜，已更新状态为「${nextStageLabel}」`
+                                  : `已更新状态为「${nextStageLabel}」`,
+                              );
                               if (cur.nextTab) setDetailTab(cur.nextTab);
                             }}
                             className="inline-flex items-center gap-1 rounded-full bg-[var(--md-sys-color-primary)] px-3 py-1 text-xs font-medium text-white transition-opacity hover:opacity-90"
@@ -1034,7 +1222,7 @@ export function OfferHuntWorkspace({
                                     },
                                   )
                                 }
-                                className="text-xs font-medium text-[var(--md-sys-color-primary)] hover:underline"
+                                className="compact-target-tight shrink-0 rounded-md text-xs font-medium text-[var(--md-sys-color-primary)] hover:underline"
                               >
                                 打包去建档讨论 →
                               </button>
@@ -1057,7 +1245,7 @@ export function OfferHuntWorkspace({
                                         },
                                       )
                                     }
-                                    className="ml-2 inline-flex items-center rounded-full bg-[var(--md-sys-color-primary-container)]/70 px-2 py-0.5 text-[11px] font-medium text-[var(--md-sys-color-on-primary-container)] transition-opacity hover:opacity-85"
+                                    className="compact-target ml-2 rounded-full bg-[var(--md-sys-color-primary-container)]/70 px-2 py-0.5 text-[11px] font-medium text-[var(--md-sys-color-on-primary-container)] transition-opacity hover:opacity-85"
                                   >
                                     去讨论 →
                                   </button>
@@ -1070,8 +1258,12 @@ export function OfferHuntWorkspace({
                   )}
                 </details>
               )}
+              <Tabs value={detailTab} onValueChange={setDetailTab}>
               <div className="mb-3 mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-[var(--md-sys-color-outline-variant)]/40 pt-3">
-                <div className="inline-flex items-center rounded-full bg-[var(--md-sys-color-surface-container-low)] p-0.5">
+                <TabList
+                  aria-label="岗位投递详情"
+                  className="inline-flex items-center rounded-full bg-[var(--md-sys-color-surface-container-low)] p-0.5"
+                >
                   {(
                     [
                       { id: "resume", label: "简历" },
@@ -1080,10 +1272,9 @@ export function OfferHuntWorkspace({
                       ...(store.latestPlaybook ? [{ id: "playbook" as const, label: "攻略" }] : []),
                     ] as const
                   ).map((t) => (
-                    <button
+                    <Tab
                       key={t.id}
-                      type="button"
-                      onClick={() => setDetailTab(t.id)}
+                      value={t.id}
                       className={`rounded-full px-3 py-1 text-xs font-medium transition-colors ${
                         detailTab === t.id
                           ? "bg-[var(--md-sys-color-surface-container-lowest)] text-[var(--md-sys-color-on-surface)] shadow-xs"
@@ -1091,9 +1282,9 @@ export function OfferHuntWorkspace({
                       }`}
                     >
                       {t.label}
-                    </button>
+                    </Tab>
                   ))}
-                </div>
+                </TabList>
 
                 <div className="flex flex-wrap items-center gap-1.5">
                   {detailTab === "resume" ? (
@@ -1182,278 +1373,298 @@ export function OfferHuntWorkspace({
               </div>
 
               {selectedOffer.packageReady === false ? (
-                <div className="rounded-[20px] border border-[var(--md-sys-color-outline-variant)]/80 bg-[var(--md-sys-color-surface-container-low)]/55 p-5 sm:p-6">
-                  <div className="text-center">
-                    <div className="mb-2 inline-flex items-center gap-2 rounded-full bg-white px-3 py-1 text-xs font-medium shadow-2xs">
-                      <span
-                        className={
-                          selectedOffer.matchScore < 60
-                            ? "text-amber-700"
-                            : selectedOffer.matchScore >= 80
-                              ? "text-emerald-700"
-                              : "text-[var(--md-sys-color-on-surface)]"
-                        }
-                      >
-                        预估匹配度 {selectedOffer.matchScore}%
-                      </span>
-                      {selectedOffer.matchScore < 60 && (
-                        <span className="text-[11px] text-amber-700">· 跨方向，不建议优先投递</span>
-                      )}
-                    </div>
-                    <h3 className="text-base font-semibold text-[var(--md-sys-color-on-surface)]">
-                      {selectedOffer.company} · {selectedOffer.role}
-                    </h3>
-                    {selectedOffer.missingGaps[0] && (
-                      <p
-                        className={`mx-auto mt-2.5 max-w-lg rounded-xl px-3.5 py-2 text-left text-xs leading-relaxed ${
-                          selectedOffer.matchScore < 60
-                            ? "bg-amber-50 text-amber-900"
-                            : "bg-white/80 text-[var(--md-sys-color-on-surface-variant)]"
-                        }`}
-                      >
-                        主要缺口：{selectedOffer.missingGaps[0]}
-                      </p>
-                    )}
-                    {selectedOffer.jdHighlights[0] && (
-                      <p className="mx-auto mt-2 max-w-lg text-xs leading-relaxed text-[var(--md-sys-color-on-surface-variant)]">
-                        {selectedOffer.jdHighlights[0]}
-                      </p>
-                    )}
-                    <div className="mt-5 flex flex-wrap items-center justify-center gap-2.5">
-                      <button
-                        type="button"
-                        disabled={
-                          tailoringIds.includes(selectedOffer.id) ||
-                          (!isUltra && tailoringIds.length > 0)
-                        }
-                        onClick={() => void handleTailorOffer(selectedOffer.id)}
-                        className={`rounded-full px-5 py-2.5 text-sm font-medium transition-opacity hover:opacity-90 disabled:opacity-50 ${
-                          selectedOffer.matchScore < 60
-                            ? "border border-[var(--md-sys-color-outline)] bg-white text-[var(--md-sys-color-on-surface)]"
-                            : "bg-[var(--md-sys-color-primary)] text-white"
-                        }`}
-                      >
-                        {tailoringIds.includes(selectedOffer.id)
-                          ? `定制中 ${tailorElapsedById[selectedOffer.id] ?? 0}s…`
-                          : !isUltra && tailoringIds.length > 0
-                            ? "等待当前公司完成…"
-                            : selectedOffer.matchScore < 60
-                              ? "仍要生成定制简历"
-                              : "生成定制简历与打招呼"}
-                      </button>
-                      {isUltra && offers.filter((o) => o.packageReady === false).length > 1 && (
-                        <button
-                          type="button"
-                          disabled={tailoringIds.length > 0}
-                          onClick={() => void handleTailorAllParallel()}
-                          className="rounded-full bg-[#0b0d17] px-4 py-2.5 text-xs font-semibold text-amber-200 hover:opacity-90 disabled:opacity-50"
-                        >
-                          Ultra 并发生成全部
-                        </button>
-                      )}
-                    </div>
-                  </div>
-                  {tailoringIds.includes(selectedOffer.id) && (
-                    <div className="mx-auto mt-4 max-w-lg">
-                      <div className="flex items-center justify-between gap-2 rounded-xl bg-white px-3.5 py-2.5 text-xs">
-                        <span className="inline-flex items-center gap-2 text-[var(--md-sys-color-on-surface)]">
-                          <span className="size-2 animate-pulse rounded-full bg-[var(--md-sys-color-primary)]" />
-                          <span>{tailorProgress[selectedOffer.id] || "正在定制简历与打招呼话术…"}</span>
-                        </span>
-                        <span className="shrink-0 tabular-nums text-[var(--md-sys-color-on-surface-variant)]">
-                          {tailorElapsedById[selectedOffer.id] ?? 0}s
-                        </span>
-                      </div>
-                      <DinoRunnerGame />
-                    </div>
-                  )}
-                </div>
-              ) : detailTab === "resume" ? (
                 <>
-                  <WebsiteStyle
-                    key={selectedOffer.id}
-                    offer={selectedOffer}
-                    websiteCaptureSupported={websiteCaptureSupported}
-                    onStoreUpdated={onStoreUpdated}
-                  />
-                  {selectedOffer.outreach.applySteps && selectedOffer.outreach.applySteps.length > 0 && (
-                    <div className="mb-3 rounded-2xl border border-[var(--md-sys-color-outline-variant)]/70 bg-[var(--md-sys-color-surface-container-low)]/60 px-4 py-3 text-xs leading-relaxed text-[var(--md-sys-color-on-surface-variant)]">
-                      <div className="mb-1.5 flex items-center justify-between gap-2 font-semibold text-[var(--md-sys-color-on-surface)]">
-                        <span>📮 怎么样投递简历</span>
-                        {selectedOffer.sourceUrl && (
-                          <a
-                            href={selectedOffer.sourceUrl}
-                            target="_blank"
-                            rel="noreferrer"
-                            className="text-[var(--md-sys-color-primary)] hover:underline"
-                          >
-                            打开投递页 ↗
-                          </a>
-                        )}
-                      </div>
-                      <ol className="list-decimal space-y-1 pl-4">
-                        {selectedOffer.outreach.applySteps.map((step, i) => (
-                          <li key={i}>{renderActionableStep(step)}</li>
-                        ))}
-                      </ol>
-                    </div>
-                  )}
-                  <iframe
-                    ref={iframeRef}
-                    title={`定制简历-${selectedOffer.company}`}
-                    sandbox="allow-same-origin allow-modals"
-                    srcDoc={selectedOfferPreviewHtml}
-                    className="h-[calc(100vh-168px)] min-h-[540px] w-full rounded-[16px] border border-[var(--md-sys-color-outline-variant)]/60 bg-white"
-                  />
-                </>
-              ) : detailTab === "boss" ? (
-                <div className="space-y-4">
-                  <div className="min-h-[200px] whitespace-pre-line rounded-[18px] bg-[var(--md-sys-color-surface-container-low)] p-6 text-sm leading-relaxed text-[var(--md-sys-color-on-surface)]">
-                    {selectedOffer.outreach.bossGreeting}
-                  </div>
-                  {selectedOffer.outreach.greetingSteps &&
-                    selectedOffer.outreach.greetingSteps.length > 0 && (
-                      <div className="rounded-2xl border border-[var(--md-sys-color-outline-variant)]/70 bg-white p-4 text-xs leading-relaxed text-[var(--md-sys-color-on-surface-variant)]">
-                        <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
-                          <span className="font-semibold text-[var(--md-sys-color-on-surface)]">
-                            💬 我如何打招呼
-                          </span>
-                          <div className="flex flex-wrap items-center gap-2">
-                            {(() => {
-                              const email = extractOfferEmail(selectedOffer);
-                              return email ? (
-                                <a
-                                  href={buildMailtoUrl({
-                                    to: email,
-                                    subject: selectedOffer.outreach.coldEmailSubject,
-                                    body: selectedOffer.outreach.coldEmailBody,
-                                  })}
-                                  className="font-medium text-[var(--md-sys-color-primary)] hover:underline"
-                                >
-                                  📧 {email}
-                                </a>
-                              ) : null;
-                            })()}
-                            {selectedOffer.sourceUrl && (
-                              <a
-                                href={selectedOffer.sourceUrl}
-                                target="_blank"
-                                rel="noreferrer"
-                                className="font-medium text-[var(--md-sys-color-primary)] hover:underline"
+                  {(["resume", "boss", "email", ...(store.latestPlaybook ? ["playbook"] : [])] as const).map(
+                    (tabId) => (
+                      <TabPanel key={tabId} value={tabId}>
+                        <div className="rounded-[20px] border border-[var(--md-sys-color-outline-variant)]/80 bg-[var(--md-sys-color-surface-container-low)]/55 p-5 sm:p-6">
+                          <div className="text-center">
+                            <div className="mb-2 inline-flex items-center gap-2 rounded-full bg-white px-3 py-1 text-xs font-medium shadow-2xs">
+                              <span
+                                className={
+                                  selectedOffer.matchScore < 60
+                                    ? "text-amber-700"
+                                    : selectedOffer.matchScore >= 80
+                                      ? "text-emerald-700"
+                                      : "text-[var(--md-sys-color-on-surface)]"
+                                }
                               >
-                                原岗位页 ↗
-                              </a>
-                            )}
-                            {selectedOffer.companyUrl &&
-                              selectedOffer.companyUrl !== selectedOffer.sourceUrl && (
-                                <a
-                                  href={selectedOffer.companyUrl}
-                                  target="_blank"
-                                  rel="noreferrer"
-                                  className="font-medium text-[var(--md-sys-color-primary)] hover:underline"
-                                >
-                                  公司官网 ↗
-                                </a>
+                                预估匹配度 {selectedOffer.matchScore}%
+                              </span>
+                              {selectedOffer.matchScore < 60 && (
+                                <span className="text-[11px] text-amber-700">· 跨方向，不建议优先投递</span>
                               )}
+                            </div>
+                            <h3 className="text-base font-semibold text-[var(--md-sys-color-on-surface)]">
+                              {selectedOffer.company} · {selectedOffer.role}
+                            </h3>
+                            {selectedOffer.missingGaps[0] && (
+                              <p
+                                className={`mx-auto mt-2.5 max-w-lg rounded-xl px-3.5 py-2 text-left text-xs leading-relaxed ${
+                                  selectedOffer.matchScore < 60
+                                    ? "bg-amber-50 text-amber-900"
+                                    : "bg-white/80 text-[var(--md-sys-color-on-surface-variant)]"
+                                }`}
+                              >
+                                主要缺口：{selectedOffer.missingGaps[0]}
+                              </p>
+                            )}
+                            {selectedOffer.jdHighlights[0] && (
+                              <p className="mx-auto mt-2 max-w-lg text-xs leading-relaxed text-[var(--md-sys-color-on-surface-variant)]">
+                                {selectedOffer.jdHighlights[0]}
+                              </p>
+                            )}
+                            <div className="mt-5 flex flex-wrap items-center justify-center gap-2.5">
+                              <button
+                                type="button"
+                                disabled={
+                                  tailoringIds.includes(selectedOffer.id) ||
+                                  (!isUltra && tailoringIds.length > 0)
+                                }
+                                onClick={() => void handleTailorOffer(selectedOffer.id)}
+                                className={`rounded-full px-5 py-2.5 text-sm font-medium transition-opacity hover:opacity-90 disabled:opacity-50 ${
+                                  selectedOffer.matchScore < 60
+                                    ? "border border-[var(--md-sys-color-outline)] bg-white text-[var(--md-sys-color-on-surface)]"
+                                    : "bg-[var(--md-sys-color-primary)] text-white"
+                                }`}
+                              >
+                                {tailoringIds.includes(selectedOffer.id)
+                                  ? `定制中 ${tailorElapsedById[selectedOffer.id] ?? 0}s…`
+                                  : !isUltra && tailoringIds.length > 0
+                                    ? "等待当前公司完成…"
+                                    : selectedOffer.matchScore < 60
+                                      ? "仍要生成定制简历"
+                                      : "生成定制简历与打招呼"}
+                              </button>
+                              {isUltra && offers.filter((o) => o.packageReady === false).length > 1 && (
+                                <button
+                                  type="button"
+                                  disabled={tailoringIds.length > 0}
+                                  onClick={() => void handleTailorAllParallel()}
+                                  className="rounded-full bg-[#0b0d17] px-4 py-2.5 text-xs font-semibold text-amber-200 hover:opacity-90 disabled:opacity-50"
+                                >
+                                  Ultra 并发生成全部
+                                </button>
+                              )}
+                            </div>
                           </div>
+                          {tailoringIds.includes(selectedOffer.id) && (
+                            <div className="mx-auto mt-4 max-w-lg">
+                              <div className="flex items-center justify-between gap-2 rounded-xl bg-white px-3.5 py-2.5 text-xs">
+                                <span className="inline-flex items-center gap-2 text-[var(--md-sys-color-on-surface)]">
+                                  <span className="size-2 animate-pulse rounded-full bg-[var(--md-sys-color-primary)]" />
+                                  <span>{tailorProgress[selectedOffer.id] || "正在定制简历与打招呼话术…"}</span>
+                                </span>
+                                <span className="shrink-0 tabular-nums text-[var(--md-sys-color-on-surface-variant)]">
+                                  {tailorElapsedById[selectedOffer.id] ?? 0}s
+                                </span>
+                              </div>
+                              <DinoRunnerGame />
+                            </div>
+                          )}
                         </div>
-                        <ol className="list-decimal space-y-1.5 pl-4">
-                          {selectedOffer.outreach.greetingSteps.map((step, i) => (
-                            <li key={i}>{renderActionableStep(step)}</li>
-                          ))}
-                        </ol>
-                      </div>
-                    )}
-                  <input
-                    type="text"
-                    defaultValue={selectedOffer.notes}
-                    key={selectedOffer.id}
-                    onBlur={(e) => onUpdateOffer(selectedOffer.id, { notes: e.target.value })}
-                    aria-label="跟进备注"
-                    placeholder="跟进备注（如 HR 联系方式、一面时间）…"
-                    className="w-full rounded-full bg-[var(--md-sys-color-surface-container-low)] px-4 py-2.5 text-xs text-[var(--md-sys-color-on-surface)] placeholder:text-[var(--md-sys-color-on-surface-variant)]/65"
-                  />
-                </div>
-              ) : detailTab === "email" ? (
-                <div className="space-y-4">
-                  <div className="min-h-[200px] space-y-3 rounded-[18px] bg-[var(--md-sys-color-surface-container-low)] p-6 text-sm leading-relaxed text-[var(--md-sys-color-on-surface)]">
-                    <div className="font-semibold text-[var(--md-sys-color-primary)]">
-                      {selectedOffer.outreach.coldEmailSubject}
-                    </div>
-                    <div className="whitespace-pre-line text-[13.5px] text-[var(--md-sys-color-on-surface-variant)]">
-                      {selectedOffer.outreach.coldEmailBody}
-                    </div>
-                  </div>
-                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-[var(--md-sys-color-outline-variant)]/70 bg-white px-4 py-2.5 text-xs">
-                    <span className="text-[var(--md-sys-color-on-surface-variant)]">
-                      建议附件命名：
-                      <strong className="font-medium text-[var(--md-sys-color-on-surface)]">
-                        {buildStandardResumeFilename({
-                          name: store.profile.name,
-                          role: selectedOffer.role,
-                          company: selectedOffer.company,
-                          education: store.profile.education,
-                        })}
-                        .pdf
-                      </strong>
-                    </span>
-                    <a
-                      href={buildMailtoUrl({
-                        to: extractOfferEmail(selectedOffer) ?? undefined,
-                        subject: selectedOffer.outreach.coldEmailSubject,
-                        body: selectedOffer.outreach.coldEmailBody,
-                      })}
-                      className="inline-flex items-center gap-1 rounded-full bg-zinc-900 px-3 py-1 text-[11px] font-medium text-white transition-opacity hover:opacity-90"
-                    >
-                      {extractOfferEmail(selectedOffer)
-                        ? `发给 ${extractOfferEmail(selectedOffer)} ↗`
-                        : "唤起邮件客户端发送 ↗"}
-                    </a>
-                  </div>
-                  {selectedOffer.outreach.applySteps &&
-                    selectedOffer.outreach.applySteps.length > 0 && (
-                      <div className="rounded-2xl border border-[var(--md-sys-color-outline-variant)]/70 bg-white p-4 text-xs leading-relaxed text-[var(--md-sys-color-on-surface-variant)]">
-                        <div className="mb-2 flex items-center justify-between gap-2 font-semibold text-[var(--md-sys-color-on-surface)]">
+                      </TabPanel>
+                    ),
+                  )}
+                </>
+              ) : (
+                <>
+                  <TabPanel value="resume">
+                    <WebsiteStyle
+                      key={selectedOffer.id}
+                      offer={selectedOffer}
+                      websiteCaptureSupported={websiteCaptureSupported}
+                      onStoreUpdated={onStoreUpdated}
+                    />
+                    {selectedOffer.outreach.applySteps && selectedOffer.outreach.applySteps.length > 0 && (
+                      <div className="mb-3 rounded-2xl border border-[var(--md-sys-color-outline-variant)]/70 bg-[var(--md-sys-color-surface-container-low)]/60 px-4 py-3 text-xs leading-relaxed text-[var(--md-sys-color-on-surface-variant)]">
+                        <div className="mb-1.5 flex items-center justify-between gap-2 font-semibold text-[var(--md-sys-color-on-surface)]">
                           <span>📮 怎么样投递简历</span>
                           {selectedOffer.sourceUrl && (
                             <a
                               href={selectedOffer.sourceUrl}
                               target="_blank"
                               rel="noreferrer"
-                              className="text-[var(--md-sys-color-primary)] hover:underline"
+                              aria-label={`打开 ${selectedOffer.company} ${selectedOffer.role} 投递页（在新窗口打开）`}
+                              className="compact-target-tight shrink-0 rounded-md text-[var(--md-sys-color-primary)] hover:underline"
                             >
-                              打开官网 / 招聘页 ↗
+                              打开投递页 <span aria-hidden="true">↗</span>
                             </a>
                           )}
                         </div>
-                        <ol className="list-decimal space-y-1.5 pl-4">
+                        <ol className="list-decimal space-y-1 pl-4">
                           {selectedOffer.outreach.applySteps.map((step, i) => (
                             <li key={i}>{renderActionableStep(step)}</li>
                           ))}
                         </ol>
                       </div>
                     )}
-                </div>
-              ) : store.latestPlaybook ? (
-                <div className="space-y-4 rounded-[18px] bg-[var(--md-sys-color-surface-container-low)] p-6 text-xs leading-relaxed text-[var(--md-sys-color-on-surface-variant)]">
-                  <p className="text-sm font-medium text-[var(--md-sys-color-on-surface)]">
-                    {store.latestPlaybook.strategySummary}
-                  </p>
-                  <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
-                    {store.latestPlaybook.dailyCadence.map((c, i) => (
-                      <div
-                        key={i}
-                        className="rounded-[14px] bg-[var(--md-sys-color-surface-container-lowest)] p-3.5"
-                      >
-                        <div className="font-semibold text-[var(--md-sys-color-on-surface)]">
-                          {c.phase} · {c.timeWindow}
-                        </div>
-                        <div className="mt-1">{c.action}</div>
+                    <ResumePreviewFrame
+                      iframeRef={iframeRef}
+                      title={`定制简历-${selectedOffer.company}`}
+                      srcDoc={selectedOfferPreviewHtml}
+                      className="h-[calc(100vh-168px)] min-h-[540px] w-full rounded-[16px] border border-[var(--md-sys-color-outline-variant)]/60 bg-white"
+                    />
+                  </TabPanel>
+                  <TabPanel value="boss">
+                    <div className="space-y-4">
+                      <div className="min-h-[200px] whitespace-pre-line rounded-[18px] bg-[var(--md-sys-color-surface-container-low)] p-6 text-sm leading-relaxed text-[var(--md-sys-color-on-surface)]">
+                        {selectedOffer.outreach.bossGreeting}
                       </div>
-                    ))}
-                  </div>
-                </div>
-              ) : null}
+                      {selectedOffer.outreach.greetingSteps &&
+                        selectedOffer.outreach.greetingSteps.length > 0 && (
+                          <div className="rounded-2xl border border-[var(--md-sys-color-outline-variant)]/70 bg-white p-4 text-xs leading-relaxed text-[var(--md-sys-color-on-surface-variant)]">
+                            <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+                              <span className="font-semibold text-[var(--md-sys-color-on-surface)]">
+                                💬 我如何打招呼
+                              </span>
+                              <div className="flex flex-wrap items-center gap-2">
+                                {(() => {
+                                  const email = extractOfferEmail(selectedOffer);
+                                  return email ? (
+                                    <a
+                                      href={buildMailtoUrl({
+                                        to: email,
+                                        subject: selectedOffer.outreach.coldEmailSubject,
+                                        body: selectedOffer.outreach.coldEmailBody,
+                                      })}
+                                      className="font-medium text-[var(--md-sys-color-primary)] hover:underline"
+                                    >
+                                      📧 {email}
+                                    </a>
+                                  ) : null;
+                                })()}
+                                {selectedOffer.sourceUrl && (
+                                  <a
+                                    href={selectedOffer.sourceUrl}
+                                    target="_blank"
+                                    rel="noreferrer"
+                                    aria-label={`打开 ${selectedOffer.company} ${selectedOffer.role} 原岗位页（在新窗口打开）`}
+                                    className="font-medium text-[var(--md-sys-color-primary)] hover:underline"
+                                  >
+                                    原岗位页 <span aria-hidden="true">↗</span>
+                                  </a>
+                                )}
+                                {selectedOffer.companyUrl &&
+                                  selectedOffer.companyUrl !== selectedOffer.sourceUrl && (
+                                    <a
+                                      href={selectedOffer.companyUrl}
+                                      target="_blank"
+                                      rel="noreferrer"
+                                      aria-label={`打开 ${selectedOffer.company} 公司官网（在新窗口打开）`}
+                                      className="font-medium text-[var(--md-sys-color-primary)] hover:underline"
+                                    >
+                                      公司官网 <span aria-hidden="true">↗</span>
+                                    </a>
+                                  )}
+                              </div>
+                            </div>
+                            <ol className="list-decimal space-y-1.5 pl-4">
+                              {selectedOffer.outreach.greetingSteps.map((step, i) => (
+                                <li key={i}>{renderActionableStep(step)}</li>
+                              ))}
+                            </ol>
+                          </div>
+                        )}
+                      <input
+                        type="text"
+                        defaultValue={selectedOffer.notes}
+                        key={selectedOffer.id}
+                        onBlur={(e) => onUpdateOffer(selectedOffer.id, { notes: e.target.value })}
+                        aria-label="跟进备注"
+                        placeholder="跟进备注（如 HR 联系方式、一面时间）…"
+                        className="w-full rounded-full border border-[var(--app-color-input-border)] bg-[var(--md-sys-color-surface-container-low)] px-4 py-2.5 text-xs text-[var(--md-sys-color-on-surface)] placeholder:text-[var(--app-color-text-muted)] focus:border-[var(--app-color-input-border-focus)] focus:ring-1 focus:ring-[var(--app-color-input-border-focus)]"
+                      />
+                    </div>
+                  </TabPanel>
+                  <TabPanel value="email">
+                    <div className="space-y-4">
+                      <div className="min-h-[200px] space-y-3 rounded-[18px] bg-[var(--md-sys-color-surface-container-low)] p-6 text-sm leading-relaxed text-[var(--md-sys-color-on-surface)]">
+                        <div className="font-semibold text-[var(--md-sys-color-primary)]">
+                          {selectedOffer.outreach.coldEmailSubject}
+                        </div>
+                        <div className="whitespace-pre-line text-[13.5px] text-[var(--md-sys-color-on-surface-variant)]">
+                          {selectedOffer.outreach.coldEmailBody}
+                        </div>
+                      </div>
+                      <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-[var(--md-sys-color-outline-variant)]/70 bg-white px-4 py-2.5 text-xs">
+                        <span className="text-[var(--md-sys-color-on-surface-variant)]">
+                          建议附件命名：
+                          <strong className="font-medium text-[var(--md-sys-color-on-surface)]">
+                            {buildStandardResumeFilename({
+                              name: store.profile.name,
+                              role: selectedOffer.role,
+                              company: selectedOffer.company,
+                              education: store.profile.education,
+                            })}
+                            .pdf
+                          </strong>
+                        </span>
+                        <a
+                          href={buildMailtoUrl({
+                            to: extractOfferEmail(selectedOffer) ?? undefined,
+                            subject: selectedOffer.outreach.coldEmailSubject,
+                            body: selectedOffer.outreach.coldEmailBody,
+                          })}
+                          className="inline-flex items-center gap-1 rounded-full bg-zinc-900 px-3 py-1 text-[11px] font-medium text-white transition-opacity hover:opacity-90"
+                        >
+                          {extractOfferEmail(selectedOffer)
+                            ? `发给 ${extractOfferEmail(selectedOffer)}`
+                            : "唤起邮件客户端发送"}{" "}
+                          <span aria-hidden="true">↗</span>
+                        </a>
+                      </div>
+                      {selectedOffer.outreach.applySteps &&
+                        selectedOffer.outreach.applySteps.length > 0 && (
+                          <div className="rounded-2xl border border-[var(--md-sys-color-outline-variant)]/70 bg-white p-4 text-xs leading-relaxed text-[var(--md-sys-color-on-surface-variant)]">
+                            <div className="mb-2 flex items-center justify-between gap-2 font-semibold text-[var(--md-sys-color-on-surface)]">
+                              <span>📮 怎么样投递简历</span>
+                              {selectedOffer.sourceUrl && (
+                                <a
+                                  href={selectedOffer.sourceUrl}
+                                  target="_blank"
+                                  rel="noreferrer"
+                                  aria-label={`打开 ${selectedOffer.company} 官网或招聘页（在新窗口打开）`}
+                                  className="text-[var(--md-sys-color-primary)] hover:underline"
+                                >
+                                  打开官网 / 招聘页 <span aria-hidden="true">↗</span>
+                                </a>
+                              )}
+                            </div>
+                            <ol className="list-decimal space-y-1.5 pl-4">
+                              {selectedOffer.outreach.applySteps.map((step, i) => (
+                                <li key={i}>{renderActionableStep(step)}</li>
+                              ))}
+                            </ol>
+                          </div>
+                        )}
+                    </div>
+                  </TabPanel>
+                  {store.latestPlaybook && (
+                    <TabPanel value="playbook">
+                      <div className="space-y-4 rounded-[18px] bg-[var(--md-sys-color-surface-container-low)] p-6 text-xs leading-relaxed text-[var(--md-sys-color-on-surface-variant)]">
+                        <p className="text-sm font-medium text-[var(--md-sys-color-on-surface)]">
+                          {store.latestPlaybook.strategySummary}
+                        </p>
+                        <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+                          {store.latestPlaybook.dailyCadence.map((c, i) => (
+                            <div
+                              key={i}
+                              className="rounded-[14px] bg-[var(--md-sys-color-surface-container-lowest)] p-3.5"
+                            >
+                              <div className="font-semibold text-[var(--md-sys-color-on-surface)]">
+                                {c.phase} · {c.timeWindow}
+                              </div>
+                              <div className="mt-1">{c.action}</div>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    </TabPanel>
+                  )}
+                </>
+              )}
+              </Tabs>
             </div>
           )}
         </div>

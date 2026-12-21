@@ -1,23 +1,52 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { AnimatePresence, MotionConfig, motion } from "framer-motion";
-import { OfferHuntWorkspace } from "@/components/OfferHuntWorkspace";
-import {
-  AccountTierModal,
-  TierBadgeButton,
-  type AccountSnapshot,
-} from "@/components/app/AccountTierModal";
+import dynamic from "next/dynamic";
+import { AnimatePresence, motion } from "framer-motion";
 import { FeedbackAndPrivacyBar } from "@/components/app/FeedbackAndPrivacyBar";
-import { InviteGateModal } from "@/components/app/InviteGateModal";
 import { ProfileMentorView, type MentorExternalTopic } from "@/components/app/ProfileMentorView";
-import { ResumeBuilderView } from "@/components/app/ResumeBuilderView";
+import { TierBadgeButton, type AccountSnapshot } from "@/components/app/TierBadgeButton";
 import { applyMaterialDynamicSeed } from "@/components/material/MaterialProvider";
 import { BriefcaseIcon, ProfileBookIcon, ResumeDocIcon } from "@/components/ui/DynamicNavIcons";
 import { GeminiSpark } from "@/components/ui/GeminiSpark";
+import { useAnnounce } from "@/components/ui/LiveAnnouncer";
 import type { ClientOfferHuntDatabase } from "@/lib/storage/db";
 import { applyStoreMutation, type StoreMutationResult, type StoreUpdater } from "@/lib/store-mutations";
 import { trackEvent } from "@/lib/telemetry/client";
+
+function ViewLoadingFallback({ label }: { label: string }) {
+  return (
+    <div role="status" className="flex min-h-[40dvh] items-center justify-center py-12">
+      <md-circular-progress indeterminate four-color aria-label={label} />
+    </div>
+  );
+}
+
+const ResumeBuilderView = dynamic(
+  () => import("@/components/app/ResumeBuilderView").then((m) => m.ResumeBuilderView),
+  { loading: () => <ViewLoadingFallback label="正在加载简历工作台" /> },
+);
+
+const OfferHuntWorkspace = dynamic(
+  () => import("@/components/OfferHuntWorkspace").then((m) => m.OfferHuntWorkspace),
+  { loading: () => <ViewLoadingFallback label="正在加载投递工作台" /> },
+);
+
+const AccountTierModal = dynamic(
+  () => import("@/components/app/AccountTierModal").then((m) => m.AccountTierModal),
+  { loading: () => null },
+);
+
+const InviteGateModal = dynamic(
+  () => import("@/components/app/InviteGateModal").then((m) => m.InviteGateModal),
+  {
+    loading: () => (
+      <main role="status" className="flex h-dvh items-center justify-center">
+        <md-circular-progress indeterminate four-color aria-label="正在加载访问验证" />
+      </main>
+    ),
+  },
+);
 
 const views = [
   { id: "mentor", label: "建档", Icon: ProfileBookIcon },
@@ -26,6 +55,12 @@ const views = [
 ] as const;
 
 type AppView = (typeof views)[number]["id"];
+
+const VIEW_HEADINGS: Record<AppView, string> = {
+  mentor: "建档 — 个人档案与 AI 简历点评",
+  builder: "简历 — AI 简历生成与精修",
+  radar: "投递 — 全网猎 Offer 与投递看板",
+};
 
 const LUCKY_CHARMS = [
   "Offer +1 ✨",
@@ -68,6 +103,7 @@ export default function OfferHuntApp() {
   const [hoveredView, setHoveredView] = useState<AppView | null>(null);
   const [luckyCharm, setLuckyCharm] = useState<{ id: number; text: string } | null>(null);
   const [sparkSpin, setSparkSpin] = useState(0);
+  const announcePolite = useAnnounce("polite");
   const charmTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [store, setStore] = useState<ClientOfferHuntDatabase | null>(null);
   const updateStoreState: StoreUpdater = useCallback((next) => {
@@ -82,6 +118,7 @@ export default function OfferHuntApp() {
   const [websiteCaptureSupported, setWebsiteCaptureSupported] = useState(true);
   const [accountSnapshot, setAccountSnapshot] = useState<AccountSnapshot | null>(null);
   const [accountModalOpen, setAccountModalOpen] = useState(false);
+  const [accountModalMounted, setAccountModalMounted] = useState(false);
   const [showNewTierTag, setShowNewTierTag] = useState(false);
   const [mentorTopic, setMentorTopic] = useState<MentorExternalTopic | null>(null);
   const [builderResumeId, setBuilderResumeId] = useState<string | null>(null);
@@ -123,13 +160,26 @@ export default function OfferHuntApp() {
       }
       if (!storeRes.ok) throw new Error();
       setStore(await storeRes.json());
+      let acctData: AccountSnapshot | null = null;
       if (acctRes?.ok) {
-        setAccountSnapshot((await acctRes.json()) as AccountSnapshot);
+        acctData = (await acctRes.json()) as AccountSnapshot;
+        setAccountSnapshot(acctData);
       }
       if (typeof window !== "undefined") {
         const url = new URL(window.location.href);
         const refParam = (url.searchParams.get("ref") ?? "").trim();
         const chParam = (url.searchParams.get("ch") ?? url.searchParams.get("utm_source") ?? "").trim();
+        try {
+          if (refParam) window.sessionStorage.setItem("oh_pending_ref", refParam);
+          if (chParam) window.sessionStorage.setItem("oh_pending_ch", chParam);
+        } catch {
+          // ignore
+        }
+        if (refParam || chParam) {
+          url.searchParams.delete("ref");
+          url.searchParams.delete("ch");
+          window.history.replaceState({}, "", url.pathname + url.search + url.hash);
+        }
         const storedRef = (() => {
           try {
             return window.sessionStorage.getItem("oh_pending_ref") ?? "";
@@ -146,7 +196,8 @@ export default function OfferHuntApp() {
         })();
         const effectiveRef = refParam || storedRef;
         const effectiveCh = chParam || storedCh;
-        if (effectiveRef) {
+        // Keep oh_pending_ref in sessionStorage until the invitee registers or signs in
+        if (effectiveRef && acctData?.account) {
           void fetch("/api/account", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
@@ -155,18 +206,20 @@ export default function OfferHuntApp() {
               refCode: effectiveRef,
               channel: effectiveCh || undefined,
             }),
-          });
-          try {
-            window.sessionStorage.removeItem("oh_pending_ref");
-            window.sessionStorage.removeItem("oh_pending_ch");
-          } catch {
-            // ignore
-          }
-          if (refParam || chParam) {
-            url.searchParams.delete("ref");
-            url.searchParams.delete("ch");
-            window.history.replaceState({}, "", url.pathname + url.search + url.hash);
-          }
+          })
+            .then((claimRes) => {
+              if (claimRes.ok || claimRes.status === 403) {
+                try {
+                  window.sessionStorage.removeItem("oh_pending_ref");
+                  window.sessionStorage.removeItem("oh_pending_ch");
+                } catch {
+                  // ignore
+                }
+              }
+            })
+            .catch(() => {
+              // preserve pending ref for next retry
+            });
         }
       }
       trackEvent("app_loaded");
@@ -239,6 +292,7 @@ export default function OfferHuntApp() {
   async function openAccountModal(source = "header") {
     setShowNewTierTag(false);
     trackEvent("tier_modal_opened", { source, tier: accountSnapshot?.tier ?? "pro" });
+    setAccountModalMounted(true);
     setAccountModalOpen(true);
     const res = await fetch("/api/account");
     if (res.ok) setAccountSnapshot((await res.json()) as AccountSnapshot);
@@ -257,22 +311,30 @@ export default function OfferHuntApp() {
 
   if (!store) {
     return (
-      <main role="status" className="flex h-dvh items-center justify-center gap-3 text-sm">
-        {loadFailed ? (
-          <>
-            档案加载失败。
-            <md-outlined-button onClick={() => void bootstrap()}>重新加载</md-outlined-button>
-          </>
-        ) : (
-          <md-circular-progress indeterminate four-color aria-label="正在读取档案" />
-        )}
+      <main id="main-content" tabIndex={-1} className="flex min-h-dvh flex-wrap items-center justify-center gap-3 px-4 py-8 text-sm">
+        <h1 className="sr-only">OfferHunt 求职工作台</h1>
+        <div role="status" aria-live="polite" className="flex flex-wrap items-center justify-center gap-3">
+          {loadFailed ? (
+            <>
+              档案加载失败。
+              <md-outlined-button onClick={() => void bootstrap()}>重新加载</md-outlined-button>
+            </>
+          ) : (
+            <md-circular-progress indeterminate four-color aria-label="正在读取档案" />
+          )}
+        </div>
       </main>
     );
   }
 
   return (
-    <MotionConfig reducedMotion="user">
-      <div className="fixed inset-0 flex flex-col overflow-hidden bg-[var(--md-sys-color-surface)]">
+    <div className="fixed inset-0 flex flex-col overflow-hidden bg-[var(--md-sys-color-surface)]">
+      <a
+        href="#main-content"
+        className="sr-only focus:not-sr-only focus:fixed focus:left-4 focus:top-3 focus:z-50 focus:rounded-full focus:bg-[var(--md-sys-color-primary)] focus:px-4 focus:py-2 focus:text-sm focus:font-medium focus:text-[var(--md-sys-color-on-primary)] focus:shadow-md"
+      >
+        跳转到主内容
+      </a>
         <header className="shrink-0 [scrollbar-gutter:stable]">
           <div className="mx-auto flex h-14 max-w-7xl items-center justify-between gap-1.5 px-2.5 sm:h-16 sm:gap-3 sm:px-6">
             <div className="relative flex min-w-0 items-center">
@@ -284,6 +346,7 @@ export default function OfferHuntApp() {
                   const text = pool[Math.floor(Math.random() * pool.length)] ?? LUCKY_CHARMS[0];
                   const id = Date.now();
                   setLuckyCharm({ id, text });
+                  announcePolite(`抽中求职好运签：${text}`);
                   if (charmTimerRef.current) clearTimeout(charmTimerRef.current);
                   charmTimerRef.current = setTimeout(() => {
                     setLuckyCharm(null);
@@ -372,7 +435,8 @@ export default function OfferHuntApp() {
             </div>
           </div>
         </header>
-        <main className="relative min-h-0 flex-1 overflow-hidden">
+        <main id="main-content" tabIndex={-1} className="relative min-h-0 flex-1 overflow-hidden">
+          <h1 className="sr-only">{VIEW_HEADINGS[view]}</h1>
           {(() => {
             const activeIndex = views.findIndex((v) => v.id === view);
             const tabMotion = (idx: number) => {
@@ -520,19 +584,20 @@ export default function OfferHuntApp() {
             );
           })}
         </nav>
-        <AccountTierModal
-          open={accountModalOpen}
-          snapshot={accountSnapshot}
-          onClose={() => setAccountModalOpen(false)}
-          onUpdated={(next) => {
-            if (accountSnapshot && next.tier !== accountSnapshot.tier && (next.tier === "pro" || next.tier === "ultra")) {
-              setShowNewTierTag(true);
-            }
-            setAccountSnapshot(next);
-          }}
-          onWorkspaceReload={bootstrap}
-        />
-      </div>
-    </MotionConfig>
+        {accountModalMounted && (
+          <AccountTierModal
+            open={accountModalOpen}
+            snapshot={accountSnapshot}
+            onClose={() => setAccountModalOpen(false)}
+            onUpdated={(next) => {
+              if (accountSnapshot && next.tier !== accountSnapshot.tier && (next.tier === "pro" || next.tier === "ultra")) {
+                setShowNewTierTag(true);
+              }
+              setAccountSnapshot(next);
+            }}
+            onWorkspaceReload={bootstrap}
+          />
+        )}
+    </div>
   );
 }
