@@ -627,11 +627,6 @@ export function ProfileMentorView({
     { id: "profile", label: "个人档案" },
     { id: "materials", label: materials.length ? `素材库 ${materials.length}` : "素材库" },
   ] as const;
-  const analyze = enabledMatCount > 0 && (
-    <md-filled-tonal-button disabled={busy} onClick={() => runMentor({ customMessage: "" })}>
-      分析 {enabledMatCount} 份素材
-    </md-filled-tonal-button>
-  );
 
   const mobileTabIndex = showReview ? 0 : leftTab === "profile" ? 1 : 2;
   function selectMobileTab(idx: number) {
@@ -729,14 +724,11 @@ export function ProfileMentorView({
         </div>
         <div key={leftTab} className="flex-1 overflow-y-auto px-5 py-5 sm:px-7">
           {leftTab === "materials" ? (
-            <>
-              <div className="mb-3 lg:hidden">{analyze}</div>
-              <MaterialVaultPanel
-                materials={materials}
-                avatarUrl={profile.avatarUrl}
-                onStoreUpdated={onStoreUpdated}
-              />
-            </>
+            <MaterialVaultPanel
+              materials={materials}
+              avatarUrl={profile.avatarUrl}
+              onStoreUpdated={onStoreUpdated}
+            />
           ) : (
             <div className="space-y-6 text-[13px] leading-relaxed">
               <div className="flex items-start justify-between gap-3">
@@ -918,11 +910,8 @@ export function ProfileMentorView({
             <p className="text-sm font-semibold">松手上传文件或截图</p>
           </div>
         )}
-        <header className="flex shrink-0 items-center justify-between gap-2 px-5 py-2 sm:px-8 lg:min-h-14">
-          <h2 className="hidden text-base font-semibold lg:block">建档对话</h2>
-          <div className="ml-auto flex items-center gap-2">
-            {analyze}
-          </div>
+        <header className="hidden shrink-0 items-center justify-between gap-2 px-5 py-2 sm:px-8 lg:flex lg:min-h-14">
+          <h2 className="text-base font-semibold">建档对话</h2>
         </header>
         <div ref={conversation} className="min-h-0 flex-1 overflow-y-auto px-5 sm:px-8">
           <div className="mx-auto flex min-h-full max-w-[44rem] flex-col gap-5 py-5">
