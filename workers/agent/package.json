@@ -6,6 +6,7 @@
   "scripts": {
     "dev": "wrangler dev --port 8787",
     "deploy": "wrangler deploy",
+    "test": "node --experimental-test-module-mocks --test test/auth.test.mjs",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
