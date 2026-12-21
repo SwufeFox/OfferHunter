@@ -340,7 +340,12 @@ export async function POST(req: Request) {
               },
             },
             summary,
-            store: updatedDb,
+            patch: {
+              action: "hunt_results",
+              offers: updatedDb.offers,
+              latestPlaybook: updatedDb.latestPlaybook,
+            },
+            updatedAt: updatedDb.profile.updatedAt,
             searchSessionId: huntSalt,
           });
           void recordTelemetryEvent({
@@ -470,7 +475,16 @@ export async function POST(req: Request) {
           badge: "完成",
         } satisfies ProgressStepEvent);
 
-        send("result", { report, summary, store: updatedDb });
+        send("result", {
+          report,
+          summary,
+          patch: {
+            action: "hunt_results",
+            offers: updatedDb.offers,
+            latestPlaybook: updatedDb.latestPlaybook,
+          },
+          updatedAt: updatedDb.profile.updatedAt,
+        });
         void recordTelemetryEvent({
           workspaceId: wid,
           event: "hunt_completed",

@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { mkdir, readFile, rename, stat, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
+import { AVATAR_PLACEHOLDER, stripInlinedAvatarHtml } from "@/lib/avatar-placeholder";
 import {
   cfStoreDelete,
   cfStoreGet,
@@ -130,6 +131,59 @@ export interface OfferHuntDatabase {
   latestPlaybook: BatchApplyPlaybook | null;
 }
 
+export interface ClientMaterialItem extends Omit<MaterialItem, "extractedText"> {
+  extractedText?: string;
+  extractedTextLength: number;
+}
+
+export interface ClientGeneratedResumeRecord extends Omit<GeneratedResumeRecord, "latex"> {
+  latex?: string;
+}
+
+export interface ClientOfferHuntDatabase
+  extends Omit<OfferHuntDatabase, "materials" | "generatedResumes"> {
+  materials: ClientMaterialItem[];
+  generatedResumes: ClientGeneratedResumeRecord[];
+}
+
+export function projectClientMaterial(item: MaterialItem): ClientMaterialItem {
+  const { extractedText, ...rest } = item;
+  return {
+    ...rest,
+    extractedTextLength: typeof extractedText === "string" ? extractedText.length : 0,
+  };
+}
+
+export function projectClientResume(resume: GeneratedResumeRecord): ClientGeneratedResumeRecord {
+  const { latex, ...rest } = resume;
+  void latex;
+  return {
+    ...rest,
+    html: stripInlinedAvatarHtml(rest.html),
+  };
+}
+
+export function projectLeanStore(db: OfferHuntDatabase): ClientOfferHuntDatabase {
+  return {
+    profile: db.profile,
+    materials: db.materials.map(projectClientMaterial),
+    dialog: db.dialog,
+    generatedResumes: db.generatedResumes.map(projectClientResume),
+    offers: db.offers.map((offer) => {
+      const strippedHtml = stripInlinedAvatarHtml(offer.tailoredResume.html);
+      if (strippedHtml === offer.tailoredResume.html) return offer;
+      return {
+        ...offer,
+        tailoredResume: {
+          ...offer.tailoredResume,
+          html: strippedHtml,
+        },
+      };
+    }),
+    latestPlaybook: db.latestPlaybook,
+  };
+}
+
 const DATA_DIR = path.join(process.cwd(), ".offerhunt-data", "workspaces");
 const STORE_REVALIDATE_MS = process.env.NODE_ENV === "production" ? 10 : 0;
 const WORKSPACE_ID_RE = /^[a-z0-9]{16,64}$/;
@@ -162,6 +216,8 @@ export interface StoreSnapshot {
   db: OfferHuntDatabase;
   body: Buffer;
   etag: string;
+  leanBody: Buffer;
+  leanEtag: string;
 }
 
 interface WorkspaceCacheEntry {
@@ -347,11 +403,14 @@ async function storeFingerprint(workspaceId: string): Promise<string> {
 function createSnapshot(db: OfferHuntDatabase, raw: string, fingerprint: string): StoreSnapshot {
   const frozen = freezeStore(db);
   const body = Buffer.from(raw, "utf-8");
+  const leanBody = Buffer.from(JSON.stringify(projectLeanStore(frozen)), "utf-8");
   const snapshot: StoreSnapshot = {
     fingerprint,
     db: frozen,
     body,
     etag: `W/"${createHash("sha1").update(body).digest("base64url")}"`,
+    leanBody,
+    leanEtag: `W/"${createHash("sha1").update(leanBody).digest("base64url")}"`,
   };
   getStoreCache().snapshotsByDb.set(frozen, snapshot);
   return snapshot;
@@ -413,28 +472,67 @@ export function sanitizeProfile(p: UserProfile): UserProfile {
   };
 }
 
+export function normalizeStore(db: OfferHuntDatabase): OfferHuntDatabase {
+  const profile: UserProfile = sanitizeProfile(db.profile);
+  const { completeness, missingSlots } = computeProfileCompleteness(profile);
+  profile.completeness = completeness;
+  profile.missingSlots = missingSlots;
+
+  const avatarUrl = profile.avatarUrl;
+  const materials = db.materials.map((item) => {
+    if (avatarUrl && item.dataUrl && item.dataUrl === avatarUrl) {
+      return { ...item, dataUrl: AVATAR_PLACEHOLDER };
+    }
+    return item;
+  });
+
+  const generatedResumes = db.generatedResumes.map((resume) => {
+    const strippedHtml = stripInlinedAvatarHtml(resume.html);
+    if (strippedHtml === resume.html) return resume;
+    return { ...resume, html: strippedHtml };
+  });
+
+  const offers = db.offers.map((offer) => {
+    if (!offer.tailoredResume?.html) return offer;
+    const strippedHtml = stripInlinedAvatarHtml(offer.tailoredResume.html);
+    if (strippedHtml === offer.tailoredResume.html) return offer;
+    return {
+      ...offer,
+      tailoredResume: {
+        ...offer.tailoredResume,
+        html: strippedHtml,
+      },
+    };
+  });
+
+  return {
+    ...db,
+    profile,
+    materials,
+    generatedResumes,
+    offers,
+  };
+}
+
 function parseStore(raw: string): OfferHuntDatabase {
   const parsed = JSON.parse(raw) as Partial<OfferHuntDatabase>;
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
     throw new Error("档案文件格式无效");
   }
   const empty = createEmptyDatabase();
-  const profile: UserProfile = sanitizeProfile({
+  const profile: UserProfile = {
     ...empty.profile,
     ...(parsed.profile ?? {}),
-  });
-  const { completeness, missingSlots } = computeProfileCompleteness(profile);
-  profile.completeness = completeness;
-  profile.missingSlots = missingSlots;
+  };
 
-  return {
+  return normalizeStore({
     profile,
     materials: Array.isArray(parsed.materials) ? parsed.materials : [],
     dialog: Array.isArray(parsed.dialog) ? parsed.dialog : [],
     generatedResumes: Array.isArray(parsed.generatedResumes) ? parsed.generatedResumes : [],
     offers: Array.isArray(parsed.offers) ? parsed.offers : [],
     latestPlaybook: parsed.latestPlaybook ?? null,
-  };
+  });
 }
 
 async function loadSnapshotFromDisk(
@@ -533,7 +631,8 @@ export async function writeStore(workspaceId: string, db: OfferHuntDatabase): Pr
   const id = assertWorkspaceId(workspaceId);
   const release = await acquireStoreLock(id, "write");
   try {
-    const raw = JSON.stringify(db);
+    const normalized = normalizeStore(db);
+    const raw = JSON.stringify(normalized);
     const fingerprint = await persistRaw(id, raw);
     if (fingerprint === null) throw new Error("档案正在被其他请求更新，请重试。");
     publishSnapshot(id, createSnapshot(parseStore(raw), raw, fingerprint));
@@ -554,11 +653,8 @@ export async function updateStore(
         attempt === 0 && usesR2Storage() ? getWorkspaceCache(id).snapshot : null;
       const current = cachedForWrite ?? (await loadLatestSnapshot(id, attempt > 0));
       const draft = structuredClone(current.db) as OfferHuntDatabase;
-      const next = mutator(draft) ?? draft;
-      next.profile = sanitizeProfile(next.profile);
-      const { completeness, missingSlots } = computeProfileCompleteness(next.profile);
-      next.profile.completeness = completeness;
-      next.profile.missingSlots = missingSlots;
+      const mutated = mutator(draft) ?? draft;
+      const next = normalizeStore(mutated);
       next.profile.updatedAt = Date.now();
       const raw = JSON.stringify(next);
       const fingerprint = await persistRaw(id, raw, current.fingerprint);
