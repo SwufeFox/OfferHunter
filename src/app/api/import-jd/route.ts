@@ -61,7 +61,7 @@ ${AGENT_SKILLS.OFFERHUNTER_BOSS_GREETING}
 }`;
 
 export async function POST(req: Request) {
-  const access = guardApiRequest(req, { rateLimit: "ai" });
+  const access = await guardApiRequest(req, { rateLimit: "ai" });
   if (!access.ok) return access.response;
   const wid = access.workspaceId;
 

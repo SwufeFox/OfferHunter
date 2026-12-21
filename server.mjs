@@ -1,5 +1,11 @@
+import { randomBytes } from "node:crypto";
 import { createServer } from "node:http";
 import { parse } from "node:url";
+
+const INTERNAL_PEER_IP_HEADER = "x-offerhunt-peer-ip";
+const INTERNAL_PEER_TOKEN_HEADER = "x-offerhunt-peer-token";
+const peerIpSecret = randomBytes(24).toString("hex");
+process.env.__OFFERHUNT_PEER_IP_SECRET = peerIpSecret;
 
 const args = process.argv.slice(2);
 const dev = args.includes("--dev");
@@ -23,6 +29,13 @@ const handle = app.getRequestHandler();
 await app.prepare();
 
 const server = createServer((req, res) => {
+  delete req.headers[INTERNAL_PEER_IP_HEADER];
+  delete req.headers[INTERNAL_PEER_TOKEN_HEADER];
+  const remoteAddress = req.socket?.remoteAddress?.trim();
+  if (remoteAddress) {
+    req.headers[INTERNAL_PEER_IP_HEADER] = remoteAddress;
+    req.headers[INTERNAL_PEER_TOKEN_HEADER] = peerIpSecret;
+  }
   const parsedUrl = parse(req.url ?? "/", true);
   void handle(req, res, parsedUrl).catch((err) => {
     console.error("Request handler failed:", err);
