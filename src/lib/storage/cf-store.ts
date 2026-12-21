@@ -12,9 +12,23 @@ interface D1DatabaseLike {
   prepare(query: string): D1PreparedStatement;
 }
 
+interface R2ObjectLike {
+  httpEtag?: string;
+  etag?: string;
+}
+
+interface R2ObjectBodyLike extends R2ObjectLike {
+  text(): Promise<string>;
+}
+
 interface R2BucketLike {
-  get(key: string): Promise<{ text(): Promise<string>; httpEtag?: string; etag?: string } | null>;
-  head(key: string): Promise<{ httpEtag?: string; etag?: string } | null>;
+  get(
+    key: string,
+    options?: {
+      onlyIf?: { etagMatches?: string; etagDoesNotMatch?: string };
+    },
+  ): Promise<R2ObjectBodyLike | R2ObjectLike | null>;
+  head(key: string): Promise<R2ObjectLike | null>;
   put(
     key: string,
     value: string,
@@ -22,7 +36,7 @@ interface R2BucketLike {
       onlyIf?: { etagMatches?: string; etagDoesNotMatch?: string };
       httpMetadata?: { contentType?: string };
     },
-  ): Promise<{ httpEtag?: string; etag?: string } | null>;
+  ): Promise<R2ObjectLike | null>;
   delete(key: string): Promise<void>;
   list(options?: { prefix?: string; limit?: number }): Promise<{ objects: Array<{ key: string }> }>;
 }
@@ -31,6 +45,15 @@ interface CfEnvBindings {
   STORE_DB?: D1DatabaseLike;
   STORE_BUCKET?: R2BucketLike;
   OFFERHUNT_STORAGE?: string;
+}
+
+export function getCloudRequestContext(): object | null {
+  try {
+    const ctx = getCloudflareContext();
+    return ctx && typeof ctx === "object" ? ctx : null;
+  } catch {
+    return null;
+  }
 }
 
 function getCfEnv(): CfEnvBindings {
@@ -61,6 +84,11 @@ function computeEtag(value: string): string {
   return createHash("sha256").update(value).digest("hex").slice(0, 24);
 }
 
+export type CloudConditionalGetResult =
+  | { status: "missing" }
+  | { status: "unchanged"; etag: string }
+  | { status: "changed"; text: string; etag: string };
+
 export async function cfStoreGet(key: string): Promise<{ text: string; etag: string } | null> {
   const mode = getCloudStorageMode();
   const env = getCfEnv();
@@ -77,12 +105,47 @@ export async function cfStoreGet(key: string): Promise<{ text: string; etag: str
   if (mode === "r2") {
     if (!env.STORE_BUCKET) throw new Error("STORE_BUCKET R2 绑定缺失");
     const obj = await env.STORE_BUCKET.get(key);
-    if (!obj) return null;
+    if (!obj || !("text" in obj) || typeof obj.text !== "function") return null;
     const text = await obj.text();
     return { text, etag: obj.httpEtag ?? obj.etag ?? computeEtag(text) };
   }
 
   return null;
+}
+
+export async function cfStoreGetIfChanged(
+  key: string,
+  knownEtag: string,
+): Promise<CloudConditionalGetResult> {
+  const mode = getCloudStorageMode();
+  const env = getCfEnv();
+
+  if (mode === "d1") {
+    if (!env.STORE_DB) throw new Error("STORE_DB D1 绑定缺失");
+    const row = await env.STORE_DB.prepare(
+      "SELECT etag, CASE WHEN etag = ? THEN NULL ELSE value END AS value FROM kv_blobs WHERE key = ?",
+    )
+      .bind(knownEtag, key)
+      .first<{ etag: string; value: string | null }>();
+    if (!row) return { status: "missing" };
+    if (row.value === null) return { status: "unchanged", etag: row.etag };
+    return { status: "changed", text: row.value, etag: row.etag };
+  }
+
+  if (mode === "r2") {
+    if (!env.STORE_BUCKET) throw new Error("STORE_BUCKET R2 绑定缺失");
+    const obj = await env.STORE_BUCKET.get(key, {
+      onlyIf: { etagDoesNotMatch: knownEtag },
+    });
+    if (!obj) return { status: "missing" };
+    if (!("text" in obj) || typeof obj.text !== "function") {
+      return { status: "unchanged", etag: obj.httpEtag ?? obj.etag ?? knownEtag };
+    }
+    const text = await obj.text();
+    return { status: "changed", text, etag: obj.httpEtag ?? obj.etag ?? computeEtag(text) };
+  }
+
+  return { status: "missing" };
 }
 
 export async function cfStoreHead(key: string): Promise<string | null> {

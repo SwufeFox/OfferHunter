@@ -6,8 +6,9 @@ import { AVATAR_PLACEHOLDER, stripInlinedAvatarHtml } from "@/lib/avatar-placeho
 import {
   cfStoreDelete,
   cfStoreGet,
-  cfStoreHead,
+  cfStoreGetIfChanged,
   cfStorePut,
+  getCloudRequestContext,
   usesCloudStorage,
 } from "@/lib/storage/cf-store";
 import type { EvidenceSnapshot } from "@/lib/resume-evidence";
@@ -229,14 +230,28 @@ interface WorkspaceCacheEntry {
 interface StoreCacheState {
   byWorkspace: Map<string, WorkspaceCacheEntry>;
   snapshotsByDb: WeakMap<OfferHuntDatabase, StoreSnapshot>;
+  requestPending: WeakMap<object, Map<string, Promise<StoreSnapshot>>>;
 }
 
 function getStoreCache(): StoreCacheState {
   const holder = globalThis as typeof globalThis & { __offerhuntStoreCache?: StoreCacheState };
-  return (holder.__offerhuntStoreCache ??= {
+  const cache = (holder.__offerhuntStoreCache ??= {
     byWorkspace: new Map(),
     snapshotsByDb: new WeakMap(),
+    requestPending: new WeakMap(),
   });
+  cache.requestPending ??= new WeakMap();
+  return cache;
+}
+
+function getRequestPendingMap(requestScope: object): Map<string, Promise<StoreSnapshot>> {
+  const { requestPending } = getStoreCache();
+  let pendingByWorkspace = requestPending.get(requestScope);
+  if (!pendingByWorkspace) {
+    pendingByWorkspace = new Map();
+    requestPending.set(requestScope, pendingByWorkspace);
+  }
+  return pendingByWorkspace;
 }
 
 function getWorkspaceCache(workspaceId: string): WorkspaceCacheEntry {
@@ -387,10 +402,6 @@ function freezeStore<T>(value: T): T {
 }
 
 async function storeFingerprint(workspaceId: string): Promise<string> {
-  if (usesR2Storage()) {
-    const etag = await cfStoreHead(getR2StoreKey(workspaceId));
-    return etag ?? "missing";
-  }
   try {
     const info = await stat(getLocalDbPath(workspaceId), { bigint: true });
     return `${info.dev}:${info.ino}:${info.size}:${info.mtimeNs}:${info.ctimeNs}`;
@@ -581,15 +592,49 @@ async function loadLatestSnapshot(workspaceId: string, force = false): Promise<S
   ) {
     return cached;
   }
-  if (!force && !usesR2Storage() && cache.pending) return cache.pending.promise;
+
+  const isCloud = usesR2Storage();
+  const requestScope = isCloud ? getCloudRequestContext() : null;
+  const requestPendingMap = requestScope ? getRequestPendingMap(requestScope) : null;
+
+  if (!force) {
+    if (isCloud) {
+      const inFlight = requestPendingMap?.get(workspaceId);
+      if (inFlight) return inFlight;
+    } else if (cache.pending) {
+      return cache.pending.promise;
+    }
+  }
 
   const pending = (async () => {
     const existing = getWorkspaceCache(workspaceId).snapshot;
-    if (usesR2Storage() && (!existing || force)) {
-      const snapshot = await loadSnapshotFromDisk(workspaceId, "unknown");
+    if (isCloud) {
+      if (!existing || force) {
+        const snapshot = await loadSnapshotFromDisk(workspaceId, "unknown");
+        publishSnapshot(workspaceId, snapshot);
+        return snapshot;
+      }
+      const result = await cfStoreGetIfChanged(getR2StoreKey(workspaceId), existing.fingerprint);
+      if (result.status === "unchanged") {
+        getWorkspaceCache(workspaceId).lastCheckedAt = Date.now();
+        return existing;
+      }
+      if (result.status === "missing") {
+        if (existing.fingerprint === "missing") {
+          getWorkspaceCache(workspaceId).lastCheckedAt = Date.now();
+          return existing;
+        }
+        const empty = createEmptyDatabase();
+        const snapshot = createSnapshot(empty, JSON.stringify(empty), "missing");
+        publishSnapshot(workspaceId, snapshot);
+        return snapshot;
+      }
+      const db = parseStore(result.text);
+      const snapshot = createSnapshot(db, JSON.stringify(db), result.etag);
       publishSnapshot(workspaceId, snapshot);
       return snapshot;
     }
+
     const fingerprint = await storeFingerprint(workspaceId);
     if (existing?.fingerprint === fingerprint) {
       getWorkspaceCache(workspaceId).lastCheckedAt = Date.now();
@@ -599,11 +644,23 @@ async function loadLatestSnapshot(workspaceId: string, force = false): Promise<S
     publishSnapshot(workspaceId, snapshot);
     return snapshot;
   })();
-  if (!usesR2Storage()) cache.pending = { promise: pending };
+
+  if (isCloud) {
+    if (requestPendingMap && !force) {
+      requestPendingMap.set(workspaceId, pending);
+    }
+  } else {
+    cache.pending = { promise: pending };
+  }
+
   try {
     return await pending;
   } finally {
-    if (!usesR2Storage() && getWorkspaceCache(workspaceId).pending?.promise === pending) {
+    if (isCloud) {
+      if (requestPendingMap?.get(workspaceId) === pending) {
+        requestPendingMap.delete(workspaceId);
+      }
+    } else if (getWorkspaceCache(workspaceId).pending?.promise === pending) {
       getWorkspaceCache(workspaceId).pending = null;
     }
   }
