@@ -123,7 +123,10 @@ export async function generateWebsiteMatchedCss(params: {
   > = [
     {
       type: "text",
-      text: `请直接对照下方附带的 ${validImages.length} 张官网原始截图（以截图视觉为第一依据，防止风格偏移），结合以下总结编写这套简历的完整 CSS：\n\n${dnaBrief}`,
+      text:
+        validImages.length > 0
+          ? `请直接对照下方附带的 ${validImages.length} 张官网原始截图（以截图视觉为第一依据，防止风格偏移），结合以下总结编写这套简历的完整 CSS：\n\n${dnaBrief}`
+          : `请严格依据以下从目标公司官网 HTML/CSS 实测提取的品牌色、字体与版式参数，为这份单页 A4 简历编写一套高度契合该官网品牌气质的完整 CSS：\n\n${dnaBrief}`,
     },
     ...validImages.map((url) => ({
       type: "image_url" as const,
@@ -158,13 +161,221 @@ export async function generateWebsiteMatchedCss(params: {
   }
 }
 
+async function extractHtmlBrandSignals(rawUrl: string): Promise<{
+  inspectedUrl: string;
+  title: string;
+  description: string;
+  themeColor: string;
+  ogImage: string;
+  colors: string[];
+  fonts: string[];
+  cssVars: string[];
+  darkSignals: number;
+}> {
+  const normalizedUrl = /^https?:\/\//i.test(rawUrl.trim())
+    ? rawUrl.trim()
+    : `https://${rawUrl.trim()}`;
+  const parsedUrl = new URL(normalizedUrl);
+  if (parsedUrl.protocol !== "https:") throw new Error("仅支持公开 HTTPS 官网地址。");
+  const host = parsedUrl.hostname.toLowerCase();
+  if (
+    host === "localhost" ||
+    host.endsWith(".local") ||
+    host.endsWith(".internal") ||
+    /^(?:127\.|10\.|192\.168\.|169\.254\.|172\.(?:1[6-9]|2\d|3[01])\.|0\.|\[::1\])/.test(host)
+  ) {
+    throw new Error("不支持访问内网地址。");
+  }
+  const res = await fetch(normalizedUrl, {
+    redirect: "follow",
+    signal: AbortSignal.timeout(5500),
+    headers: {
+      "User-Agent":
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+      Accept: "text/html,application/xhtml+xml;q=0.9,*/*;q=0.8",
+    },
+  });
+  if (!res.ok) throw new Error(`官网访问失败（HTTP ${res.status}）。`);
+  const html = (await res.text()).slice(0, 120_000);
+  const inspectedUrl = res.url || normalizedUrl;
+
+  const title = (html.match(/<title[^>]*>([\s\S]*?)<\/title>/i)?.[1] ?? "")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 100);
+  const description = (
+    html.match(/<meta[^>]+name=["']description["'][^>]+content=["']([^"']+)["']/i)?.[1] ??
+    html.match(/<meta[^>]+content=["']([^"']+)["'][^>]+name=["']description["']/i)?.[1] ??
+    ""
+  )
+    .trim()
+    .slice(0, 180);
+  const themeColor = (
+    html.match(/<meta[^>]+name=["']theme-color["'][^>]+content=["']([^"']+)["']/i)?.[1] ??
+    html.match(/<meta[^>]+content=["']([^"']+)["'][^>]+name=["']theme-color["']/i)?.[1] ??
+    ""
+  ).trim();
+  const ogImage = (
+    html.match(/<meta[^>]+property=["']og:image["'][^>]+content=["']([^"']+)["']/i)?.[1] ??
+    html.match(/<meta[^>]+content=["']([^"']+)["'][^>]+property=["']og:image["']/i)?.[1] ??
+    ""
+  ).trim();
+
+  // Extract top recurring 6-digit hex colors from styles & inline attributes
+  const hexCounts = new Map<string, number>();
+  for (const m of html.matchAll(/#([0-9a-f]{6})\b/gi)) {
+    const hex = `#${m[1]!.toLowerCase()}`;
+    hexCounts.set(hex, (hexCounts.get(hex) ?? 0) + 1);
+  }
+  const colors = [...hexCounts.entries()]
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, 14)
+    .map(([hex]) => hex);
+
+  // Extract CSS custom properties hinting at brand/primary/background
+  const cssVars: string[] = [];
+  for (const m of html.matchAll(/--(?:brand|primary|accent|bg|background|surface|text|ink|color)[a-z0-9_-]*\s*:\s*([^;}{]{2,40})/gi)) {
+    cssVars.push(`${m[0].trim()}`);
+    if (cssVars.length >= 12) break;
+  }
+
+  // Extract font names from Google Fonts or font-family declarations
+  const fontSet = new Set<string>();
+  for (const m of html.matchAll(/fonts\.googleapis\.com\/css2?\?[^"'\s>]*family=([^&"'\s>]+)/gi)) {
+    const fam = decodeURIComponent(m[1]!).split(":")[0]?.replace(/\+/g, " ").trim();
+    if (fam) fontSet.add(fam);
+  }
+  for (const m of html.matchAll(/font-family\s*:\s*([^;}{"']{3,60})/gi)) {
+    const first = m[1]!.split(",")[0]?.replace(/["']/g, "").trim();
+    if (first && !/^(?:inherit|initial|sans-serif|serif|monospace|system-ui)$/i.test(first)) {
+      fontSet.add(first);
+    }
+    if (fontSet.size >= 6) break;
+  }
+
+  const darkSignals = (html.match(/\b(?:dark-mode|theme-dark|bg-black|bg-zinc-950|bg-slate-950|#000000|#09090b|#0a0a0a)\b/gi) ?? []).length;
+
+  return {
+    inspectedUrl,
+    title,
+    description,
+    themeColor,
+    ogImage,
+    colors,
+    fonts: [...fontSet].slice(0, 6),
+    cssVars,
+    darkSignals,
+  };
+}
+
+async function inspectWebsiteFromHtmlWithCss(
+  url: string,
+  options: { generateCss?: boolean },
+): Promise<{ dna: EmployerAestheticDNA; customCss: string | null }> {
+  const key = process.env.OPENAI_API_KEY?.trim();
+  if (!key) throw new Error("未配置模型密钥。");
+  const endpoint = (process.env.OPENAI_BASE_URL || "http://127.0.0.1:3425/v1").replace(/\/+$/, "");
+  const model = process.env.LLM_MODEL?.trim() || "minimax-code/MiniMax-M3.1-Flash";
+
+  const signals = await extractHtmlBrandSignals(url);
+  const response = await fetch(`${endpoint}/chat/completions`, {
+    method: "POST",
+    headers: buildLlmHeaders(key, "offerhunt-style"),
+    signal: AbortSignal.timeout(15000),
+    body: JSON.stringify({
+      model,
+      temperature: 0.15,
+      max_tokens: 1400,
+      response_format: { type: "json_object" },
+      messages: [
+        {
+          role: "system",
+          content:
+            "你是品牌视觉与简历排版设计师。根据目标公司官网公开 HTML/CSS 提取出的真实色彩、字体与元信息，输出一套贴合该官网品牌气质的一页 A4 简历视觉参数（严格 JSON）。严禁编造明显违背提取色值的配色；若无强彩色则用高级黑白灰。字段：vibe（简短风格概括，≤18字）、copyTone（简短文案口吻）、observations（2-3条短中文说明提取到的视觉特征与排版处理）、primaryColor、secondaryColor、backgroundColor、inkColor、headingColor（均为 #RRGGBB）、fontStyle（sans/serif/mono-editorial）、alignment（left/center）、density（compact/regular/airy）、structure（columns/stack/panels）、divider（hairline/bold/none）、radius（0-22整数）、headingWeight（400-900整数）、titleScale（1.6-3数字）。",
+        },
+        {
+          role: "user",
+          content: `目标官网：${signals.inspectedUrl}\n页面提取的品牌信号：${JSON.stringify(signals)}`,
+        },
+      ],
+    }),
+  });
+  if (!response.ok) throw new Error(`官网风格分析失败（HTTP ${response.status}）。`);
+  const data = (await response.json()) as {
+    choices?: Array<{ message?: { content?: string } }>;
+  };
+  const text = (data.choices?.[0]?.message?.content ?? "")
+    .replace(/<think>[\s\S]*?<\/think>/gi, "")
+    .trim();
+  const s = text.indexOf("{");
+  const e = text.lastIndexOf("}");
+  if (s < 0 || e <= s) throw new Error("未返回有效品牌视觉参数。");
+  const result = JSON.parse(text.slice(s, e + 1));
+
+  const dna: EmployerAestheticDNA = {
+    vibe: String(result.vibe || "品牌定制排版").slice(0, 80),
+    copyTone: String(result.copyTone || "简明专业、结论前置").slice(0, 100),
+    visualSignals: Array.isArray(result.observations) && result.observations.length > 0
+      ? result.observations.slice(0, 4).map((x: unknown) => String(x).slice(0, 160))
+      : [`已从 ${new URL(signals.inspectedUrl).hostname} 提取品牌配色与字体风格`],
+    primaryColor: color(result.primaryColor),
+    secondaryColor: color(result.secondaryColor),
+    backgroundColor: color(result.backgroundColor),
+    inkColor: color(result.inkColor),
+    fontStyle: choice(result.fontStyle, ["sans", "serif", "mono-editorial"] as const),
+    fontDetected: signals.fonts[0] || "",
+    inspectedUrl: signals.inspectedUrl,
+    liveInspected: true,
+    website: {
+      capturedAt: Date.now(),
+      headingColor: color(result.headingColor),
+      thumbnail: "",
+      alignment: choice(result.alignment, ["left", "center"] as const),
+      density: choice(result.density, ["compact", "regular", "airy"] as const),
+      structure: choice(result.structure, ["columns", "stack", "panels"] as const),
+      divider: choice(result.divider, ["hairline", "bold", "none"] as const),
+      radius: bounded(result.radius, 0, 22),
+      headingWeight: bounded(result.headingWeight, 400, 900),
+      titleScale: bounded(result.titleScale, 1.6, 3),
+    },
+  };
+
+  const customCss =
+    options.generateCss !== false
+      ? await generateWebsiteMatchedCss({
+          endpoint,
+          apiKey: key,
+          dna,
+          imageDataUrls: [],
+          browserStyles: {
+            themeColor: signals.themeColor,
+            colors: signals.colors.slice(0, 8),
+            fonts: signals.fonts,
+            cssVars: signals.cssVars.slice(0, 6),
+          },
+        })
+      : null;
+
+  return { dna, customCss };
+}
+
 export async function inspectEmployerWebsiteWithCss(
   url: string,
   options: { generateCss?: boolean } = { generateCss: true },
 ): Promise<{ dna: EmployerAestheticDNA; customCss: string | null }> {
   const key = process.env.OPENAI_API_KEY?.trim();
   if (!key) throw new Error("未配置视觉模型密钥。");
-  const captured = await captureWebsite(url);
+  const isWorkers = typeof navigator !== "undefined" && navigator.userAgent === "Cloudflare-Workers";
+  if (isWorkers) {
+    return inspectWebsiteFromHtmlWithCss(url, options);
+  }
+  let captured: Awaited<ReturnType<typeof captureWebsite>>;
+  try {
+    captured = await captureWebsite(url);
+  } catch {
+    // Graceful fallback when local Chromium/Playwright is unavailable
+    return inspectWebsiteFromHtmlWithCss(url, options);
+  }
   const endpoint = (process.env.OPENAI_BASE_URL || "http://127.0.0.1:3425/v1").replace(/\/+$/, "");
   const response = await fetch(`${endpoint}/chat/completions`, {
     method: "POST",

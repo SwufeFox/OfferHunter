@@ -85,7 +85,8 @@ export function buildClearAuthCookieHeader(headers?: HeaderLike): string {
 }
 
 export function isWebsiteCaptureSupported(): boolean {
-  return !(typeof navigator !== "undefined" && navigator.userAgent === "Cloudflare-Workers");
+  // Cloud-native HTML/CSS brand extraction works on Cloudflare Workers as well as local Playwright
+  return true;
 }
 
 export function isAdminAuthorized(req: Request): boolean {

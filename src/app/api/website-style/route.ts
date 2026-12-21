@@ -45,7 +45,7 @@ export async function POST(req: Request) {
     const reason =
       error instanceof Error && /^[\u4e00-\u9fa5]/.test(error.message)
         ? error.message
-        : "未能读取官网截图，请检查网址或更换公开页面。";
+        : "未能读取官网页面，请检查网址或更换公开页面。";
     await recordTelemetryEvent({
       workspaceId: wid,
       event: "website_style_failed",

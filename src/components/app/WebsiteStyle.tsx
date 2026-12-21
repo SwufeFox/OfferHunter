@@ -28,12 +28,10 @@ export function WebsiteStyle({
         <span className="shrink-0 font-semibold">官网风格</span>
         <span className="truncate text-[var(--md-sys-color-on-surface-variant)]">
           {busy
-            ? "正在分析网页截图…"
+            ? "正在提取官网配色与版式…"
             : design
               ? dna.vibe
-              : !websiteCaptureSupported
-                ? "标准排版（云端暂未启用网页截图）"
-                : "未分析截图"}
+              : "未提取官网风格"}
         </span>
         <span className="ml-auto flex shrink-0 items-center gap-1.5">
           {design &&
@@ -50,26 +48,48 @@ export function WebsiteStyle({
       </summary>
       <div className="space-y-4 px-4 pb-4 leading-relaxed">
         {design ? (
-          <div className="grid items-start gap-4 sm:grid-cols-[40%_1fr]">
-            <a
-              href={dna.inspectedUrl}
-              target="_blank"
-              rel="noreferrer"
-              className="block text-xs text-[var(--md-sys-color-primary)] hover:underline"
-            >
-              <img
-                src={design.thumbnail}
-                width="560"
-                height="350"
-                alt={`${offer.company}官网首屏截图`}
-                className="mb-2 w-full rounded-lg border border-black/10"
-              />
-              {new URL(dna.inspectedUrl).hostname}　
-              {new Date(design.capturedAt).toLocaleDateString("zh-CN")}
-            </a>
+          <div className={design.thumbnail ? "grid items-start gap-4 sm:grid-cols-[40%_1fr]" : "space-y-2.5"}>
+            {design.thumbnail ? (
+              <a
+                href={dna.inspectedUrl}
+                target="_blank"
+                rel="noreferrer"
+                className="block text-xs text-[var(--md-sys-color-primary)] hover:underline"
+              >
+                <img
+                  src={design.thumbnail}
+                  width="560"
+                  height="350"
+                  alt={`${offer.company}官网首屏截图`}
+                  className="mb-2 w-full rounded-lg border border-black/10"
+                />
+                {new URL(dna.inspectedUrl).hostname}　
+                {new Date(design.capturedAt).toLocaleDateString("zh-CN")}
+              </a>
+            ) : (
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                <a
+                  href={dna.inspectedUrl}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="font-medium text-[var(--md-sys-color-primary)] hover:underline"
+                >
+                  {(() => {
+                    try {
+                      return new URL(dna.inspectedUrl).hostname;
+                    } catch {
+                      return dna.inspectedUrl;
+                    }
+                  })()} ↗
+                </a>
+                <span className="text-[var(--md-sys-color-on-surface-variant)]">
+                  已从官网提取品牌色与版式 · {new Date(design.capturedAt).toLocaleDateString("zh-CN")}
+                </span>
+              </div>
+            )}
             <div className="space-y-2">
               <p className="font-semibold">
-                {dna.fontDetected}　
+                {dna.fontDetected ? `${dna.fontDetected}　` : ""}
                 {{ columns: "分栏", stack: "纵向", panels: "分块" }[design.structure]}排版
               </p>
               {dna.visualSignals.map((signal, i) => (
@@ -79,16 +99,10 @@ export function WebsiteStyle({
           </div>
         ) : (
           <p>
-            {!dna.liveInspected && dna.visualSignals[0]?.includes("失败")
-              ? dna.visualSignals[0]
-              : "读取公开网页截图，按页面字体、配色和布局调整下方简历。正文不变。"}
+            输入目标公司官网地址，自动提取品牌配色、字体和排版风格应用到下方简历，正文内容不变。
           </p>
         )}
-        {!websiteCaptureSupported ? (
-          <p className="text-xs text-[var(--md-sys-color-on-surface-variant)]">
-            当前云端部署环境暂未启用无头浏览器截图，简历将保持清晰标准排版（本地运行版本支持自动提取官网视觉风格）。
-          </p>
-        ) : (
+        {websiteCaptureSupported && (
         <form
           className="flex flex-wrap items-center gap-2"
           onSubmit={async (event) => {
