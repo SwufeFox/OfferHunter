@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { MaterialVaultPanel } from "@/components/app/MaterialVaultPanel";
+import { Tab, TabList, TabPanel, Tabs } from "@/components/ui/Tabs";
 import { TactileStepSlider, type StepSliderOption } from "@/components/ui/TactileStepSlider";
 import {
   ChevronDown,
@@ -628,7 +629,16 @@ export function ProfileMentorView({
     { id: "materials", label: materials.length ? `素材库 ${materials.length}` : "素材库" },
   ] as const;
 
+  const mobileTab: "review" | "profile" | "materials" = showReview ? "review" : leftTab;
   const mobileTabIndex = showReview ? 0 : leftTab === "profile" ? 1 : 2;
+  function handleMobileTabChange(next: "review" | "profile" | "materials") {
+    if (next === "review") {
+      setShowReview(true);
+    } else {
+      setLeftTab(next);
+      setShowReview(false);
+    }
+  }
   function selectMobileTab(idx: number) {
     if (idx <= 0) {
       setShowReview(true);
@@ -642,6 +652,7 @@ export function ProfileMentorView({
   }
 
   return (
+    <Tabs value={mobileTab} onValueChange={handleMobileTabChange}>
     <div
       onTouchStart={(e) => {
         if (isFirstVisitOnboarding || e.touches.length !== 1) {
@@ -676,61 +687,52 @@ export function ProfileMentorView({
       }`}
     >
       {!isFirstVisitOnboarding && (
-        <nav
+        <TabList
           aria-label="建档视图"
           className="flex shrink-0 justify-evenly border-b border-[var(--md-sys-color-outline-variant)]/60 lg:hidden"
         >
-          <button
-            type="button"
-            className="pane-tab"
-            aria-pressed={showReview}
-            onClick={() => setShowReview(true)}
-          >
+          <Tab value="review" className="pane-tab">
             AI 对话
-          </button>
+          </Tab>
           {tabs.map(({ id, label }) => (
-            <button
-              key={id}
-              type="button"
-              className="pane-tab"
-              aria-pressed={!showReview && leftTab === id}
-              onClick={() => {
-                setLeftTab(id);
-                setShowReview(false);
-              }}
-            >
+            <Tab key={id} value={id} className="pane-tab">
               {label}
-            </button>
+            </Tab>
           ))}
-        </nav>
+        </TabList>
       )}
       {!isFirstVisitOnboarding && (
-      <section
-        aria-label="个人档案和素材"
-        className={`${showReview ? "hidden" : "flex"} min-h-0 flex-1 flex-col bg-[var(--md-sys-color-surface-container-low)] lg:flex lg:h-full`}
-      >
-        <div className="hidden shrink-0 items-center gap-6 px-7 lg:flex">
-          {tabs.map(({ id, label }) => (
-            <button
-              key={id}
-              type="button"
-              className="pane-tab"
-              aria-pressed={leftTab === id}
-              onClick={() => setLeftTab(id)}
+        <>
+          <TabPanel
+            value={leftTab}
+            controlledVisibility
+            className={`${showReview ? "hidden" : "flex"} min-h-0 flex-1 flex-col bg-[var(--md-sys-color-surface-container-low)] lg:flex lg:h-full`}
+          >
+            <section
+              aria-label="个人档案和素材"
+              className="flex min-h-0 flex-1 flex-col"
             >
-              {label}
-            </button>
-          ))}
-        </div>
-        <div key={leftTab} className="flex-1 overflow-y-auto px-5 py-5 sm:px-7">
-          {leftTab === "materials" ? (
-            <MaterialVaultPanel
-              materials={materials}
-              avatarUrl={profile.avatarUrl}
-              onStoreUpdated={onStoreUpdated}
-            />
-          ) : (
-            <div className="space-y-6 text-[13px] leading-relaxed">
+              <Tabs value={leftTab} onValueChange={setLeftTab}>
+                <TabList
+                  aria-label="个人档案和素材视图"
+                  className="hidden shrink-0 items-center gap-6 px-7 lg:flex"
+                >
+                  {tabs.map(({ id, label }) => (
+                    <Tab key={id} value={id} className="pane-tab">
+                      {label}
+                    </Tab>
+                  ))}
+                </TabList>
+                <div key={leftTab} className="flex-1 overflow-y-auto px-5 py-5 sm:px-7">
+                  <TabPanel value="materials">
+                    <MaterialVaultPanel
+                      materials={materials}
+                      avatarUrl={profile.avatarUrl}
+                      onStoreUpdated={onStoreUpdated}
+                    />
+                  </TabPanel>
+                  <TabPanel value="profile">
+                    <div className="space-y-6 text-[13px] leading-relaxed">
               <div className="flex items-start justify-between gap-3">
                 <div className="min-w-0 flex-1 space-y-2">
                   <h2 className="text-xl font-semibold leading-snug">{profile.name || "个人档案"}</h2>
@@ -867,16 +869,30 @@ export function ProfileMentorView({
                       下载 .md
                     </button>
                   </div>
-                  <pre className="mt-2 max-h-72 overflow-auto whitespace-pre-wrap break-words rounded-lg bg-white p-3 font-sans text-xs leading-relaxed text-[var(--md-sys-color-on-surface)]">
+                  <pre
+                    tabIndex={0}
+                    role="region"
+                    aria-label="AI 整理资料 Markdown 内容"
+                    className="mt-2 max-h-72 overflow-auto whitespace-pre-wrap break-words rounded-lg bg-white p-3 font-sans text-xs leading-relaxed text-[var(--md-sys-color-on-surface)]"
+                  >
                     {profile.agentNotesMarkdown}
                   </pre>
                 </details>
               )}
-            </div>
-          )}
-        </div>
-      </section>
+                    </div>
+                  </TabPanel>
+                </div>
+              </Tabs>
+            </section>
+          </TabPanel>
+          <TabPanel value={leftTab === "profile" ? "materials" : "profile"} />
+        </>
       )}
+      <TabPanel
+        value="review"
+        controlledVisibility
+        className={`${showReview ? "flex" : "hidden"} relative min-h-0 min-w-0 flex-1 flex-col lg:flex lg:h-full`}
+      >
       <section
         aria-label="简历点评"
         onDragEnter={(e) => {
@@ -902,7 +918,7 @@ export function ProfileMentorView({
             void quickUploadFiles(e.dataTransfer.files);
           }
         }}
-        className={`${showReview ? "flex" : "hidden"} relative min-h-0 min-w-0 flex-1 flex-col lg:flex lg:h-full`}
+        className="relative flex min-h-0 min-w-0 flex-1 flex-col"
       >
         {draggingOver && (
           <div className="pointer-events-none absolute inset-3 z-20 flex flex-col items-center justify-center gap-2 rounded-[22px] border-2 border-dashed border-[var(--md-sys-color-primary)] bg-[var(--md-sys-color-primary-container)]/85 text-[var(--md-sys-color-on-primary-container)] backdrop-blur-[2px]">
@@ -1207,6 +1223,8 @@ export function ProfileMentorView({
           </div>
         </div>
       </section>
+      </TabPanel>
     </div>
+    </Tabs>
   );
 }

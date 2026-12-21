@@ -33,7 +33,12 @@ export function AgentTracePanel({ steps, running, summary }: AgentTracePanelProp
         )}
       </div>
 
-      <ol className="max-h-64 space-y-2 overflow-y-auto p-3">
+      <ol
+        tabIndex={0}
+        role="region"
+        aria-label="AI 执行过程日志"
+        className="max-h-64 space-y-2 overflow-y-auto p-3"
+      >
         {steps.map((s) => (
           <li
             key={s.id}

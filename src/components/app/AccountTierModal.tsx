@@ -458,7 +458,14 @@ export function AccountTierModal({
 
               {/* Daily quota bar */}
               <div className="mt-3.5">
-                <div className="h-1.5 w-full overflow-hidden rounded-full bg-[var(--md-sys-color-surface-container)]">
+                <div
+                  role="progressbar"
+                  aria-label="今日 AI 额度使用进度"
+                  aria-valuemin={0}
+                  aria-valuemax={100}
+                  aria-valuenow={Math.round(usagePct)}
+                  className="h-1.5 w-full overflow-hidden rounded-full bg-[var(--md-sys-color-surface-container)]"
+                >
                   <div
                     className="h-full rounded-full transition-all duration-500"
                     style={{

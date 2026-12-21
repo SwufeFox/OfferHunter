@@ -121,6 +121,7 @@ export function TactileStepSlider<T extends string>({
         aria-valuemax={count - 1}
         aria-valuenow={activeIdx}
         aria-valuetext={current.label}
+        aria-disabled={disabled}
         onKeyDown={(e) => {
           if (disabled) return;
           if (e.key === "ArrowRight" || e.key === "ArrowUp") {
@@ -235,6 +236,7 @@ export function TactileStepSlider<T extends string>({
               key={opt.id}
               type="button"
               disabled={disabled}
+              aria-pressed={isCurrent}
               onClick={() => onChange(opt.id)}
               className={`rounded-md px-1.5 py-0.5 text-[10.5px] transition-colors ${
                 isCurrent

@@ -95,6 +95,7 @@ function EvidenceList({ store, markdown, scope, snapshot, modified, onEdit }: Pr
                 {onEdit && (
                   <button
                     type="button"
+                    aria-label={`编辑第 ${row.line + 1} 行：${row.text.slice(0, 24)}`}
                     onClick={() => onEdit(row.line)}
                     className="py-1 font-medium text-[var(--md-sys-color-primary)] hover:underline"
                   >
