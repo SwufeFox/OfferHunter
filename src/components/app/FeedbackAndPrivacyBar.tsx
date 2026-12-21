@@ -1,7 +1,8 @@
 "use client";
 
-import { useState } from "react";
-import { MessageSquare, ShieldCheck, ThumbsDown, ThumbsUp, X } from "lucide-react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { MessageSquare, Pause, Play, ShieldCheck, ThumbsDown, ThumbsUp, X } from "lucide-react";
+import { useMotionPreference } from "@/components/app/MotionPreferenceProvider";
 import { submitFeedback } from "@/lib/telemetry/client";
 
 interface FeedbackAndPrivacyBarProps {
@@ -10,11 +11,40 @@ interface FeedbackAndPrivacyBarProps {
 }
 
 export function FeedbackAndPrivacyBar({ currentView }: FeedbackAndPrivacyBarProps) {
+  const { reducedMotion, toggleReducedMotion } = useMotionPreference();
   const [openFeedback, setOpenFeedback] = useState(false);
   const [rating, setRating] = useState<"up" | "down" | "note">("up");
   const [comment, setComment] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [submitted, setSubmitted] = useState(false);
+  const triggerBtnRef = useRef<HTMLButtonElement>(null);
+  const confirmCloseBtnRef = useRef<HTMLButtonElement>(null);
+
+  const closeFeedback = useCallback(() => {
+    setOpenFeedback(false);
+    setSubmitted(false);
+    requestAnimationFrame(() => {
+      triggerBtnRef.current?.focus();
+    });
+  }, []);
+
+  useEffect(() => {
+    if (!openFeedback) return;
+    function onKeyDown(e: KeyboardEvent) {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        closeFeedback();
+      }
+    }
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [openFeedback, closeFeedback]);
+
+  useEffect(() => {
+    if (openFeedback && submitted) {
+      confirmCloseBtnRef.current?.focus();
+    }
+  }, [openFeedback, submitted]);
 
   async function handleSendFeedback(e: React.FormEvent) {
     e.preventDefault();
@@ -29,28 +59,43 @@ export function FeedbackAndPrivacyBar({ currentView }: FeedbackAndPrivacyBarProp
     if (ok) {
       setSubmitted(true);
       setComment("");
-      setTimeout(() => {
-        setOpenFeedback(false);
-        setSubmitted(false);
-      }, 1000);
     }
   }
 
   return (
     <>
-      <footer className="hidden shrink-0 border-t border-[var(--md-sys-color-outline-variant)]/50 bg-[var(--md-sys-color-surface-container-lowest)] px-3 py-1.5 text-[11px] text-[var(--md-sys-color-on-surface-variant)] sm:block sm:px-6">
-        <div className="mx-auto flex max-w-[1440px] flex-wrap items-center justify-between gap-x-4 gap-y-1">
-          <div className="flex items-center gap-1.5">
+      <footer className="shrink-0 border-t border-[var(--md-sys-color-outline-variant)]/50 bg-[var(--md-sys-color-surface-container-lowest)] px-3 py-1 text-[11px] text-[var(--md-sys-color-on-surface-variant)] sm:px-6 sm:py-1.5">
+        <div className="mx-auto flex max-w-[1440px] flex-wrap items-center justify-between gap-x-3 gap-y-1">
+          <div className="flex min-w-0 items-center gap-1.5">
             <ShieldCheck className="size-3.5 shrink-0 text-[var(--md-sys-color-primary)]" aria-hidden />
-            <span>你的数据得到保护</span>
+            <span className="truncate">你的数据得到保护</span>
           </div>
-          <div className="flex items-center gap-3">
+          <div className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1">
             <button
+              type="button"
+              aria-pressed={reducedMotion}
+              aria-label={reducedMotion ? "恢复页面动画" : "暂停页面动画"}
+              onClick={toggleReducedMotion}
+              className={`inline-flex items-center gap-1 rounded-full px-1.5 py-0.5 font-medium transition-colors hover:bg-[var(--md-sys-color-surface-container)] ${
+                reducedMotion
+                  ? "text-[var(--md-sys-color-primary)]"
+                  : "text-[var(--md-sys-color-on-surface-variant)]"
+              }`}
+            >
+              {reducedMotion ? (
+                <Play className="size-3 shrink-0" aria-hidden />
+              ) : (
+                <Pause className="size-3 shrink-0" aria-hidden />
+              )}
+              <span>{reducedMotion ? "已暂停动画" : "暂停动画"}</span>
+            </button>
+            <button
+              ref={triggerBtnRef}
               type="button"
               onClick={() => setOpenFeedback(true)}
               className="inline-flex items-center gap-1 font-medium text-[var(--md-sys-color-primary)] hover:underline"
             >
-              <MessageSquare className="size-3" aria-hidden />
+              <MessageSquare className="size-3 shrink-0" aria-hidden />
               反馈
             </button>
           </div>
@@ -64,7 +109,7 @@ export function FeedbackAndPrivacyBar({ currentView }: FeedbackAndPrivacyBarProp
           aria-label="内测反馈"
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/35 p-4"
           onClick={(e) => {
-            if (e.target === e.currentTarget) setOpenFeedback(false);
+            if (e.target === e.currentTarget) closeFeedback();
           }}
         >
           <div className="w-full max-w-md rounded-[24px] bg-white p-6 shadow-xl">
@@ -73,7 +118,7 @@ export function FeedbackAndPrivacyBar({ currentView }: FeedbackAndPrivacyBarProp
               <button
                 type="button"
                 aria-label="关闭"
-                onClick={() => setOpenFeedback(false)}
+                onClick={closeFeedback}
                 className="rounded-full p-1 text-[var(--md-sys-color-on-surface-variant)] hover:bg-[var(--md-sys-color-surface-container)]"
               >
                 <X className="size-4" />
@@ -84,9 +129,19 @@ export function FeedbackAndPrivacyBar({ currentView }: FeedbackAndPrivacyBarProp
             </p>
 
             {submitted ? (
-              <p className="py-8 text-center text-sm font-medium text-[var(--md-sys-color-primary)]">
-                感谢反馈，已收到！
-              </p>
+              <div className="py-6 text-center" role="status" aria-live="polite">
+                <p className="text-sm font-medium text-[var(--md-sys-color-primary)]">
+                  感谢反馈，已收到！
+                </p>
+                <button
+                  ref={confirmCloseBtnRef}
+                  type="button"
+                  onClick={closeFeedback}
+                  className="mt-5 rounded-full bg-[var(--md-sys-color-primary)] px-5 py-2 text-xs font-medium text-white hover:opacity-90"
+                >
+                  关闭
+                </button>
+              </div>
             ) : (
               <form onSubmit={handleSendFeedback} className="mt-4 space-y-4">
                 <div className="flex gap-2">
@@ -128,7 +183,7 @@ export function FeedbackAndPrivacyBar({ currentView }: FeedbackAndPrivacyBarProp
                 <div className="flex justify-end gap-2">
                   <button
                     type="button"
-                    onClick={() => setOpenFeedback(false)}
+                    onClick={closeFeedback}
                     className="rounded-full px-4 py-2 text-xs font-medium text-[var(--md-sys-color-on-surface-variant)] hover:bg-[var(--md-sys-color-surface-container)]"
                   >
                     取消

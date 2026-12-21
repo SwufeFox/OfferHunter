@@ -1,6 +1,7 @@
 "use client";
 
 import { useId } from "react";
+import { useMotionPreference } from "@/components/app/MotionPreferenceProvider";
 
 interface GeminiSparkProps {
   className?: string;
@@ -14,17 +15,19 @@ interface GeminiSparkProps {
  * High-contrast silhouette engineered to read razor-sharp from 16px favicon to 64px hero.
  */
 export function GeminiSpark({ className = "size-6", spinning = false }: GeminiSparkProps) {
+  const { reducedMotion } = useMotionPreference();
   const uid = useId().replace(/:/g, "");
   const bgId = `oh-bg-${uid}`;
   const beaconId = `oh-beacon-${uid}`;
+  const shouldSpin = spinning && !reducedMotion;
 
   return (
     <svg
       viewBox="0 0 32 32"
       fill="none"
       aria-hidden="true"
-      className={`${className} ${spinning ? "animate-spin" : ""}`}
-      style={spinning ? { animationDuration: "2.4s" } : undefined}
+      className={`${className} ${shouldSpin ? "animate-spin" : ""}`}
+      style={shouldSpin ? { animationDuration: "2.4s" } : undefined}
     >
       <defs>
         <linearGradient id={bgId} x1="4" y1="2" x2="28" y2="30" gradientUnits="userSpaceOnUse">

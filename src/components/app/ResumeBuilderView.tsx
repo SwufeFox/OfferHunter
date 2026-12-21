@@ -21,7 +21,9 @@ import {
   UserCircle2,
   UserX,
 } from "lucide-react";
+import { useMotionPreference } from "@/components/app/MotionPreferenceProvider";
 import { ResumeEvidence } from "@/components/app/ResumeEvidence";
+import { ResumePreviewFrame } from "@/components/app/ResumePreviewFrame";
 import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
 import { TactileStepSlider, type StepSliderOption } from "@/components/ui/TactileStepSlider";
 import { buildResumeDocumentHtml } from "@/lib/resume-html";
@@ -492,6 +494,7 @@ function M3WavyProgress({
   progress: number;
   color: string;
 }) {
+  const { reducedMotion } = useMotionPreference();
   const pct = Math.max(8, Math.min(96, progress));
   // Build a seamless repeating sine wave path spanning 0..1200 (wavelength = 28px, amplitude = 3.2px)
   const wavelength = 28;
@@ -513,21 +516,37 @@ function M3WavyProgress({
         className="relative h-4 shrink-0 overflow-hidden transition-[width] duration-500 ease-out"
         style={{ width: `${pct}%` }}
       >
-        <motion.svg
-          viewBox="0 0 1200 14"
-          preserveAspectRatio="none"
-          className="h-4 w-[1200px] max-w-none"
-          animate={{ x: [0, -wavelength] }}
-          transition={{ duration: 0.9, repeat: Infinity, ease: "linear" }}
-        >
-          <path
-            d={waveD}
-            fill="none"
-            stroke={color}
-            strokeWidth="3.5"
-            strokeLinecap="round"
-          />
-        </motion.svg>
+        {reducedMotion ? (
+          <svg
+            viewBox="0 0 1200 14"
+            preserveAspectRatio="none"
+            className="h-4 w-[1200px] max-w-none"
+          >
+            <path
+              d={waveD}
+              fill="none"
+              stroke={color}
+              strokeWidth="3.5"
+              strokeLinecap="round"
+            />
+          </svg>
+        ) : (
+          <motion.svg
+            viewBox="0 0 1200 14"
+            preserveAspectRatio="none"
+            className="h-4 w-[1200px] max-w-none"
+            animate={{ x: [0, -wavelength] }}
+            transition={{ duration: 0.9, repeat: Infinity, ease: "linear" }}
+          >
+            <path
+              d={waveD}
+              fill="none"
+              stroke={color}
+              strokeWidth="3.5"
+              strokeLinecap="round"
+            />
+          </motion.svg>
+        )}
       </div>
 
       {/* M3 Expressive gap + flat inactive track + end stop dot */}
@@ -556,6 +575,7 @@ function GeneratingResumeCanvas({
   theme: VisualTheme;
   experienceTitles: string[];
 }) {
+  const { reducedMotion } = useMotionPreference();
   const t = THEMES[theme];
   const stageIdx = GENERATION_STAGES.reduce(
     (acc, stage, idx) => (elapsedSec >= stage.minSec ? idx : acc),
@@ -564,20 +584,30 @@ function GeneratingResumeCanvas({
   const current = GENERATION_STAGES[stageIdx]!;
   // Smoothly approach 92% as elapsedSec increases
   const progressPct = Math.min(92, 18 + elapsedSec * 6.5);
+  const pulseClass = reducedMotion ? "" : "animate-pulse";
 
   return (
     <div className="mx-auto min-h-[560px] w-full max-w-[780px] rounded-[20px] border border-[var(--md-sys-color-outline-variant)]/70 bg-white px-6 py-8 shadow-xs sm:px-10">
       {/* Live stage header */}
       <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl bg-[var(--md-sys-color-surface-container-low)] px-4 py-3.5">
         <div className="flex items-center gap-3">
-          <motion.span
-            className="relative flex size-9 shrink-0 items-center justify-center rounded-full text-white"
-            style={{ backgroundColor: t.accent }}
-            animate={{ scale: [1, 1.07, 1] }}
-            transition={{ duration: 1.8, repeat: Infinity, ease: "easeInOut" }}
-          >
-            <Sparkles className="size-4" />
-          </motion.span>
+          {reducedMotion ? (
+            <span
+              className="relative flex size-9 shrink-0 items-center justify-center rounded-full text-white"
+              style={{ backgroundColor: t.accent }}
+            >
+              <Sparkles className="size-4" />
+            </span>
+          ) : (
+            <motion.span
+              className="relative flex size-9 shrink-0 items-center justify-center rounded-full text-white"
+              style={{ backgroundColor: t.accent }}
+              animate={{ scale: [1, 1.07, 1] }}
+              transition={{ duration: 1.8, repeat: Infinity, ease: "easeInOut" }}
+            >
+              <Sparkles className="size-4" />
+            </motion.span>
+          )}
           <div className="min-w-0">
             <AnimatePresence mode="wait" initial={false}>
               <motion.div
@@ -631,7 +661,7 @@ function GeneratingResumeCanvas({
       <div className="mt-8 space-y-6">
         <div className="space-y-2.5 border-b border-[var(--md-sys-color-outline-variant)]/50 pb-5">
           <div className="flex items-center gap-3">
-            <div className="h-6 w-32 animate-pulse rounded-md bg-[var(--md-sys-color-surface-container)]" />
+            <div className={`h-6 w-32 ${pulseClass} rounded-md bg-[var(--md-sys-color-surface-container)]`} />
             <span
               className="rounded-full px-2.5 py-0.5 text-[11px] font-medium"
               style={{
@@ -642,8 +672,8 @@ function GeneratingResumeCanvas({
               {targetRole}
             </span>
           </div>
-          <div className="h-3.5 w-3/4 animate-pulse rounded bg-[var(--md-sys-color-surface-container-low)]" />
-          <div className="h-3 w-1/2 animate-pulse rounded bg-[var(--md-sys-color-surface-container-low)]" />
+          <div className={`h-3.5 w-3/4 ${pulseClass} rounded bg-[var(--md-sys-color-surface-container-low)]`} />
+          <div className={`h-3 w-1/2 ${pulseClass} rounded bg-[var(--md-sys-color-surface-container-low)]`} />
         </div>
 
         <div className="space-y-5">
@@ -656,12 +686,12 @@ function GeneratingResumeCanvas({
                 <span className="text-xs font-medium text-[var(--md-sys-color-on-surface-variant)]">
                   {title}
                 </span>
-                <div className="h-3 w-20 animate-pulse rounded bg-[var(--md-sys-color-surface-container-low)]" />
+                <div className={`h-3 w-20 ${pulseClass} rounded bg-[var(--md-sys-color-surface-container-low)]`} />
               </div>
               <div className="space-y-1.5 pl-2">
-                <div className="h-3 w-11/12 animate-pulse rounded bg-[var(--md-sys-color-surface-container-low)]" />
-                <div className="h-3 w-4/5 animate-pulse rounded bg-[var(--md-sys-color-surface-container-low)]" />
-                <div className="h-3 w-2/3 animate-pulse rounded bg-[var(--md-sys-color-surface-container-low)]" />
+                <div className={`h-3 w-11/12 ${pulseClass} rounded bg-[var(--md-sys-color-surface-container-low)]`} />
+                <div className={`h-3 w-4/5 ${pulseClass} rounded bg-[var(--md-sys-color-surface-container-low)]`} />
+                <div className={`h-3 w-2/3 ${pulseClass} rounded bg-[var(--md-sys-color-surface-container-low)]`} />
               </div>
             </div>
           ))}
@@ -680,6 +710,7 @@ function DesigningOverlay({
   prompt: string;
   aiStages: string[];
 }) {
+  const { reducedMotion } = useMotionPreference();
   const activeStage = aiStages.at(-1) || `正在构思「${prompt || "定制"}」视觉方案…`;
   const progressPct = Math.min(94, 18 + aiStages.length * 18 + elapsedSec * 3.5);
 
@@ -692,12 +723,14 @@ function DesigningOverlay({
       className="absolute inset-0 z-20 flex items-center justify-center overflow-hidden rounded-[20px] bg-white/65 backdrop-blur-[4px]"
     >
       {/* Subtle sweeping shimmer light across the resume sheet */}
-      <motion.div
-        aria-hidden
-        className="pointer-events-none absolute inset-y-0 w-1/2 -skew-x-12 bg-gradient-to-r from-transparent via-[#6366f1]/12 to-transparent"
-        animate={{ x: ["-120%", "260%"] }}
-        transition={{ duration: 2.1, repeat: Infinity, ease: "easeInOut" }}
-      />
+      {!reducedMotion && (
+        <motion.div
+          aria-hidden
+          className="pointer-events-none absolute inset-y-0 w-1/2 -skew-x-12 bg-gradient-to-r from-transparent via-[#6366f1]/12 to-transparent"
+          animate={{ x: ["-120%", "260%"] }}
+          transition={{ duration: 2.1, repeat: Infinity, ease: "easeInOut" }}
+        />
+      )}
 
       <motion.div
         initial={{ scale: 0.96, y: 8 }}
@@ -708,13 +741,19 @@ function DesigningOverlay({
       >
         <div className="flex items-center justify-between gap-2">
           <div className="flex min-w-0 items-center gap-2.5">
-            <motion.span
-              className="flex size-8 shrink-0 items-center justify-center rounded-full bg-gradient-to-tr from-[#2563eb] via-[#6366f1] to-[#a855f7] text-white shadow-xs"
-              animate={{ rotate: [0, 12, -10, 0], scale: [1, 1.08, 1] }}
-              transition={{ duration: 2, repeat: Infinity, ease: "easeInOut" }}
-            >
-              <Palette className="size-4" />
-            </motion.span>
+            {reducedMotion ? (
+              <span className="flex size-8 shrink-0 items-center justify-center rounded-full bg-gradient-to-tr from-[#2563eb] via-[#6366f1] to-[#a855f7] text-white shadow-xs">
+                <Palette className="size-4" />
+              </span>
+            ) : (
+              <motion.span
+                className="flex size-8 shrink-0 items-center justify-center rounded-full bg-gradient-to-tr from-[#2563eb] via-[#6366f1] to-[#a855f7] text-white shadow-xs"
+                animate={{ rotate: [0, 12, -10, 0], scale: [1, 1.08, 1] }}
+                transition={{ duration: 2, repeat: Infinity, ease: "easeInOut" }}
+              >
+                <Palette className="size-4" />
+              </motion.span>
+            )}
             <AnimatePresence mode="wait" initial={false}>
               <motion.div
                 key={activeStage}
@@ -1666,24 +1705,24 @@ export function ResumeBuilderView({
                       </div>
 
                       {/* Live Preview Pane (sandboxed A4 iframe reflecting AI custom CSS) */}
-                      <div className="relative">
-                        <iframe
-                          ref={iframeRef}
-                          title="简历实时预览"
-                          sandbox="allow-same-origin allow-modals"
-                          srcDoc={liveResumeDocHtml}
-                          className="min-h-[700px] w-full rounded-[20px] bg-white shadow-[0_1px_4px_rgba(15,23,42,0.04)]"
-                        />
-                        <AnimatePresence>
-                          {designing && (
-                            <DesigningOverlay
-                              elapsedSec={designElapsedSec}
-                              prompt={visualPrompt}
-                              aiStages={designStages}
-                            />
-                          )}
-                        </AnimatePresence>
-                      </div>
+                      <ResumePreviewFrame
+                        iframeRef={iframeRef}
+                        title="简历实时预览"
+                        srcDoc={liveResumeDocHtml}
+                        inert={designing}
+                        className="min-h-[700px] w-full rounded-[20px] bg-white shadow-[0_1px_4px_rgba(15,23,42,0.04)]"
+                        overlay={
+                          <AnimatePresence>
+                            {designing && (
+                              <DesigningOverlay
+                                elapsedSec={designElapsedSec}
+                                prompt={visualPrompt}
+                                aiStages={designStages}
+                              />
+                            )}
+                          </AnimatePresence>
+                        }
+                      />
                     </div>
                   </div>
                 ) : streaming && !liveMarkdown.trim() ? (
@@ -1714,22 +1753,24 @@ export function ResumeBuilderView({
                         : ""
                     }`}
                   >
-                    <iframe
-                      ref={iframeRef}
+                    <ResumePreviewFrame
+                      iframeRef={iframeRef}
                       title={selected ? `${selected.targetRole} 简历预览` : "简历预览"}
-                      sandbox="allow-same-origin allow-modals"
                       srcDoc={liveResumeDocHtml}
+                      inert={designing}
                       className="h-[min(1080px,calc(100dvh-210px))] min-h-[680px] w-full rounded-[20px] border border-[var(--md-sys-color-outline-variant)]/60 bg-white shadow-xs"
+                      overlay={
+                        <AnimatePresence>
+                          {designing && (
+                            <DesigningOverlay
+                              elapsedSec={designElapsedSec}
+                              prompt={visualPrompt}
+                              aiStages={designStages}
+                            />
+                          )}
+                        </AnimatePresence>
+                      }
                     />
-                    <AnimatePresence>
-                      {designing && (
-                        <DesigningOverlay
-                          elapsedSec={designElapsedSec}
-                          prompt={visualPrompt}
-                          aiStages={designStages}
-                        />
-                      )}
-                    </AnimatePresence>
                   </motion.div>
                 )
               ) : (

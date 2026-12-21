@@ -18,6 +18,7 @@ import {
   Users,
   type LucideIcon,
 } from "lucide-react";
+import { ResumePreviewFrame } from "@/components/app/ResumePreviewFrame";
 import { applyMaterialDynamicSeed } from "@/components/material/MaterialProvider";
 import type { OfferHuntDatabase, OfferStage, StoredOfferRecord } from "@/lib/storage/db";
 
@@ -349,10 +350,9 @@ export function KanbanBoardView({
               </div>
 
               {detailTab === "resume" ? (
-                <iframe
-                  ref={iframeRef}
+                <ResumePreviewFrame
+                  iframeRef={iframeRef}
                   title={`已存档定制简历-${selected.company}`}
-                  sandbox="allow-same-origin allow-modals"
                   srcDoc={selected.tailoredResume.html}
                   className="h-[calc(100vh-276px)] min-h-[480px] w-full rounded-[16px] border border-[var(--md-sys-color-outline-variant)]/70 bg-white"
                 />
