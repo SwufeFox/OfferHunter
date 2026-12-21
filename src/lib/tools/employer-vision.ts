@@ -1,4 +1,5 @@
 import { buildLlmHeaders } from "@/lib/llm-session";
+import { SafeUrlError, safeFetch, validateSafeUrl } from "@/lib/security/safe-fetch";
 import type { EmployerAestheticDNA } from "@/lib/types";
 import { captureWebsite } from "@/lib/tools/website-capture";
 
@@ -175,27 +176,23 @@ async function extractHtmlBrandSignals(rawUrl: string): Promise<{
   const normalizedUrl = /^https?:\/\//i.test(rawUrl.trim())
     ? rawUrl.trim()
     : `https://${rawUrl.trim()}`;
-  const parsedUrl = new URL(normalizedUrl);
-  if (parsedUrl.protocol !== "https:") throw new Error("仅支持公开 HTTPS 官网地址。");
-  const host = parsedUrl.hostname.toLowerCase();
-  if (
-    host === "localhost" ||
-    host.endsWith(".local") ||
-    host.endsWith(".internal") ||
-    /^(?:127\.|10\.|192\.168\.|169\.254\.|172\.(?:1[6-9]|2\d|3[01])\.|0\.|\[::1\])/.test(host)
-  ) {
-    throw new Error("不支持访问内网地址。");
-  }
-  const res = await fetch(normalizedUrl, {
-    redirect: "follow",
-    signal: AbortSignal.timeout(5500),
+  const res = await safeFetch(normalizedUrl, {
+    allowedProtocols: ["https:"],
+    allowNonStandardPorts: false,
+    timeoutMs: 5500,
+    maxRedirects: 3,
+    maxBytes: 256_000,
+    truncateBody: true,
     headers: {
       "User-Agent":
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
       Accept: "text/html,application/xhtml+xml;q=0.9,*/*;q=0.8",
     },
   });
-  if (!res.ok) throw new Error(`官网访问失败（HTTP ${res.status}）。`);
+  if (!res.ok) {
+    await res.cancel();
+    throw new Error(`官网访问失败（HTTP ${res.status}）。`);
+  }
   const html = (await res.text()).slice(0, 120_000);
   const inspectedUrl = res.url || normalizedUrl;
 
@@ -365,16 +362,26 @@ export async function inspectEmployerWebsiteWithCss(
 ): Promise<{ dna: EmployerAestheticDNA; customCss: string | null }> {
   const key = process.env.OPENAI_API_KEY?.trim();
   if (!key) throw new Error("未配置视觉模型密钥。");
+  const normalizedUrl = /^https?:\/\//i.test(url.trim())
+    ? url.trim()
+    : `https://${url.trim()}`;
+  const validated = await validateSafeUrl(normalizedUrl, {
+    allowedProtocols: ["https:"],
+    allowNonStandardPorts: false,
+  });
   const isWorkers = typeof navigator !== "undefined" && navigator.userAgent === "Cloudflare-Workers";
   if (isWorkers) {
-    return inspectWebsiteFromHtmlWithCss(url, options);
+    return inspectWebsiteFromHtmlWithCss(validated.url.href, options);
   }
   let captured: Awaited<ReturnType<typeof captureWebsite>>;
   try {
-    captured = await captureWebsite(url);
-  } catch {
+    captured = await captureWebsite(validated.url.href);
+  } catch (error) {
+    if (error instanceof SafeUrlError) {
+      throw error;
+    }
     // Graceful fallback when local Chromium/Playwright is unavailable
-    return inspectWebsiteFromHtmlWithCss(url, options);
+    return inspectWebsiteFromHtmlWithCss(validated.url.href, options);
   }
   const endpoint = (process.env.OPENAI_BASE_URL || "http://127.0.0.1:3425/v1").replace(/\/+$/, "");
   const response = await fetch(`${endpoint}/chat/completions`, {

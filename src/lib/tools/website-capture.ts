@@ -4,6 +4,7 @@ import type { createServer as createServerFn } from "node:http";
 import type { AddressInfo, connect as connectFn } from "node:net";
 import path from "node:path";
 import type { Browser } from "playwright-core";
+import { validateSafeUrl } from "@/lib/security/safe-fetch";
 
 interface SharpPipeline {
   resize(options: { width: number }): {
@@ -12,12 +13,12 @@ interface SharpPipeline {
 }
 
 export async function captureWebsite(url: string) {
+  const { url: target } = await validateSafeUrl(url, {
+    allowedProtocols: ["https:"],
+    allowNonStandardPorts: false,
+  });
   if (typeof navigator !== "undefined" && navigator.userAgent === "Cloudflare-Workers") {
     throw new Error("当前 Cloudflare 部署未启用浏览器截图，已使用标准排版。");
-  }
-  const target = new URL(url);
-  if (target.protocol !== "https:" || target.port || target.username || target.password) {
-    throw new Error("请输入公开的 HTTPS 官网地址。");
   }
 
   // Load Node-only capture helpers lazily so the Cloudflare Worker bundle stays lean.
