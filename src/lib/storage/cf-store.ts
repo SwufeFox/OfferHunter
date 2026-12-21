@@ -1,4 +1,3 @@
-import { createHash } from "node:crypto";
 import { getCloudflareContext } from "@opennextjs/cloudflare";
 
 interface D1PreparedStatement {
@@ -57,8 +56,19 @@ export function usesCloudStorage(): boolean {
   return getCloudStorageMode() !== "local";
 }
 
-function computeEtag(value: string): string {
-  return createHash("sha256").update(value).digest("hex").slice(0, 24);
+let lastRevisionMs = 0;
+let revisionCounter = 0;
+
+export function createRevisionToken(): string {
+  const now = Date.now();
+  if (now > lastRevisionMs) {
+    lastRevisionMs = now;
+    revisionCounter = 0;
+  } else {
+    revisionCounter += 1;
+  }
+  const randomSuffix = globalThis.crypto.randomUUID().replace(/-/g, "").slice(0, 12);
+  return `${lastRevisionMs.toString(36)}-${revisionCounter.toString(36)}-${randomSuffix}`;
 }
 
 export async function cfStoreGet(key: string): Promise<{ text: string; etag: string } | null> {
@@ -79,7 +89,7 @@ export async function cfStoreGet(key: string): Promise<{ text: string; etag: str
     const obj = await env.STORE_BUCKET.get(key);
     if (!obj) return null;
     const text = await obj.text();
-    return { text, etag: obj.httpEtag ?? obj.etag ?? computeEtag(text) };
+    return { text, etag: obj.httpEtag ?? obj.etag ?? createRevisionToken() };
   }
 
   return null;
@@ -113,7 +123,7 @@ export async function cfStorePut(
 ): Promise<string | null> {
   const mode = getCloudStorageMode();
   const env = getCfEnv();
-  const nextEtag = computeEtag(value);
+  const nextEtag = createRevisionToken();
 
   if (mode === "d1") {
     if (!env.STORE_DB) throw new Error("STORE_DB D1 绑定缺失");
