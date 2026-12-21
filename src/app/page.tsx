@@ -1,17 +1,11 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import dynamic from "next/dynamic";
 import { AnimatePresence, motion } from "framer-motion";
-import { OfferHuntWorkspace } from "@/components/OfferHuntWorkspace";
-import {
-  AccountTierModal,
-  TierBadgeButton,
-  type AccountSnapshot,
-} from "@/components/app/AccountTierModal";
 import { FeedbackAndPrivacyBar } from "@/components/app/FeedbackAndPrivacyBar";
-import { InviteGateModal } from "@/components/app/InviteGateModal";
 import { ProfileMentorView, type MentorExternalTopic } from "@/components/app/ProfileMentorView";
-import { ResumeBuilderView } from "@/components/app/ResumeBuilderView";
+import { TierBadgeButton, type AccountSnapshot } from "@/components/app/TierBadgeButton";
 import { applyMaterialDynamicSeed } from "@/components/material/MaterialProvider";
 import { BriefcaseIcon, ProfileBookIcon, ResumeDocIcon } from "@/components/ui/DynamicNavIcons";
 import { GeminiSpark } from "@/components/ui/GeminiSpark";
@@ -19,6 +13,40 @@ import { useAnnounce } from "@/components/ui/LiveAnnouncer";
 import type { ClientOfferHuntDatabase } from "@/lib/storage/db";
 import { applyStoreMutation, type StoreMutationResult, type StoreUpdater } from "@/lib/store-mutations";
 import { trackEvent } from "@/lib/telemetry/client";
+
+function ViewLoadingFallback({ label }: { label: string }) {
+  return (
+    <div role="status" className="flex min-h-[40dvh] items-center justify-center py-12">
+      <md-circular-progress indeterminate four-color aria-label={label} />
+    </div>
+  );
+}
+
+const ResumeBuilderView = dynamic(
+  () => import("@/components/app/ResumeBuilderView").then((m) => m.ResumeBuilderView),
+  { loading: () => <ViewLoadingFallback label="正在加载简历工作台" /> },
+);
+
+const OfferHuntWorkspace = dynamic(
+  () => import("@/components/OfferHuntWorkspace").then((m) => m.OfferHuntWorkspace),
+  { loading: () => <ViewLoadingFallback label="正在加载投递工作台" /> },
+);
+
+const AccountTierModal = dynamic(
+  () => import("@/components/app/AccountTierModal").then((m) => m.AccountTierModal),
+  { loading: () => null },
+);
+
+const InviteGateModal = dynamic(
+  () => import("@/components/app/InviteGateModal").then((m) => m.InviteGateModal),
+  {
+    loading: () => (
+      <main role="status" className="flex h-dvh items-center justify-center">
+        <md-circular-progress indeterminate four-color aria-label="正在加载访问验证" />
+      </main>
+    ),
+  },
+);
 
 const views = [
   { id: "mentor", label: "建档", Icon: ProfileBookIcon },
@@ -90,6 +118,7 @@ export default function OfferHuntApp() {
   const [websiteCaptureSupported, setWebsiteCaptureSupported] = useState(true);
   const [accountSnapshot, setAccountSnapshot] = useState<AccountSnapshot | null>(null);
   const [accountModalOpen, setAccountModalOpen] = useState(false);
+  const [accountModalMounted, setAccountModalMounted] = useState(false);
   const [showNewTierTag, setShowNewTierTag] = useState(false);
   const [mentorTopic, setMentorTopic] = useState<MentorExternalTopic | null>(null);
   const [builderResumeId, setBuilderResumeId] = useState<string | null>(null);
@@ -263,6 +292,7 @@ export default function OfferHuntApp() {
   async function openAccountModal(source = "header") {
     setShowNewTierTag(false);
     trackEvent("tier_modal_opened", { source, tier: accountSnapshot?.tier ?? "pro" });
+    setAccountModalMounted(true);
     setAccountModalOpen(true);
     const res = await fetch("/api/account");
     if (res.ok) setAccountSnapshot((await res.json()) as AccountSnapshot);
@@ -554,18 +584,20 @@ export default function OfferHuntApp() {
             );
           })}
         </nav>
-        <AccountTierModal
-          open={accountModalOpen}
-          snapshot={accountSnapshot}
-          onClose={() => setAccountModalOpen(false)}
-          onUpdated={(next) => {
-            if (accountSnapshot && next.tier !== accountSnapshot.tier && (next.tier === "pro" || next.tier === "ultra")) {
-              setShowNewTierTag(true);
-            }
-            setAccountSnapshot(next);
-          }}
-          onWorkspaceReload={bootstrap}
-        />
+        {accountModalMounted && (
+          <AccountTierModal
+            open={accountModalOpen}
+            snapshot={accountSnapshot}
+            onClose={() => setAccountModalOpen(false)}
+            onUpdated={(next) => {
+              if (accountSnapshot && next.tier !== accountSnapshot.tier && (next.tier === "pro" || next.tier === "ultra")) {
+                setShowNewTierTag(true);
+              }
+              setAccountSnapshot(next);
+            }}
+            onWorkspaceReload={bootstrap}
+          />
+        )}
     </div>
   );
 }

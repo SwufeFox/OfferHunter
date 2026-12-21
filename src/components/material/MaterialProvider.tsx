@@ -40,14 +40,10 @@ export function MaterialProvider({ children }: { children: ReactNode }) {
         import("@material/web/button/outlined-button.js"),
         import("@material/web/button/text-button.js"),
         import("@material/web/iconbutton/icon-button.js"),
-        import("@material/web/iconbutton/filled-icon-button.js"),
         import("@material/web/progress/linear-progress.js"),
         import("@material/web/progress/circular-progress.js"),
-        import("@material/web/chips/chip-set.js"),
-        import("@material/web/chips/assist-chip.js"),
         import("@material/web/ripple/ripple.js"),
         import("@material/web/divider/divider.js"),
-        import("@material/web/elevation/elevation.js"),
       ]);
     }
   }, []);
