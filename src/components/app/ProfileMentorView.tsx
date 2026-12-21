@@ -16,7 +16,12 @@ import {
 } from "lucide-react";
 import { buildMaterialsFormData } from "@/lib/client/extract-material";
 import { streamPostSse } from "@/lib/sse";
-import type { MentorMessage, OfferHuntDatabase, ProfileExperience } from "@/lib/storage/db";
+import type { ClientOfferHuntDatabase, MentorMessage, ProfileExperience } from "@/lib/storage/db";
+import {
+  applyStoreMutation,
+  type StoreMutationResult,
+  type StoreUpdater,
+} from "@/lib/store-mutations";
 import { trackEvent } from "@/lib/telemetry/client";
 import type { ProgressStepEvent, RunSummary } from "@/lib/types";
 
@@ -98,8 +103,8 @@ export interface MentorExternalTopic {
 }
 
 interface ProfileMentorViewProps {
-  store: OfferHuntDatabase;
-  onStoreUpdated: (next: OfferHuntDatabase) => void;
+  store: ClientOfferHuntDatabase;
+  onStoreUpdated: StoreUpdater;
   onGoToBuilder: () => void;
   externalTopic?: MentorExternalTopic | null;
   onExternalTopicConsumed?: () => void;
@@ -361,7 +366,8 @@ export function ProfileMentorView({
       body: JSON.stringify({ action: "remove_preference", preference: pref }),
     });
     if (res.ok) {
-      onStoreUpdated((await res.json()) as OfferHuntDatabase);
+      const result = (await res.json()) as StoreMutationResult;
+      onStoreUpdated((prev) => applyStoreMutation(prev, result));
     }
   }
   const [elapsedSec, setElapsedSec] = useState(0);
@@ -461,15 +467,18 @@ export function ProfileMentorView({
         return;
       }
       const res = await fetch("/api/materials", { method: "POST", body: prepared.formData });
-      const data = await res.json();
+      const data = (await res.json()) as StoreMutationResult & {
+        error?: string;
+        warnings?: string[];
+      };
       if (!res.ok) {
         setError(data.error || "上传失败");
         return;
       }
-      onStoreUpdated(data as OfferHuntDatabase);
+      onStoreUpdated((prev) => applyStoreMutation(prev, data));
       const warnings = [
         ...prepared.clientErrors,
-        ...(Array.isArray(data.warnings) ? (data.warnings as string[]) : []),
+        ...(Array.isArray(data.warnings) ? data.warnings : []),
       ];
       if (warnings.length > 0) {
         setError(warnings.join("；"));
@@ -564,7 +573,7 @@ export function ProfileMentorView({
     setTraceSteps([]);
 
     try {
-      await streamPostSse<{ store: OfferHuntDatabase; summary: RunSummary }>(
+      await streamPostSse<StoreMutationResult & { summary: RunSummary }>(
         "/api/mentor",
         {
           userMessage: text,
@@ -580,7 +589,7 @@ export function ProfileMentorView({
             setPendingUserText(null);
             setActiveRelatedOffer(null);
             setInstantStarter(null);
-            onStoreUpdated(data.store);
+            onStoreUpdated((prev) => applyStoreMutation(prev, data));
             setLeftTab("profile");
           },
           onError(msg) {
