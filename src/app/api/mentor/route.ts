@@ -167,14 +167,56 @@ function upsertProfileLink(
 function toStep(e: Event): ProgressStepEvent | null {
   const id = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
   const timestamp = Date.now();
+  if (e.type === "llm") {
+    const blocks = Array.isArray(e.res.content) ? e.res.content : [];
+    const textPart = blocks
+      .filter((b): b is { type: "text"; text: string } => b.type === "text" && typeof b.text === "string")
+      .map((b) => b.text)
+      .join(" ")
+      .replace(/<think>[\s\S]*?<\/think>/gi, "")
+      .replace(/\s+/g, " ")
+      .trim();
+    if (textPart) {
+      return {
+        id,
+        timestamp,
+        status: "running",
+        label: textPart.slice(0, 64),
+      };
+    }
+    const firstCall = blocks.find((b) => b.type === "toolCall");
+    if (firstCall && firstCall.type === "toolCall") {
+      const name = firstCall.name;
+      const args = (firstCall.arguments ?? {}) as Record<string, unknown>;
+      if (name === "inspect_public_work") {
+        const target =
+          typeof args.url === "string"
+            ? `查看 ${args.url.replace(/^https?:\/\//, "").slice(0, 38)}…`
+            : typeof args.githubAuthor === "string"
+              ? `查看 GitHub（${args.githubAuthor}）…`
+              : "查看公开作品…";
+        return { id, timestamp, status: "running", label: target };
+      }
+      if (name === "save_agent_markdown") {
+        return { id, timestamp, status: "running", label: "整理结构化资料笔记…" };
+      }
+      if (name === "extract_and_audit_links") {
+        return { id, timestamp, status: "running", label: "检查公开链接可达性…" };
+      }
+      if (name === "commit_mentor_turn") {
+        return { id, timestamp, status: "running", label: "写入档案并生成回复…" };
+      }
+    }
+    return null;
+  }
   if (e.type === "tool") {
     if (e.call.name === "inspect_public_work") {
       const target =
         typeof e.call.arguments?.githubAuthor === "string"
-          ? `查阅 GitHub PR（${e.call.arguments.githubAuthor}${e.call.arguments.repoKeyword ? ` / ${e.call.arguments.repoKeyword}` : ""}）`
+          ? `已查阅 GitHub（${e.call.arguments.githubAuthor}${e.call.arguments.repoKeyword ? ` / ${e.call.arguments.repoKeyword}` : ""}）`
           : typeof e.call.arguments?.url === "string"
-            ? `深度读取公开作品 ${e.call.arguments.url.replace(/^https?:\/\//, "").slice(0, 38)}`
-            : "深度读取公开作品与 PR 证据";
+            ? `已读取 ${e.call.arguments.url.replace(/^https?:\/\//, "").slice(0, 38)}`
+            : "已读取公开作品";
       return {
         id,
         timestamp,
@@ -188,7 +230,7 @@ function toStep(e: Event): ProgressStepEvent | null {
         id,
         timestamp,
         status: e.res.isError ? "error" : "done",
-        label: "整理结构化 Markdown 资料",
+        label: "已整理资料笔记",
         badge: "整理",
       };
     }
@@ -197,7 +239,7 @@ function toStep(e: Event): ProgressStepEvent | null {
         id,
         timestamp,
         status: e.res.isError ? "error" : "done",
-        label: "核验公开作品链接",
+        label: "已核验公开链接",
         badge: "链接",
       };
     }
@@ -206,7 +248,7 @@ function toStep(e: Event): ProgressStepEvent | null {
         id,
         timestamp,
         status: "done",
-        label: "正在更新档案…",
+        label: "已更新个人档案",
         badge: "已入库",
       };
     }

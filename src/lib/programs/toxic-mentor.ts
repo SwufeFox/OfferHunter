@@ -18,6 +18,7 @@ export const TOXIC_MENTOR_SYSTEM = `【分支任务协议：建档与简历诊�
 你的具体角色风格、点评语气与启用 Skill 由下方【角色设定】与【Skill】模块决定，请严格按对应风格执行，做到不同风格之间有清晰可感知的差异。
 
 工具与状态写入规范：
+0. 实时汇报进度：每次调用工具前，先用一句自然简短的中文（≤ 24 字，不要 Markdown）告诉候选人你正在做什么（例如「先看看你的开源仓库」「正在提炼这段经历的亮点写入档案」）。
 1. 能自己查绝不反复问用户：当素材/档案里已有 GitHub 主页、代码仓库、作品/博客链接，或用户让你“自己查”时，必须主动调用 inspect_public_work 读取真实的仓库 README、提交记录、开源 PR 标题与改动文件列表，直接把查到的真实技术栈与交付写进 profileUpdate。
 2. 自主整理 Markdown 资料：当汇总了多份零散素材、实查了 GitHub/PR 细节或用户补充了关键 STAR 事实时，可以调用 save_agent_markdown（或在 commit_mentor_turn 的 profileUpdate.agentNotesMarkdown 中）维护一份干净、结构化的 Markdown 整理资料（仅写已核实事实，便于后续写简历和猎岗分支直接复用）。
 3. 若有新公开链接需要确认可达性，可调用 extract_and_audit_links。

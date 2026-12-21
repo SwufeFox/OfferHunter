@@ -1038,85 +1038,42 @@ export function ProfileMentorView({
             )}
 
             {running && (() => {
-              const linkDone = [...traceSteps]
-                .reverse()
-                .find((s) => s.badge === "查阅" || s.badge === "链接" || s.badge === "整理");
-              const commitDone = traceSteps.find((s) => s.badge === "已入库" || s.badge === "完成");
-              const hasLinksOrMaterials =
-                enabledMatCount > 0 || profile.links.length > 0 || Boolean(linkDone);
-              const notes = [
-                {
-                  who: "整理经历",
-                  done: elapsedSec >= 2 || Boolean(linkDone) || Boolean(commitDone),
-                  active: elapsedSec < 2 && !linkDone && !commitDone,
-                  text:
-                    elapsedSec >= 2 || linkDone || commitDone
-                      ? "已提取关键信息"
-                      : "提取经历要点…",
-                },
-                ...(hasLinksOrMaterials
-                  ? [
-                      {
-                        who: "核对素材",
-                        done: Boolean(linkDone) || Boolean(commitDone),
-                        active: elapsedSec >= 2 && !linkDone && !commitDone,
-                        text: linkDone?.label || "读取已有素材与链接…",
-                      },
-                    ]
-                  : []),
-                {
-                  who: "更新档案",
-                  done: Boolean(commitDone),
-                  active: (hasLinksOrMaterials ? Boolean(linkDone) : elapsedSec >= 2) && !commitDone,
-                  text: commitDone?.label || "写入档案并生成下一问…",
-                },
-              ];
-
+              const visibleSteps = traceSteps.filter((s) => s.label?.trim());
+              const latestStep = visibleSteps.at(-1);
               return (
                 <div
                   role="status"
-                  className="max-w-[90%] rounded-2xl rounded-tl-md bg-[var(--md-sys-color-surface-container-low)]/75 px-4 py-3 text-xs"
+                  className="max-w-[90%] rounded-2xl rounded-tl-md border border-[var(--md-sys-color-outline-variant)]/60 bg-white px-4 py-3 text-xs shadow-2xs"
                 >
-                  <div className="mb-2 flex items-center justify-between gap-3">
-                    <span className="inline-flex items-center gap-2 font-medium text-[var(--md-sys-color-on-surface)]">
-                      <span className="size-2 animate-pulse rounded-full bg-[#5b4ce6]" />
-                      整理中…
-                      <span className="tabular-nums text-[var(--md-sys-color-on-surface-variant)]">
+                  <div className="flex items-center justify-between gap-3">
+                    <span className="inline-flex min-w-0 items-center gap-2 font-medium text-[var(--md-sys-color-on-surface)]">
+                      <Loader2 className="size-3.5 shrink-0 animate-spin text-[var(--md-sys-color-primary)]" />
+                      <span className="truncate">{latestStep?.label || "正在思考…"}</span>
+                      <span className="shrink-0 font-mono text-[11px] tabular-nums text-[var(--md-sys-color-on-surface-variant)]">
                         {elapsedSec}s
                       </span>
                     </span>
                     <button
                       type="button"
                       onClick={stopMentor}
-                      className="text-[11px] font-medium text-[var(--md-sys-color-on-surface-variant)] hover:text-[var(--md-sys-color-error)]"
+                      className="shrink-0 text-[11px] font-medium text-[var(--md-sys-color-on-surface-variant)] hover:text-[var(--md-sys-color-error)]"
                     >
                       停止
                     </button>
                   </div>
-                  <div className="space-y-1.5 border-l-2 border-[#5b4ce6]/25 pl-3">
-                    {notes.map((n) => (
-                      <div
-                        key={n.who}
-                        className={`flex items-center gap-2 transition-opacity ${
-                          n.done || n.active ? "opacity-100" : "opacity-45"
-                        }`}
-                      >
-                        {n.done ? (
-                          <Check className="size-3 shrink-0 text-emerald-600" />
-                        ) : n.active ? (
-                          <Loader2 className="size-3 shrink-0 animate-spin text-[#5b4ce6]" />
-                        ) : (
-                          <span className="size-1.5 shrink-0 rounded-full bg-[var(--md-sys-color-outline-variant)]" />
-                        )}
-                        <span className="shrink-0 font-medium text-[var(--md-sys-color-on-surface)]">
-                          {n.who}
-                        </span>
-                        <span className="truncate text-[var(--md-sys-color-on-surface-variant)]">
-                          {n.text}
-                        </span>
-                      </div>
-                    ))}
-                  </div>
+                  {visibleSteps.length > 1 && (
+                    <div className="mt-2 space-y-1 border-t border-[var(--md-sys-color-outline-variant)]/40 pt-2">
+                      {visibleSteps.slice(0, -1).slice(-4).map((step) => (
+                        <div
+                          key={step.id}
+                          className="flex items-center gap-1.5 text-[11px] text-[var(--md-sys-color-on-surface-variant)]"
+                        >
+                          <Check className="size-3 shrink-0 text-[var(--md-sys-color-primary)]" />
+                          <span className="truncate">{step.label}</span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
                 </div>
               );
             })()}
