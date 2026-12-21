@@ -198,3 +198,52 @@ export async function cfStoreListKeys(prefix: string, limit = 500): Promise<stri
 
   return [];
 }
+
+const R2_LIST_VALUES_CONCURRENCY = 6;
+
+export async function cfStoreListValues(
+  prefix: string,
+  limit = 500,
+): Promise<Array<{ key: string; text: string }>> {
+  if (limit <= 0) return [];
+  const mode = getCloudStorageMode();
+  const env = getCfEnv();
+
+  if (mode === "d1") {
+    if (!env.STORE_DB) throw new Error("STORE_DB D1 绑定缺失");
+    const res = await env.STORE_DB.prepare(
+      "SELECT key, value FROM kv_blobs WHERE key >= ? AND key < ? ORDER BY key ASC LIMIT ?",
+    )
+      .bind(prefix, `${prefix}\uffff`, limit)
+      .all<{ key: string; value: string }>();
+    return (res.results ?? []).map((r) => ({ key: r.key, text: r.value }));
+  }
+
+  if (mode === "r2") {
+    if (!env.STORE_BUCKET) throw new Error("STORE_BUCKET R2 绑定缺失");
+    const bucket = env.STORE_BUCKET;
+    const listed = await bucket.list({ prefix, limit });
+    const keys = listed.objects.map((o) => o.key);
+    if (keys.length === 0) return [];
+
+    const results: Array<{ key: string; text: string } | null> = new Array(keys.length).fill(null);
+    let nextIndex = 0;
+    const workerCount = Math.min(R2_LIST_VALUES_CONCURRENCY, keys.length);
+
+    async function worker(): Promise<void> {
+      while (nextIndex < keys.length) {
+        const idx = nextIndex++;
+        const key = keys[idx];
+        const obj = await bucket.get(key);
+        if (!obj) continue;
+        const text = await obj.text();
+        results[idx] = { key, text };
+      }
+    }
+
+    await Promise.all(Array.from({ length: workerCount }, () => worker()));
+    return results.filter((item): item is { key: string; text: string } => item !== null);
+  }
+
+  return [];
+}
