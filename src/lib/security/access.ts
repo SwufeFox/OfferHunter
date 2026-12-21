@@ -1,4 +1,4 @@
-import { createHmac, timingSafeEqual } from "node:crypto";
+import { createHmac } from "node:crypto";
 import {
   buildCookieString,
   buildWorkspaceCookieHeader,
@@ -13,6 +13,7 @@ import {
 import { readAccountCookie, readEffectiveTier } from "./accounts";
 import { recordBetaAiCall } from "./beta-budget";
 import { checkRateLimit } from "./rate-limit";
+import { deriveSigningKey, safeEqual } from "./signing-secret";
 import { getTierConfig, type TierConfig, type UserTier } from "./tiers";
 
 export const AUTH_COOKIE_NAME = "oh_auth";
@@ -31,24 +32,10 @@ export function isInviteGateEnabled(): boolean {
   return getConfiguredInviteCodes().length > 0;
 }
 
-function getSigningSecret(): string {
-  return (
-    process.env.OFFERHUNT_AUTH_SECRET?.trim() ||
-    process.env.OPENAI_API_KEY?.trim() ||
-    getConfiguredInviteCodes().join("|") ||
-    "offerhunt-local-dev"
-  );
-}
-
 function signInviteCode(code: string): string {
-  return createHmac("sha256", getSigningSecret()).update(`invite:${code}`).digest("base64url");
-}
-
-function safeEqual(a: string, b: string): boolean {
-  const bufA = Buffer.from(a);
-  const bufB = Buffer.from(b);
-  if (bufA.length !== bufB.length) return false;
-  return timingSafeEqual(bufA, bufB);
+  return createHmac("sha256", deriveSigningKey("oh_auth"))
+    .update(`invite:${code}`)
+    .digest("base64url");
 }
 
 export function verifyInviteCode(input: string): string | null {

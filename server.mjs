@@ -5,6 +5,16 @@ const args = process.argv.slice(2);
 const dev = args.includes("--dev");
 process.env.NODE_ENV = dev ? "development" : "production";
 
+if (!dev) {
+  const authSecret = process.env.OFFERHUNT_AUTH_SECRET?.trim() ?? "";
+  if (authSecret.length < 32) {
+    console.error(
+      "[security] OFFERHUNT_AUTH_SECRET is required and must be at least 32 characters in production. Refusing to start.",
+    );
+    process.exit(1);
+  }
+}
+
 function readArg(names) {
   for (let i = 0; i < args.length; i++) {
     const arg = args[i];
