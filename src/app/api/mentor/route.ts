@@ -11,6 +11,7 @@ import {
   toxicMentorProgram,
   type MentorRunState,
 } from "@/lib/programs/toxic-mentor";
+import { resolveMaterialImageUrl } from "@/lib/avatar-placeholder";
 import { guardApiRequest } from "@/lib/security/access";
 import { readStore, updateStore } from "@/lib/storage/db";
 import { recordTelemetryEvent } from "@/lib/telemetry/events";
@@ -382,8 +383,9 @@ export async function POST(req: Request) {
         const updatedDb = await updateStore(wid, (draft) => {
           if (/头像|证件照|简历照/.test(userMessage)) {
             const imgMat = draft.materials.find((m) => m.enabled && m.format === "image" && m.dataUrl);
-            if (imgMat?.dataUrl) {
-              draft.profile.avatarUrl = imgMat.dataUrl;
+            const resolvedAvatar = resolveMaterialImageUrl(imgMat?.dataUrl, draft.profile.avatarUrl);
+            if (resolvedAvatar) {
+              draft.profile.avatarUrl = resolvedAvatar;
               patchedFields.add("avatarUrl");
             }
           }
@@ -550,7 +552,15 @@ export async function POST(req: Request) {
           badge: "完成",
         } satisfies ProgressStepEvent);
 
-        send("result", { store: updatedDb, summary });
+        send("result", {
+          patch: {
+            action: "mentor_turn",
+            profile: updatedDb.profile,
+            dialog: updatedDb.dialog,
+          },
+          updatedAt: updatedDb.profile.updatedAt,
+          summary,
+        });
         if (patchedFields.size > 0) {
           void recordTelemetryEvent({
             workspaceId: wid,

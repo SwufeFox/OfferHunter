@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import {
   ArrowLeft,
@@ -27,9 +27,16 @@ import {
   buildStandardResumeFilename,
   toOnlineFormPlainText,
 } from "@/lib/job-platforms";
+import { hydrateAvatarHtml } from "@/lib/avatar-placeholder";
+import { useAvatarPreviewUrl } from "@/lib/client/use-avatar-preview-url";
 import { streamPostSse } from "@/lib/sse";
 import type { UserTier } from "@/lib/security/tiers";
-import type { OfferHuntDatabase, OfferStage, StoredOfferRecord } from "@/lib/storage/db";
+import type { ClientOfferHuntDatabase, OfferStage, StoredOfferRecord } from "@/lib/storage/db";
+import {
+  applyStoreMutation,
+  type StoreMutationResult,
+  type StoreUpdater,
+} from "@/lib/store-mutations";
 import { trackEvent } from "@/lib/telemetry/client";
 import type { OfferHuntReport, ProgressStepEvent, RunSummary } from "@/lib/types";
 
@@ -152,8 +159,8 @@ function renderActionableStep(text: string) {
 
 interface OfferHuntWorkspaceProps {
   active?: boolean;
-  store: OfferHuntDatabase;
-  onStoreUpdated: (nextStore: OfferHuntDatabase) => void;
+  store: ClientOfferHuntDatabase;
+  onStoreUpdated: StoreUpdater;
   userTier?: UserTier;
   websiteCaptureSupported?: boolean;
   onOpenAccountModal?: (source?: string) => void;
@@ -257,12 +264,13 @@ export function OfferHuntWorkspace({
     setTraceSteps([]);
 
     try {
-      await streamPostSse<{
-        report: OfferHuntReport | null;
-        summary: RunSummary;
-        store?: OfferHuntDatabase;
-        searchSessionId?: string;
-      }>(
+      await streamPostSse<
+        Partial<StoreMutationResult> & {
+          report: OfferHuntReport | null;
+          summary: RunSummary;
+          searchSessionId?: string;
+        }
+      >(
         "/api/hunt",
         { companyScale, searchQuery: query.trim() },
         {
@@ -270,19 +278,25 @@ export function OfferHuntWorkspace({
             setTraceSteps((prev) => [...prev, ev as ProgressStepEvent]);
           },
           onResult(data) {
-            if (data.store) {
-              onStoreUpdated(data.store);
+            if (data.patch && typeof data.updatedAt === "number") {
+              const result: StoreMutationResult = {
+                patch: data.patch,
+                updatedAt: data.updatedAt,
+              };
+              onStoreUpdated((prev) => applyStoreMutation(prev, result));
+              const nextOffers =
+                data.patch.action === "hunt_results" ? data.patch.offers : store.offers;
               const nextSessionId =
                 data.searchSessionId ??
-                data.store.offers.find((o) => o.searchSessionId)?.searchSessionId ??
+                nextOffers.find((o) => o.searchSessionId)?.searchSessionId ??
                 null;
               const sessionOffers = nextSessionId
-                ? data.store.offers.filter((o) => o.searchSessionId === nextSessionId)
-                : data.store.offers;
+                ? nextOffers.filter((o) => o.searchSessionId === nextSessionId)
+                : nextOffers;
               const first =
                 sessionOffers.find((o) => !o.isAlternate) ??
                 sessionOffers[0] ??
-                data.store.offers[0];
+                nextOffers[0];
               setSelectedOfferId(first?.id ?? null);
               setDetailTab("resume");
               if (first?.aestheticDna.primaryColor) {
@@ -326,7 +340,7 @@ export function OfferHuntWorkspace({
       readyCount: store.offers.filter((o) => o.packageReady !== false).length,
     });
     try {
-      await streamPostSse<{ store: OfferHuntDatabase }>(
+      await streamPostSse<Partial<StoreMutationResult>>(
         "/api/tailor-offer",
         { offerId },
         {
@@ -337,8 +351,12 @@ export function OfferHuntWorkspace({
             }
           },
           onResult(data) {
-            if (data.store) {
-              onStoreUpdated(data.store);
+            if (data.patch && typeof data.updatedAt === "number") {
+              const result: StoreMutationResult = {
+                patch: data.patch,
+                updatedAt: data.updatedAt,
+              };
+              onStoreUpdated((prev) => applyStoreMutation(prev, result));
               trackEvent("offer_tailor_completed", { tier: userTier });
             }
           },
@@ -368,6 +386,14 @@ export function OfferHuntWorkspace({
 
   const offers: StoredOfferRecord[] = store.offers;
   const selectedOffer = offers.find((o) => o.id === selectedOfferId) ?? offers[0] ?? null;
+  const avatarPreviewUrl = useAvatarPreviewUrl(store.profile.avatarUrl);
+  const selectedOfferPreviewHtml = useMemo(
+    () =>
+      selectedOffer
+        ? hydrateAvatarHtml(selectedOffer.tailoredResume.html, avatarPreviewUrl)
+        : "",
+    [selectedOffer, avatarPreviewUrl],
+  );
 
   useEffect(() => {
     if (!focusOfferRequest?.id) return;
@@ -442,7 +468,8 @@ export function OfferHuntWorkspace({
         }),
       });
       if (res.ok) {
-        onStoreUpdated((await res.json()) as OfferHuntDatabase);
+        const result = (await res.json()) as StoreMutationResult;
+        onStoreUpdated((prev) => applyStoreMutation(prev, result));
       }
     } catch {
       // Keep optimistic state on transient network hiccup
@@ -459,8 +486,8 @@ export function OfferHuntWorkspace({
         body: JSON.stringify({ action: "import_offer_to_resume", offerId }),
       });
       if (!res.ok) return;
-      const data = (await res.json()) as { store: OfferHuntDatabase; resumeId: string };
-      onStoreUpdated(data.store);
+      const data = (await res.json()) as StoreMutationResult & { resumeId: string };
+      onStoreUpdated((prev) => applyStoreMutation(prev, data));
       onOpenInResumeBuilder?.(data.resumeId);
     } finally {
       setImportingToBuilder(false);
@@ -521,13 +548,14 @@ export function OfferHuntWorkspace({
       <ImportJdDrawer
         open={importJdOpen}
         onClose={() => setImportJdOpen(false)}
-        onImported={(nextStore, offerId) => {
-          onStoreUpdated(nextStore);
+        onImported={(result, offerId) => {
+          onStoreUpdated((prev) => applyStoreMutation(prev, result));
           setSelectedOfferId(offerId);
           setMobileDetailOpen(true);
           setDetailTab("resume");
-          const found = nextStore.offers.find((o) => o.id === offerId);
-          if (found) applyMaterialDynamicSeed(found.aestheticDna.primaryColor);
+          if (result.patch.action === "upsert_offer") {
+            applyMaterialDynamicSeed(result.patch.offer.aestheticDna.primaryColor);
+          }
         }}
       />
       {error && (
@@ -1246,7 +1274,7 @@ export function OfferHuntWorkspace({
                     ref={iframeRef}
                     title={`定制简历-${selectedOffer.company}`}
                     sandbox="allow-same-origin allow-modals"
-                    srcDoc={selectedOffer.tailoredResume.html}
+                    srcDoc={selectedOfferPreviewHtml}
                     className="h-[calc(100vh-168px)] min-h-[540px] w-full rounded-[16px] border border-[var(--md-sys-color-outline-variant)]/60 bg-white"
                   />
                 </>

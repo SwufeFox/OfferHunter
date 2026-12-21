@@ -1,8 +1,14 @@
 import { NextResponse } from "next/server";
 import { buildLlmHeaders } from "@/lib/llm-session";
 import { guardApiRequest } from "@/lib/security/access";
-import { readStore, updateStore, type MaterialFormat, type MaterialItem } from "@/lib/storage/db";
-import { storeResponse } from "@/lib/storage/store-http";
+import {
+  projectClientMaterial,
+  readStore,
+  updateStore,
+  type MaterialFormat,
+  type MaterialItem,
+} from "@/lib/storage/db";
+import { patchResponse } from "@/lib/storage/store-http";
 import { recordTelemetryEvent } from "@/lib/telemetry/events";
 
 export const runtime = "nodejs";
@@ -203,18 +209,30 @@ export async function POST(req: Request) {
     };
 
     if (body.action === "toggle" && body.id) {
+      let nextEnabled = Boolean(body.enabled);
       const db = await updateStore(wid, (draft) => {
         const item = draft.materials.find((m) => m.id === body.id);
-        if (item) item.enabled = body.enabled ?? !item.enabled;
+        if (item) {
+          item.enabled = body.enabled ?? !item.enabled;
+          nextEnabled = item.enabled;
+        }
       });
-      return storeResponse({ workspaceId: wid, session: guard.session, request: req, db });
+      return patchResponse(
+        { action: "toggle_material", id: body.id, enabled: nextEnabled },
+        db.profile.updatedAt,
+        guard.workspaceCookie,
+      );
     }
 
     if (body.action === "delete" && body.id) {
       const db = await updateStore(wid, (draft) => {
         draft.materials = draft.materials.filter((m) => m.id !== body.id);
       });
-      return storeResponse({ workspaceId: wid, session: guard.session, request: req, db });
+      return patchResponse(
+        { action: "delete_material", id: body.id },
+        db.profile.updatedAt,
+        guard.workspaceCookie,
+      );
     }
 
     const text = (body.text ?? "").trim();
@@ -257,7 +275,12 @@ export async function POST(req: Request) {
       event: "material_note_added",
       meta: { length: text.length },
     });
-    return storeResponse({ workspaceId: wid, session: guard.session, request: req, db });
+    const saved = db.materials.find((m) => m.id === item.id) ?? item;
+    return patchResponse(
+      { action: "add_materials", items: [projectClientMaterial(saved)] },
+      db.profile.updatedAt,
+      guard.workspaceCookie,
+    );
   }
 
   // Case 2: Multi-file upload (browser-pre-extracted PDF/DOCX + direct Images, MD, TXT, RTF, CSV, JSON, TEX, HTML, YAML, XML...)
@@ -399,6 +422,7 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: errors.join("；") || "文件解析失败" }, { status: 400 });
   }
 
+  const hadAvatarBefore = Boolean(current.profile.avatarUrl);
   const db = await updateStore(wid, (draft) => {
     draft.materials = [...parsedItems, ...draft.materials].slice(0, maxMaterials);
     if (detectedAvatarUrl && !draft.profile.avatarUrl) {
@@ -412,10 +436,20 @@ export async function POST(req: Request) {
     meta: { ok: true, count: parsedItems.length, formats: parsedItems.map((i) => i.format).join(",") },
   });
 
-  const res = NextResponse.json(
-    { ...db, warnings: errors },
-    { headers: { "Cache-Control": "private, no-store" } },
+  const addedIds = new Set(parsedItems.map((i) => i.id));
+  const leanAddedItems = db.materials
+    .filter((m) => addedIds.has(m.id))
+    .map(projectClientMaterial);
+
+  return patchResponse(
+    {
+      action: "add_materials",
+      items: leanAddedItems,
+      maxMaterials,
+      ...(!hadAvatarBefore && db.profile.avatarUrl ? { avatarUrl: db.profile.avatarUrl } : {}),
+    },
+    db.profile.updatedAt,
+    guard.workspaceCookie,
+    { warnings: errors },
   );
-  if (guard.workspaceCookie) res.headers.append("Set-Cookie", guard.workspaceCookie);
-  return res;
 }
