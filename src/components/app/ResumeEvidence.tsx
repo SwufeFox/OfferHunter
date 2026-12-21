@@ -2,11 +2,11 @@
 
 import { useMemo, useRef, useState } from "react";
 import { ChevronDown, FileSearch, X } from "lucide-react";
-import type { OfferHuntDatabase } from "@/lib/storage/db";
+import type { ClientOfferHuntDatabase, OfferHuntDatabase } from "@/lib/storage/db";
 import { indexResumeSources, materialLimits, type EvidenceSnapshot } from "@/lib/resume-evidence";
 
 interface Props {
-  store: OfferHuntDatabase;
+  store: OfferHuntDatabase | ClientOfferHuntDatabase;
   markdown: string;
   scope: keyof typeof materialLimits;
   snapshot?: EvidenceSnapshot;

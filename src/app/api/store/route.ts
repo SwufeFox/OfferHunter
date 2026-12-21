@@ -1,10 +1,19 @@
+import { createHash } from "node:crypto";
 import { NextResponse } from "next/server";
+import { AVATAR_PLACEHOLDER, resolveMaterialImageUrl } from "@/lib/avatar-placeholder";
 import { buildResumeDocumentHtml } from "@/lib/resume-html";
 import { createSampleDatabase } from "@/lib/sample-profile";
 import { guardApiRequest } from "@/lib/security/access";
-import { deleteStore, updateStore, writeStore, type OfferStage } from "@/lib/storage/db";
-import { storeResponse } from "@/lib/storage/store-http";
-import type { StoreMutationPatch } from "@/lib/store-mutations";
+import {
+  deleteStore,
+  getStoreSnapshot,
+  projectClientResume,
+  updateStore,
+  writeStore,
+  type GeneratedResumeRecord,
+  type OfferStage,
+} from "@/lib/storage/db";
+import { matchesIfNoneMatch, patchResponse, storeResponse } from "@/lib/storage/store-http";
 import { recordTelemetryEvent } from "@/lib/telemetry/events";
 
 export const runtime = "nodejs";
@@ -14,6 +23,35 @@ export async function GET(request: Request) {
   if (!guard.ok) return guard.response;
 
   try {
+    const url = new URL(request.url);
+    const resumeId = url.searchParams.get("resumeId")?.trim();
+    const field = url.searchParams.get("field")?.trim();
+
+    if (resumeId && field === "latex") {
+      const snapshot = await getStoreSnapshot(guard.workspaceId);
+      const resume = snapshot.db.generatedResumes.find((r) => r.id === resumeId);
+      if (!resume) {
+        return NextResponse.json(
+          { error: "未找到对应的简历版本。" },
+          { status: 404, headers: { "Cache-Control": "private, no-store", Vary: "Cookie" } },
+        );
+      }
+      const payload = JSON.stringify({ id: resume.id, latex: resume.latex ?? "" });
+      const bodyBuf = Buffer.from(payload, "utf-8");
+      const etag = `W/"${createHash("sha1").update(bodyBuf).digest("base64url")}"`;
+      const headers = new Headers({
+        "Cache-Control": "private, no-cache, must-revalidate",
+        Vary: "Cookie",
+        ETag: etag,
+      });
+      if (guard.workspaceCookie) headers.append("Set-Cookie", guard.workspaceCookie);
+      if (matchesIfNoneMatch(request.headers.get("if-none-match"), etag)) {
+        return new Response(null, { status: 304, headers });
+      }
+      headers.set("Content-Type", "application/json; charset=utf-8");
+      return new Response(bodyBuf, { status: 200, headers });
+    }
+
     return await storeResponse({
       workspaceId: guard.workspaceId,
       session: guard.session,
@@ -22,22 +60,9 @@ export async function GET(request: Request) {
   } catch {
     return NextResponse.json(
       { error: "档案文件读取失败，原文件已保留。" },
-      { status: 500, headers: { "Cache-Control": "private, no-store" } },
+      { status: 500, headers: { "Cache-Control": "private, no-store", Vary: "Cookie" } },
     );
   }
-}
-
-function patchResponse(
-  patch: StoreMutationPatch,
-  updatedAt: number,
-  workspaceCookie: string | null,
-) {
-  const res = NextResponse.json(
-    { patch, updatedAt },
-    { headers: { "Cache-Control": "private, no-store" } },
-  );
-  if (workspaceCookie) res.headers.append("Set-Cookie", workspaceCookie);
-  return res;
 }
 
 export async function POST(req: Request) {
@@ -46,7 +71,7 @@ export async function POST(req: Request) {
 
   const body = (await req.json()) as
     | { action: "update_profile_basic"; targetRoles?: string[] }
-    | { action: "set_avatar"; avatarUrl: string | null }
+    | { action: "set_avatar"; avatarUrl?: string | null; materialId?: string }
     | { action: "update_offer"; id: string; stage?: OfferStage; notes?: string }
     | {
         action: "reorder_offers";
@@ -90,19 +115,49 @@ export async function POST(req: Request) {
   }
 
   if (body.action === "set_avatar") {
-    const nextAvatar =
-      typeof body.avatarUrl === "string" && body.avatarUrl.startsWith("data:image/")
-        ? body.avatarUrl
-        : undefined;
+    let matchedMaterialId: string | undefined;
+    let cleared = true;
     const db = await updateStore(wid, (draft) => {
+      const prevAvatar = draft.profile.avatarUrl;
+      let nextAvatar: string | undefined;
+
+      if (typeof body.materialId === "string" && body.materialId.trim()) {
+        const mat = draft.materials.find((m) => m.id === body.materialId);
+        const resolved = resolveMaterialImageUrl(mat?.dataUrl, prevAvatar);
+        if (resolved && resolved.startsWith("data:image/")) {
+          nextAvatar = resolved;
+          matchedMaterialId = mat?.id;
+        }
+      } else if (typeof body.avatarUrl === "string" && body.avatarUrl.startsWith("data:image/")) {
+        nextAvatar = body.avatarUrl;
+        const matched = draft.materials.find(
+          (m) => resolveMaterialImageUrl(m.dataUrl, prevAvatar) === nextAvatar,
+        );
+        if (matched) matchedMaterialId = matched.id;
+      }
+
+      // Restore any material previously deduplicated against the old profile avatar
+      // before switching or clearing profile.avatarUrl.
+      if (prevAvatar) {
+        for (const m of draft.materials) {
+          if (m.dataUrl === AVATAR_PLACEHOLDER) {
+            m.dataUrl = prevAvatar;
+          }
+        }
+      }
+
       draft.profile.avatarUrl = nextAvatar;
+      cleared = !nextAvatar;
     });
-    return await storeResponse({
-      workspaceId: wid,
-      session: guard.session,
-      request: req,
-      db,
-    });
+    return patchResponse(
+      {
+        action: "set_avatar",
+        cleared,
+        ...(matchedMaterialId ? { materialId: matchedMaterialId } : {}),
+      },
+      db.profile.updatedAt,
+      guard.workspaceCookie,
+    );
   }
 
   if (body.action === "update_profile_basic") {
@@ -156,12 +211,16 @@ export async function POST(req: Request) {
         }
       }
     });
-    return await storeResponse({
-      workspaceId: wid,
-      session: guard.session,
-      request: req,
-      db,
-    });
+    return patchResponse(
+      {
+        action: "reorder_offers",
+        stage: body.stage,
+        orderedIds,
+        ...(body.movedOfferId ? { movedOfferId: body.movedOfferId, movedUpdatedAt: now } : {}),
+      },
+      db.profile.updatedAt,
+      guard.workspaceCookie,
+    );
   }
 
   if (body.action === "delete_offer") {
@@ -195,13 +254,13 @@ export async function POST(req: Request) {
       const existingIdx = draft.generatedResumes.findIndex((r) => r.id === `from-offer-${offer.id}`);
       const resumeId = `from-offer-${offer.id}`;
       importedId = resumeId;
-      const record = {
+      const record: GeneratedResumeRecord = {
         id: resumeId,
         sourceOfferId: offer.id,
         syncedProfileAt: offer.syncedProfileAt ?? draft.profile.updatedAt,
         targetRole,
         targetJd: offer.jdHighlights.join("\n"),
-        style: "offerhunter" as const,
+        style: "offerhunter",
         visualBrief: offer.aestheticDna.liveInspected
           ? `${offer.company} 官网风格（${offer.aestheticDna.vibe}）`
           : undefined,
@@ -227,15 +286,20 @@ export async function POST(req: Request) {
       }
       draft.generatedResumes = draft.generatedResumes.slice(0, 12);
     });
-    if (!importedId) {
+    const importedRecord = db.generatedResumes.find((r) => r.id === importedId);
+    if (!importedId || !importedRecord) {
       return NextResponse.json({ error: "该岗位尚未生成定制简历。" }, { status: 400 });
     }
-    const res = NextResponse.json(
-      { store: db, resumeId: importedId },
-      { headers: { "Cache-Control": "private, no-store" } },
+    return patchResponse(
+      {
+        action: "upsert_generated_resume",
+        resume: projectClientResume(importedRecord),
+        maxResumes: 12,
+      },
+      db.profile.updatedAt,
+      guard.workspaceCookie,
+      { resumeId: importedId },
     );
-    if (guard.workspaceCookie) res.headers.append("Set-Cookie", guard.workspaceCookie);
-    return res;
   }
 
   if (body.action === "save_resume_markdown") {
@@ -262,12 +326,18 @@ export async function POST(req: Request) {
         }
       }
     });
-    return await storeResponse({
-      workspaceId: wid,
-      session: guard.session,
-      request: req,
-      db,
-    });
+    const saved = db.generatedResumes.find((r) => r.id === body.id);
+    return patchResponse(
+      {
+        action: "save_resume_markdown",
+        id: body.id,
+        markdown: saved?.markdown ?? nextMd,
+        html: saved?.html ?? "",
+        ...(saved?.sourceOfferId ? { sourceOfferId: saved.sourceOfferId, offerUpdatedAt: now } : {}),
+      },
+      db.profile.updatedAt,
+      guard.workspaceCookie,
+    );
   }
 
   if (body.action === "save_preference") {
@@ -279,12 +349,11 @@ export async function POST(req: Request) {
       const prev = (draft.profile.preferences ?? []).filter((p) => p !== pref);
       draft.profile.preferences = [...prev, pref].slice(-12);
     });
-    return await storeResponse({
-      workspaceId: wid,
-      session: guard.session,
-      request: req,
-      db,
-    });
+    return patchResponse(
+      { action: "set_preferences", preferences: db.profile.preferences ?? [] },
+      db.profile.updatedAt,
+      guard.workspaceCookie,
+    );
   }
 
   if (body.action === "remove_preference") {
@@ -292,12 +361,11 @@ export async function POST(req: Request) {
     const db = await updateStore(wid, (draft) => {
       draft.profile.preferences = (draft.profile.preferences ?? []).filter((p) => p !== pref);
     });
-    return await storeResponse({
-      workspaceId: wid,
-      session: guard.session,
-      request: req,
-      db,
-    });
+    return patchResponse(
+      { action: "set_preferences", preferences: db.profile.preferences ?? [] },
+      db.profile.updatedAt,
+      guard.workspaceCookie,
+    );
   }
 
   if (body.action === "clear_dialog") {

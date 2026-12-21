@@ -1,6 +1,6 @@
 import { guardApiRequest, isWebsiteCaptureSupported } from "@/lib/security/access";
 import { readStore, updateStore } from "@/lib/storage/db";
-import { storeResponse } from "@/lib/storage/store-http";
+import { patchResponse } from "@/lib/storage/store-http";
 import { recordTelemetryEvent } from "@/lib/telemetry/events";
 import { inspectEmployerWebsiteWithCss } from "@/lib/tools/employer-vision";
 import { applyCustomCssToOfferHtml, restyleResumeHtml } from "@/lib/templates/offerhunter-renderer";
@@ -67,5 +67,13 @@ export async function POST(req: Request) {
     event: "website_style_succeeded",
     meta: { customCss: Boolean(customCss) },
   });
-  return storeResponse({ workspaceId: wid, session: guard.session, request: req, db: updated });
+  const updatedOffer = updated.offers.find((item) => item.id === id);
+  if (!updatedOffer) {
+    return Response.json({ error: "该投递记录已移除。" }, { status: 404 });
+  }
+  return patchResponse(
+    { action: "upsert_offer", offer: updatedOffer },
+    updated.profile.updatedAt,
+    guard.workspaceCookie,
+  );
 }

@@ -4,8 +4,8 @@ import { buildLlmHeaders, forkOpenAIMessages } from "@/lib/llm-session";
 import { indexResumeSources, materialLimits } from "@/lib/resume-evidence";
 import { guardApiRequest } from "@/lib/security/access";
 import { recordBetaTokenUsage, type LlmUsagePayload } from "@/lib/security/beta-budget";
-import { readStore, updateStore } from "@/lib/storage/db";
-import { storeResponse } from "@/lib/storage/store-http";
+import { projectClientResume, readStore, updateStore } from "@/lib/storage/db";
+import { patchResponse } from "@/lib/storage/store-http";
 import {
   applyCustomCssToOfferHtml,
   renderOfferHunterHtml,
@@ -314,7 +314,18 @@ export async function POST(req: Request) {
         };
         try {
           const updated = await executeTailor((ev) => send("trace", ev));
-          send("result", { store: updated });
+          const updatedOffer = updated.offers.find((o) => o.id === offerId);
+          const linkedResume = updated.generatedResumes.find((r) => r.sourceOfferId === offerId);
+          if (updatedOffer) {
+            send("result", {
+              patch: {
+                action: "tailor_offer",
+                offer: updatedOffer,
+                ...(linkedResume ? { linkedResume: projectClientResume(linkedResume) } : {}),
+              },
+              updatedAt: updated.profile.updatedAt,
+            });
+          }
         } catch (err) {
           send("error", { message: err instanceof Error ? err.message : "定制生成失败，请重试。" });
         } finally {
@@ -338,7 +349,20 @@ export async function POST(req: Request) {
 
   try {
     const updated = await executeTailor();
-    return storeResponse({ workspaceId: wid, session: access.session, request: req, db: updated });
+    const updatedOffer = updated.offers.find((o) => o.id === offerId);
+    const linkedResume = updated.generatedResumes.find((r) => r.sourceOfferId === offerId);
+    if (!updatedOffer) {
+      return NextResponse.json({ error: "该岗位记录已移除。" }, { status: 404 });
+    }
+    return patchResponse(
+      {
+        action: "tailor_offer",
+        offer: updatedOffer,
+        ...(linkedResume ? { linkedResume: projectClientResume(linkedResume) } : {}),
+      },
+      updated.profile.updatedAt,
+      access.workspaceCookie,
+    );
   } catch (err) {
     return NextResponse.json(
       { error: err instanceof Error ? err.message : "定制生成失败，请重试。" },

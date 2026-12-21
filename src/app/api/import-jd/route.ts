@@ -5,6 +5,7 @@ import { indexResumeSources, materialLimits } from "@/lib/resume-evidence";
 import { guardApiRequest } from "@/lib/security/access";
 import { recordBetaTokenUsage, type LlmUsagePayload } from "@/lib/security/beta-budget";
 import { readStore, updateStore } from "@/lib/storage/db";
+import { patchResponse } from "@/lib/storage/store-http";
 import {
   applyCustomCssToOfferHtml,
   renderOfferHunterHtml,
@@ -290,10 +291,14 @@ export async function POST(req: Request) {
     });
   });
 
-  const res = NextResponse.json(
-    { store: updated, offerId },
-    { headers: { "Cache-Control": "private, no-store" } },
+  const createdOffer = updated.offers.find((o) => o.id === offerId);
+  if (!createdOffer) {
+    return NextResponse.json({ error: "导入岗位保存失败，请重试。" }, { status: 500 });
+  }
+  return patchResponse(
+    { action: "upsert_offer", offer: createdOffer },
+    updated.profile.updatedAt,
+    access.workspaceCookie,
+    { offerId },
   );
-  if (access.workspaceCookie) res.headers.append("Set-Cookie", access.workspaceCookie);
-  return res;
 }
