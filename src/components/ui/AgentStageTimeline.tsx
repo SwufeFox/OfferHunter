@@ -78,7 +78,7 @@ export function AgentStageTimeline({
             <button
               type="button"
               onClick={onStop}
-              className="rounded-full px-2 py-0.5 text-[11px] font-medium text-[var(--md-sys-color-on-surface-variant)] transition-colors hover:bg-[var(--md-sys-color-surface-container-low)] hover:text-[var(--md-sys-color-error)]"
+              className="compact-target rounded-full px-2 py-0.5 text-[11px] font-medium text-[var(--md-sys-color-on-surface-variant)] transition-colors hover:bg-[var(--md-sys-color-surface-container-low)] hover:text-[var(--md-sys-color-error)]"
             >
               停止
             </button>

@@ -122,7 +122,7 @@ export function ImportJdDrawer({
               <button
                 type="button"
                 onClick={() => setJdImage(null)}
-                className="ml-auto text-xs text-[var(--md-sys-color-error)] hover:underline"
+                className="compact-target-tight ml-auto shrink-0 rounded-md px-1 text-xs text-[var(--md-sys-color-error)] hover:underline"
               >
                 移除
               </button>

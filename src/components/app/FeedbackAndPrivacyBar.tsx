@@ -78,7 +78,7 @@ export function FeedbackAndPrivacyBar({ currentView }: FeedbackAndPrivacyBarProp
             <button
               type="button"
               onClick={() => setOpenFeedback(true)}
-              className="inline-flex items-center gap-1 font-medium text-[var(--md-sys-color-primary)] hover:underline"
+              className="compact-target-tight gap-1 rounded-md font-medium text-[var(--md-sys-color-primary)] hover:underline"
             >
               <MessageSquare className="size-3 shrink-0" aria-hidden />
               反馈
