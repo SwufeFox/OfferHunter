@@ -15,6 +15,7 @@ import { ResumeBuilderView } from "@/components/app/ResumeBuilderView";
 import { applyMaterialDynamicSeed } from "@/components/material/MaterialProvider";
 import { BriefcaseIcon, ProfileBookIcon, ResumeDocIcon } from "@/components/ui/DynamicNavIcons";
 import { GeminiSpark } from "@/components/ui/GeminiSpark";
+import { useAnnounce } from "@/components/ui/LiveAnnouncer";
 import type { OfferHuntDatabase } from "@/lib/storage/db";
 import { applyStoreMutation, type StoreMutationResult } from "@/lib/store-mutations";
 import { trackEvent } from "@/lib/telemetry/client";
@@ -68,6 +69,7 @@ export default function OfferHuntApp() {
   const [hoveredView, setHoveredView] = useState<AppView | null>(null);
   const [luckyCharm, setLuckyCharm] = useState<{ id: number; text: string } | null>(null);
   const [sparkSpin, setSparkSpin] = useState(0);
+  const announcePolite = useAnnounce("polite");
   const charmTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [store, setStore] = useState<OfferHuntDatabase | null>(null);
   const [loadFailed, setLoadFailed] = useState(false);
@@ -278,6 +280,7 @@ export default function OfferHuntApp() {
                   const text = pool[Math.floor(Math.random() * pool.length)] ?? LUCKY_CHARMS[0];
                   const id = Date.now();
                   setLuckyCharm({ id, text });
+                  announcePolite(`抽中求职好运签：${text}`);
                   if (charmTimerRef.current) clearTimeout(charmTimerRef.current);
                   charmTimerRef.current = setTimeout(() => {
                     setLuckyCharm(null);

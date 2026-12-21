@@ -2,6 +2,8 @@
 
 import { useEffect, useRef, useState } from "react";
 import { MaterialVaultPanel } from "@/components/app/MaterialVaultPanel";
+import { useAnnounce } from "@/components/ui/LiveAnnouncer";
+import { StepStatusIndicator } from "@/components/ui/StepStatusIndicator";
 import { TactileStepSlider, type StepSliderOption } from "@/components/ui/TactileStepSlider";
 import {
   ChevronDown,
@@ -12,7 +14,6 @@ import {
   ArrowUpRight,
   CloudUpload,
   Loader2,
-  Check,
 } from "lucide-react";
 import { buildMaterialsFormData } from "@/lib/client/extract-material";
 import { streamPostSse } from "@/lib/sse";
@@ -344,6 +345,8 @@ export function ProfileMentorView({
     role: string;
   } | null>(null);
   const [running, setRunning] = useState(false);
+  const announcePolite = useAnnounce("polite");
+  const lastStepAnnouncedRef = useRef<string>("");
 
   useEffect(() => {
     if (!externalTopic?.text) return;
@@ -368,6 +371,20 @@ export function ProfileMentorView({
   const [pendingUserText, setPendingUserText] = useState<string | null>(null);
   const [traceSteps, setTraceSteps] = useState<ProgressStepEvent[]>([]);
   const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!running) {
+      lastStepAnnouncedRef.current = "";
+      return;
+    }
+    const visibleSteps = traceSteps.filter((s) => s.label?.trim());
+    const latestStep = visibleSteps.at(-1);
+    const label = latestStep?.label || "正在思考…";
+    const key = `${latestStep?.id ?? "thinking"}:${label}`;
+    if (key === lastStepAnnouncedRef.current) return;
+    lastStepAnnouncedRef.current = key;
+    announcePolite(label);
+  }, [running, traceSteps, announcePolite]);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const quickFileRef = useRef<HTMLInputElement>(null);
   const conversation = useRef<HTMLDivElement>(null);
@@ -843,7 +860,9 @@ export function ProfileMentorView({
                     <button
                       type="button"
                       onClick={() => {
-                        void navigator.clipboard.writeText(profile.agentNotesMarkdown ?? "");
+                        void navigator.clipboard
+                          .writeText(profile.agentNotesMarkdown ?? "")
+                          .then(() => announcePolite("已复制 AI 整理资料"));
                       }}
                       className="rounded-full border border-[var(--md-sys-color-outline-variant)] bg-white px-2.5 py-0.5 text-[11px] text-[var(--md-sys-color-on-surface-variant)] hover:text-[var(--md-sys-color-on-surface)]"
                     >
@@ -915,8 +934,19 @@ export function ProfileMentorView({
         </header>
         <div ref={conversation} className="min-h-0 flex-1 overflow-y-auto px-5 sm:px-8">
           <div className="mx-auto flex min-h-full max-w-[44rem] flex-col gap-5 py-5">
+            <div
+              role="log"
+              aria-live="polite"
+              aria-relevant="additions"
+              aria-label="建档对话记录"
+              className={
+                recentChat.length === 0 && !instantStarter && isFirstVisitOnboarding
+                  ? "my-auto flex flex-col gap-5"
+                  : "flex flex-col gap-5"
+              }
+            >
             {recentChat.length === 0 && !instantStarter && (
-              <div className={isFirstVisitOnboarding ? "my-auto space-y-4 py-2" : "space-y-4"}>
+              <div className="space-y-4 py-2">
                 <div className="rounded-2xl rounded-tl-md bg-[var(--md-sys-color-surface-container-low)]/75 px-5 py-5 sm:px-6">
                   <h3 className="text-lg font-semibold leading-snug text-[var(--md-sys-color-on-surface)] sm:text-xl">
                     直接说说你做过什么
@@ -1026,13 +1056,14 @@ export function ProfileMentorView({
                 </div>
               </div>
             )}
+            </div>
 
             {uploading && (
               <div
                 role="status"
                 className="flex items-center gap-2.5 text-xs text-[var(--md-sys-color-primary)]"
               >
-                <Loader2 className="size-3.5 animate-spin" />
+                <Loader2 aria-hidden="true" className="size-3.5 animate-spin" />
                 <span>正在读取并识别文件…</span>
               </div>
             )}
@@ -1042,12 +1073,14 @@ export function ProfileMentorView({
               const latestStep = visibleSteps.at(-1);
               return (
                 <div
-                  role="status"
                   className="max-w-[90%] rounded-2xl rounded-tl-md border border-[var(--md-sys-color-outline-variant)]/60 bg-white px-4 py-3 text-xs shadow-2xs"
                 >
                   <div className="flex items-center justify-between gap-3">
                     <span className="inline-flex min-w-0 items-center gap-2 font-medium text-[var(--md-sys-color-on-surface)]">
-                      <Loader2 className="size-3.5 shrink-0 animate-spin text-[var(--md-sys-color-primary)]" />
+                      <Loader2
+                        aria-hidden="true"
+                        className="size-3.5 shrink-0 animate-spin text-[var(--md-sys-color-primary)]"
+                      />
                       <span className="truncate">{latestStep?.label || "正在思考…"}</span>
                       <span className="shrink-0 font-mono text-[11px] tabular-nums text-[var(--md-sys-color-on-surface-variant)]">
                         {elapsedSec}s
@@ -1068,7 +1101,7 @@ export function ProfileMentorView({
                           key={step.id}
                           className="flex items-center gap-1.5 text-[11px] text-[var(--md-sys-color-on-surface-variant)]"
                         >
-                          <Check className="size-3 shrink-0 text-[var(--md-sys-color-primary)]" />
+                          <StepStatusIndicator status="done" variant="compact" />
                           <span className="truncate">{step.label}</span>
                         </div>
                       ))}

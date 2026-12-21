@@ -7,6 +7,7 @@ import {
   TierUpgradeCeremony,
   type UpgradeCeremonyTier,
 } from "@/components/app/TierUpgradeCeremony";
+import { useAnnounce } from "@/components/ui/LiveAnnouncer";
 import type { PublicAccount } from "@/lib/security/accounts";
 import type { BetaBudgetSnapshot } from "@/lib/security/beta-budget";
 import type { PublicReferralSummary } from "@/lib/security/referrals";
@@ -143,6 +144,7 @@ export function AccountTierModal({
   const [notice, setNotice] = useState<string | null>(null);
   const [copiedInvite, setCopiedInvite] = useState(false);
   const [ceremonyTier, setCeremonyTier] = useState<UpgradeCeremonyTier | null>(null);
+  const announcePolite = useAnnounce("polite");
   const [pricingVote, setPricingVote] = useState<string | null>(() => {
     if (typeof window === "undefined") return null;
     try {
@@ -154,6 +156,7 @@ export function AccountTierModal({
 
   function handlePricingVote(price: string) {
     setPricingVote(price);
+    announcePolite(`已记录你的意向（${price}），正式上线将送早鸟 5 折。`);
     try {
       window.localStorage.setItem("offerhunt_pricing_vote", price);
     } catch {
@@ -277,6 +280,7 @@ export function AccountTierModal({
     try {
       await navigator.clipboard.writeText(shareUrl);
       setCopiedInvite(true);
+      announcePolite("已复制邀请链接");
       setTimeout(() => setCopiedInvite(false), 1800);
       trackEvent("referral_link_copied", { ref: code, tier: snapshot?.tier ?? "free" });
     } catch {

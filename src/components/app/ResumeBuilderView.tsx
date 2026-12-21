@@ -23,6 +23,7 @@ import {
 } from "lucide-react";
 import { ResumeEvidence } from "@/components/app/ResumeEvidence";
 import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
+import { useAnnounce } from "@/components/ui/LiveAnnouncer";
 import { TactileStepSlider, type StepSliderOption } from "@/components/ui/TactileStepSlider";
 import { buildResumeDocumentHtml } from "@/lib/resume-html";
 import { streamPostSse } from "@/lib/sse";
@@ -817,6 +818,16 @@ export function ResumeBuilderView({
   const [aiEditPrompt, setAiEditPrompt] = useState("");
   const [aiEditing, setAiEditing] = useState(false);
   const [aiEditError, setAiEditError] = useState<string | null>(null);
+  const announcePolite = useAnnounce("polite");
+  const announceAssertive = useAnnounce("assertive");
+  const prevErrorRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    if (!prevErrorRef.current && error) {
+      announceAssertive(error);
+    }
+    prevErrorRef.current = error;
+  }, [error, announceAssertive]);
 
   const AI_EDIT_PRESETS = [
     { label: "精简到一页", prompt: "在不丢失核心亮点的前提下，把全文精简压缩到标准单页 A4 最佳篇幅，去掉冗余措辞。" },
@@ -935,6 +946,7 @@ export function ResumeBuilderView({
   async function commitEditedMarkdown(recordId: string, nextMd: string) {
     if (savingEdit) return;
     setSavingEdit(true);
+    announcePolite("正在保存简历修改");
     try {
       const res = await fetch("/api/store", {
         method: "POST",
@@ -948,6 +960,7 @@ export function ResumeBuilderView({
           delete next[recordId];
           return next;
         });
+        announcePolite("简历修改已保存");
       }
     } finally {
       setSavingEdit(false);
@@ -1228,8 +1241,12 @@ export function ResumeBuilderView({
       </div>
 
       {error && (
-        <div className="flex items-center gap-2.5 rounded-[20px] bg-[var(--md-sys-color-error-container)] px-4 py-3 text-xs text-[var(--md-sys-color-error)]">
-          <AlertCircle className="size-4 shrink-0" />
+        <div
+          role="alert"
+          aria-live="off"
+          className="flex items-center gap-2.5 rounded-[20px] bg-[var(--md-sys-color-error-container)] px-4 py-3 text-xs text-[var(--md-sys-color-error)]"
+        >
+          <AlertCircle aria-hidden="true" className="size-4 shrink-0" />
           <span>{error}</span>
         </div>
       )}
@@ -1458,6 +1475,9 @@ export function ResumeBuilderView({
                             viewMode === "latex" ? selected.latex : activeMarkdown,
                           );
                           setCopied(true);
+                          announcePolite(
+                            viewMode === "latex" ? "已复制 LaTeX 源码" : "已复制简历内容",
+                          );
                           setTimeout(() => setCopied(false), 1500);
                         }}
                       >

@@ -19,6 +19,7 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import { applyMaterialDynamicSeed } from "@/components/material/MaterialProvider";
+import { useAnnounce } from "@/components/ui/LiveAnnouncer";
 import type { OfferHuntDatabase, OfferStage, StoredOfferRecord } from "@/lib/storage/db";
 
 const STAGES: Array<{ id: OfferStage; label: string; dot: string; Icon: LucideIcon }> = [
@@ -47,6 +48,7 @@ export function KanbanBoardView({
   const [detailTab, setDetailTab] = useState<"resume" | "boss" | "email">("resume");
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const iframeRef = useRef<HTMLIFrameElement>(null);
+  const announcePolite = useAnnounce("polite");
 
   const selected: StoredOfferRecord | null =
     store.offers.find((o) => o.id === selectedId) ?? store.offers[0] ?? null;
@@ -54,6 +56,7 @@ export function KanbanBoardView({
   async function copyText(key: string, text: string) {
     await navigator.clipboard.writeText(text);
     setCopiedKey(key);
+    announcePolite(key.includes("-boss-") ? "已复制打招呼语" : "已复制直投邮件");
     setTimeout(() => setCopiedKey(null), 1600);
   }
 

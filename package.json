@@ -13,6 +13,7 @@
     "cf:agent:deploy": "npm --prefix workers/agent run deploy",
     "cf:agent:typecheck": "npm --prefix workers/agent run typecheck",
     "lint": "next lint",
+    "test": "esbuild src/__tests__/live-announcer.test.ts --bundle --platform=node --format=esm --packages=external --jsx=automatic --outfile=node_modules/.cache/live-announcer.test.mjs && node ./node_modules/.cache/live-announcer.test.mjs",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {

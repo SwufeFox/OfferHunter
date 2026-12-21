@@ -1,6 +1,7 @@
 import type { Metadata, Viewport } from "next";
 import { JetBrains_Mono, Newsreader, Roboto_Flex } from "next/font/google";
 import { MaterialProvider } from "@/components/material/MaterialProvider";
+import { LiveAnnouncerProvider } from "@/components/ui/LiveAnnouncer";
 import "./globals.css";
 
 export const viewport: Viewport = {
@@ -53,7 +54,9 @@ export default function RootLayout({
       className={`${robotoFlex.variable} ${newsreader.variable} ${jetbrainsMono.variable} scroll-smooth`}
     >
       <body className="h-dvh overflow-hidden antialiased">
-        <MaterialProvider>{children}</MaterialProvider>
+        <MaterialProvider>
+          <LiveAnnouncerProvider>{children}</LiveAnnouncerProvider>
+        </MaterialProvider>
       </body>
     </html>
   );

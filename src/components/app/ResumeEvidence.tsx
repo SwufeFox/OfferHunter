@@ -2,6 +2,7 @@
 
 import { useMemo, useRef, useState } from "react";
 import { ChevronDown, FileSearch, X } from "lucide-react";
+import { useAnnounce } from "@/components/ui/LiveAnnouncer";
 import type { OfferHuntDatabase } from "@/lib/storage/db";
 import { indexResumeSources, materialLimits, type EvidenceSnapshot } from "@/lib/resume-evidence";
 
@@ -16,6 +17,7 @@ interface Props {
 
 function EvidenceList({ store, markdown, scope, snapshot, modified, onEdit }: Props) {
   const [onlyReview, setOnlyReview] = useState(false);
+  const announcePolite = useAnnounce("polite");
   const rows = useMemo(
     () =>
       indexResumeSources(store, materialLimits[scope]).review(markdown, modified ? undefined : snapshot),
@@ -36,7 +38,19 @@ function EvidenceList({ store, markdown, scope, snapshot, modified, onEdit }: Pr
           <input
             type="checkbox"
             checked={onlyReview}
-            onChange={(e) => setOnlyReview(e.target.checked)}
+            onChange={(e) => {
+              const checked = e.target.checked;
+              setOnlyReview(checked);
+              if (checked) {
+                announcePolite(
+                  pending === 0
+                    ? "已筛选待核对句子，所有句子都有一致的原文。"
+                    : `已筛选，当前显示 ${pending} 句待核对。`,
+                );
+              } else {
+                announcePolite(`已显示全部 ${rows.length} 句来源比对。`);
+              }
+            }}
           />
           只看待核对的 {pending} 句
         </label>

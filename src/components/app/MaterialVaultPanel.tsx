@@ -1,6 +1,6 @@
 "use client";
 
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   AlertCircle,
   Braces,
@@ -17,6 +17,7 @@ import {
   X,
 } from "lucide-react";
 import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
+import { useAnnounce } from "@/components/ui/LiveAnnouncer";
 import { buildMaterialsFormData } from "@/lib/client/extract-material";
 import type { MaterialFormat, MaterialItem, OfferHuntDatabase } from "@/lib/storage/db";
 
@@ -72,6 +73,16 @@ export function MaterialVaultPanel({
   const [noteText, setNoteText] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [pendingDeleteId, setPendingDeleteId] = useState<string | null>(null);
+  const announcePolite = useAnnounce("polite");
+  const announceAssertive = useAnnounce("assertive");
+  const prevErrorRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    if (!prevErrorRef.current && error) {
+      announceAssertive(error);
+    }
+    prevErrorRef.current = error;
+  }, [error, announceAssertive]);
 
   const enabledCount = materials.filter((m) => m.enabled).length;
 
@@ -91,6 +102,7 @@ export function MaterialVaultPanel({
     }
     setUploading(true);
     setError(null);
+    announcePolite("正在解析上传的文件");
     try {
       const prepared = await buildMaterialsFormData(files);
       if (!prepared.hasItems) {
@@ -103,6 +115,7 @@ export function MaterialVaultPanel({
         setError(data.error || "导入失败，请稍后重试");
       } else {
         onStoreUpdated(data as OfferHuntDatabase);
+        announcePolite("文件上传并解析完成");
         const warnings = [
           ...prepared.clientErrors,
           ...(Array.isArray(data.warnings) ? (data.warnings as string[]) : []),
@@ -123,6 +136,7 @@ export function MaterialVaultPanel({
     if (!noteText.trim()) return;
     setUploading(true);
     setError(null);
+    announcePolite("正在保存笔记");
     try {
       const res = await fetch("/api/materials", {
         method: "POST",
@@ -132,6 +146,7 @@ export function MaterialVaultPanel({
       const data = await res.json();
       if (res.ok) {
         onStoreUpdated(data as OfferHuntDatabase);
+        announcePolite("笔记已存入素材库");
         setNoteTitle("");
         setNoteText("");
         setAddingNote(false);
@@ -314,8 +329,12 @@ export function MaterialVaultPanel({
 
       {/* Error / Warning Notice */}
       {error && (
-        <div className="flex items-start gap-2 rounded-[16px] bg-[var(--md-sys-color-error-container)] px-3.5 py-2.5 text-xs text-[var(--md-sys-color-error)]">
-          <AlertCircle className="mt-0.5 size-4 shrink-0" />
+        <div
+          role="alert"
+          aria-live="off"
+          className="flex items-start gap-2 rounded-[16px] bg-[var(--md-sys-color-error-container)] px-3.5 py-2.5 text-xs text-[var(--md-sys-color-error)]"
+        >
+          <AlertCircle aria-hidden="true" className="mt-0.5 size-4 shrink-0" />
           <span className="leading-relaxed">{error}</span>
         </div>
       )}

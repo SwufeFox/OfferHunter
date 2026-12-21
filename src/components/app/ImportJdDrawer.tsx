@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import { useAnnounce } from "@/components/ui/LiveAnnouncer";
 import type { OfferHuntDatabase } from "@/lib/storage/db";
 
 const PLATFORMS = ["BOSS直聘", "实习僧", "牛客", "脉脉", "公司官网", "LinkedIn"] as const;
@@ -20,6 +21,7 @@ export function ImportJdDrawer({
   const [jdImage, setJdImage] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const announcePolite = useAnnounce("polite");
 
   if (!open) return null;
 
@@ -34,6 +36,7 @@ export function ImportJdDrawer({
     reader.onload = () => {
       if (typeof reader.result === "string") {
         setJdImage(reader.result);
+        announcePolite("已附带 JD 截图，AI 将直接识图提取岗位要求");
       }
     };
     reader.readAsDataURL(file);
@@ -122,7 +125,10 @@ export function ImportJdDrawer({
               </span>
               <button
                 type="button"
-                onClick={() => setJdImage(null)}
+                onClick={() => {
+                  setJdImage(null);
+                  announcePolite("已移除 JD 截图");
+                }}
                 className="ml-auto text-xs text-[var(--md-sys-color-error)] hover:underline"
               >
                 移除
