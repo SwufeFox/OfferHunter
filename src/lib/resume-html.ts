@@ -31,15 +31,22 @@ function formatInlineHtml(text: string): string {
 }
 
 export function sanitizeResumeCss(raw: string): string {
-  return raw
-    .replace(/<\/style/gi, "")
-    .replace(/<script[\s\S]*?<\/script>/gi, "")
-    .replace(/@import\b[^;]*;?/gi, "")
-    .replace(/expression\s*\(/gi, "")
-    .replace(/javascript\s*:/gi, "")
-    .replace(/url\s*\(\s*(['"]?)\s*(?!data:image\/)[^)]*\)/gi, "none")
-    .trim()
-    .slice(0, 14_000);
+  let css = raw;
+  let prev: string;
+  do {
+    prev = css;
+    css = css
+      .replace(/<script[\s\S]*?<\/script>/gi, "")
+      .replace(/<\/?style[^>]*>/gi, "")
+      .replace(/</g, "")
+      .replace(/>/g, " ")
+      .replace(/@import\b[^;]*;?/gi, "")
+      .replace(/expression\s*\(/gi, "")
+      .replace(/javascript\s*:/gi, "")
+      .replace(/url\s*\(\s*(?!['"]?\s*data:image\/)[^)]*\)/gi, "none");
+  } while (css !== prev);
+
+  return css.trim().slice(0, 14_000);
 }
 
 export const DEFAULT_RESUME_CSS = `
@@ -435,6 +442,7 @@ export function buildResumeDocumentHtml(
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data: blob:;" />
   <title>${escapeHtml(options.title || "OfferHunt 定制简历")}</title>
   <style>${css}</style>
 </head>

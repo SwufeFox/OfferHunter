@@ -6,6 +6,18 @@ function escHtml(s: string): string {
   return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 }
 
+function toSafeHttpUrl(rawUrl: string): string | null {
+  try {
+    const parsed = new URL(rawUrl.trim());
+    if (parsed.protocol === "http:" || parsed.protocol === "https:") {
+      return parsed.href;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
 function escLatex(s: string): string {
   return s
     .replace(/\\/g, "\\textbackslash{}")
@@ -119,7 +131,14 @@ export function renderOfferHunterHtml(input: RenderResumeInput): string {
   const isEnglish = zhCount < 6 && /[a-zA-Z]{10,}/.test(sampleText);
 
   const linksHtml = input.header.links
-    .map((l) => `<a href="${escHtml(l.url)}" target="_blank" rel="noreferrer">${escHtml(l.label)}</a>`)
+    .map((l) => {
+      const safeUrl = toSafeHttpUrl(l.url);
+      if (!safeUrl) {
+        return l.label ? `<span>${escHtml(l.label)}</span>` : "";
+      }
+      return `<a href="${escHtml(safeUrl)}" target="_blank" rel="noopener noreferrer">${escHtml(l.label)}</a>`;
+    })
+    .filter(Boolean)
     .join(" ｜ ");
 
   const resultLabel = isEnglish ? "Result" : "结果";
@@ -154,6 +173,7 @@ export function renderOfferHunterHtml(input: RenderResumeInput): string {
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data: blob:;">
   <title>${escHtml(input.header.name)} - ${escHtml(input.header.targetRole)}</title>
   <style>${resumeStyles(input.aesthetic)}</style>
 </head>

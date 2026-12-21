@@ -1430,16 +1430,61 @@ export function ResumeBuilderView({
       frameWin.print();
       return;
     }
-    const printWin = window.open("", "_blank", "width=860,height=1020");
-    if (!printWin) return;
     const rawHtmlToPrint =
       isPreviewUpToDate && rawResumeDocHtml
         ? rawResumeDocHtml
         : resolveResumeDocHtml(activeMarkdown);
-    printWin.document.write(hydrateAvatarHtml(rawHtmlToPrint, effectiveAvatarUrl));
-    printWin.document.close();
-    printWin.focus();
-    setTimeout(() => printWin.print(), 250);
+    const tempFrame = document.createElement("iframe");
+    tempFrame.setAttribute("sandbox", "allow-same-origin allow-modals");
+    tempFrame.setAttribute("aria-hidden", "true");
+    tempFrame.tabIndex = -1;
+    tempFrame.style.position = "fixed";
+    tempFrame.style.width = "0";
+    tempFrame.style.height = "0";
+    tempFrame.style.border = "0";
+    tempFrame.style.opacity = "0";
+    tempFrame.style.pointerEvents = "none";
+
+    let cleaned = false;
+    let loadTimeoutId: number | undefined;
+    let fallbackTimeoutId: number | undefined;
+
+    const cleanup = () => {
+      if (cleaned) return;
+      cleaned = true;
+      if (loadTimeoutId !== undefined) window.clearTimeout(loadTimeoutId);
+      if (fallbackTimeoutId !== undefined) window.clearTimeout(fallbackTimeoutId);
+      tempFrame.remove();
+    };
+
+    loadTimeoutId = window.setTimeout(cleanup, 10_000);
+
+    tempFrame.addEventListener(
+      "load",
+      () => {
+        if (loadTimeoutId !== undefined) {
+          window.clearTimeout(loadTimeoutId);
+          loadTimeoutId = undefined;
+        }
+        const printWin = tempFrame.contentWindow;
+        if (!printWin) {
+          cleanup();
+          return;
+        }
+        printWin.addEventListener("afterprint", cleanup, { once: true });
+        fallbackTimeoutId = window.setTimeout(cleanup, 60_000);
+        try {
+          printWin.focus();
+          printWin.print();
+        } catch {
+          cleanup();
+        }
+      },
+      { once: true },
+    );
+
+    document.body.appendChild(tempFrame);
+    tempFrame.srcdoc = hydrateAvatarHtml(rawHtmlToPrint, effectiveAvatarUrl);
   }
 
   async function handleDelete(id: string) {
