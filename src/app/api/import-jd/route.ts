@@ -195,7 +195,10 @@ export async function POST(req: Request) {
     (await resolveCompanyWebsiteUrl(company, jdUrl));
 
   const visualResult = candidateCompanyUrl
-    ? await inspectEmployerWebsiteWithCss(candidateCompanyUrl, { generateCss: true }).catch(() => ({
+    ? await inspectEmployerWebsiteWithCss(candidateCompanyUrl, {
+        generateCss: true,
+        signal: req.signal,
+      }).catch(() => ({
         dna: neutralAesthetic(candidateCompanyUrl, "使用标准清爽排版"),
         customCss: null as string | null,
       }))

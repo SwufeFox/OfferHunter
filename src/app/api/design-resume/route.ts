@@ -179,8 +179,9 @@ export async function POST(req: Request) {
         if (refUrl && isWebsiteCaptureSupported()) {
           send("trace", { stage: `正在读取参考官网 ${new URL(refUrl).hostname}…` });
           try {
-            captured = await captureWebsite(refUrl);
-          } catch {
+            captured = await captureWebsite(refUrl, req.signal);
+          } catch (err) {
+            if (req.signal.aborted) throw err;
             captured = null;
           }
         }
@@ -306,7 +307,7 @@ export async function POST(req: Request) {
             avatarUrl: db.profile.avatarUrl,
             customCss: cleanCss,
           });
-          const check = await renderResumeForVisualCheck(candidateHtml);
+          const check = await renderResumeForVisualCheck(candidateHtml, req.signal);
           if (check && !req.signal.aborted) {
             const diagLines = [
               `页面渲染高度：${check.diagnostics.pageHeightPx}px（标准 A4 单页约 1123px）`,

@@ -38,8 +38,16 @@ export function neutralAesthetic(url: string, reason: string): EmployerAesthetic
   };
 }
 
-export async function inspectEmployerWebsite(url: string): Promise<EmployerAestheticDNA> {
-  const { dna } = await inspectEmployerWebsiteWithCss(url, { generateCss: false });
+function combineAbortSignal(timeoutMs: number, signal?: AbortSignal): AbortSignal {
+  const timeoutSignal = AbortSignal.timeout(timeoutMs);
+  return signal ? AbortSignal.any([signal, timeoutSignal]) : timeoutSignal;
+}
+
+export async function inspectEmployerWebsite(
+  url: string,
+  signal?: AbortSignal,
+): Promise<EmployerAestheticDNA> {
+  const { dna } = await inspectEmployerWebsiteWithCss(url, { generateCss: false, signal });
   return dna;
 }
 
@@ -57,6 +65,7 @@ export async function generateWebsiteMatchedCss(params: {
   dna: EmployerAestheticDNA;
   imageDataUrls: string[];
   browserStyles?: unknown;
+  signal?: AbortSignal;
 }): Promise<string | null> {
   const apiKey = params.apiKey ?? process.env.OPENAI_API_KEY?.trim() ?? "";
   if (!apiKey) return null;
@@ -138,7 +147,7 @@ export async function generateWebsiteMatchedCss(params: {
     const response = await fetch(`${endpoint}/chat/completions`, {
       method: "POST",
       headers: buildLlmHeaders(apiKey, "offerhunt-vision"),
-      signal: AbortSignal.timeout(45000),
+      signal: combineAbortSignal(45000, params.signal),
       body: JSON.stringify({
         model,
         temperature: 0.3,
@@ -161,7 +170,7 @@ export async function generateWebsiteMatchedCss(params: {
   }
 }
 
-async function extractHtmlBrandSignals(rawUrl: string): Promise<{
+async function extractHtmlBrandSignals(rawUrl: string, signal?: AbortSignal): Promise<{
   inspectedUrl: string;
   title: string;
   description: string;
@@ -188,7 +197,7 @@ async function extractHtmlBrandSignals(rawUrl: string): Promise<{
   }
   const res = await fetch(normalizedUrl, {
     redirect: "follow",
-    signal: AbortSignal.timeout(5500),
+    signal: combineAbortSignal(5500, signal),
     headers: {
       "User-Agent":
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
@@ -270,18 +279,18 @@ async function extractHtmlBrandSignals(rawUrl: string): Promise<{
 
 async function inspectWebsiteFromHtmlWithCss(
   url: string,
-  options: { generateCss?: boolean },
+  options: { generateCss?: boolean; signal?: AbortSignal },
 ): Promise<{ dna: EmployerAestheticDNA; customCss: string | null }> {
   const key = process.env.OPENAI_API_KEY?.trim();
   if (!key) throw new Error("未配置模型密钥。");
   const endpoint = (process.env.OPENAI_BASE_URL || "http://127.0.0.1:3425/v1").replace(/\/+$/, "");
   const model = process.env.LLM_MODEL?.trim() || "minimax-code/MiniMax-M3.1-Flash";
 
-  const signals = await extractHtmlBrandSignals(url);
+  const signals = await extractHtmlBrandSignals(url, options.signal);
   const response = await fetch(`${endpoint}/chat/completions`, {
     method: "POST",
     headers: buildLlmHeaders(key, "offerhunt-style"),
-    signal: AbortSignal.timeout(15000),
+    signal: combineAbortSignal(15000, options.signal),
     body: JSON.stringify({
       model,
       temperature: 0.15,
@@ -347,6 +356,7 @@ async function inspectWebsiteFromHtmlWithCss(
           apiKey: key,
           dna,
           imageDataUrls: [],
+          signal: options.signal,
           browserStyles: {
             themeColor: signals.themeColor,
             colors: signals.colors.slice(0, 8),
@@ -361,7 +371,7 @@ async function inspectWebsiteFromHtmlWithCss(
 
 export async function inspectEmployerWebsiteWithCss(
   url: string,
-  options: { generateCss?: boolean } = { generateCss: true },
+  options: { generateCss?: boolean; signal?: AbortSignal } = { generateCss: true },
 ): Promise<{ dna: EmployerAestheticDNA; customCss: string | null }> {
   const key = process.env.OPENAI_API_KEY?.trim();
   if (!key) throw new Error("未配置视觉模型密钥。");
@@ -371,8 +381,11 @@ export async function inspectEmployerWebsiteWithCss(
   }
   let captured: Awaited<ReturnType<typeof captureWebsite>>;
   try {
-    captured = await captureWebsite(url);
-  } catch {
+    captured = await captureWebsite(url, options.signal);
+  } catch (err) {
+    if (options.signal?.aborted) {
+      throw err;
+    }
     // Graceful fallback when local Chromium/Playwright is unavailable
     return inspectWebsiteFromHtmlWithCss(url, options);
   }
@@ -380,7 +393,7 @@ export async function inspectEmployerWebsiteWithCss(
   const response = await fetch(`${endpoint}/chat/completions`, {
     method: "POST",
     headers: buildLlmHeaders(key, "offerhunt-vision"),
-    signal: AbortSignal.timeout(35000),
+    signal: combineAbortSignal(35000, options.signal),
     body: JSON.stringify({
       model:
         process.env.VISION_MODEL?.trim() ||
@@ -454,6 +467,7 @@ export async function inspectEmployerWebsiteWithCss(
           dna,
           imageDataUrls: captured.images.map((img) => `data:image/jpeg;base64,${img.toString("base64")}`),
           browserStyles: captured.styles,
+          signal: options.signal,
         })
       : null;
 

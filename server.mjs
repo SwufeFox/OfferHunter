@@ -34,3 +34,32 @@ const server = createServer((req, res) => {
 server.listen(port, hostname, () => {
   console.log(`> OfferHunt ready on http://${hostname}:${port}`);
 });
+
+let shuttingDown = false;
+async function shutdown(signal) {
+  if (shuttingDown) return;
+  shuttingDown = true;
+  const forceExit = setTimeout(() => process.exit(1), 5000);
+  forceExit.unref?.();
+  try {
+    await new Promise((resolve) => server.close(() => resolve()));
+  } catch {
+    // ignore server close errors during shutdown
+  }
+  try {
+    const closePool = globalThis.__offerHuntCloseCapturePool;
+    if (typeof closePool === "function") {
+      await closePool();
+    }
+  } catch {
+    // ignore browser pool cleanup errors during shutdown
+  }
+  process.exit(signal === "SIGINT" ? 130 : 0);
+}
+
+process.once("SIGINT", () => {
+  void shutdown("SIGINT");
+});
+process.once("SIGTERM", () => {
+  void shutdown("SIGTERM");
+});
