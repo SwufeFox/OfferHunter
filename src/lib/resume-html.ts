@@ -1,3 +1,5 @@
+import { AVATAR_PLACEHOLDER, hasAvatarSource } from "@/lib/avatar-placeholder";
+
 /**
  * Semantic A4 Resume HTML renderer + safe CSS sanitizer.
  * Decouples verified resume content (Markdown) from AI-generated visual language (CSS),
@@ -354,10 +356,9 @@ function buildSemanticResumeBody(markdown: string, avatarUrl?: string): string {
     else sec.looseParas.push(paraHtml);
   }
 
-  const avatarHtml =
-    avatarUrl && avatarUrl.startsWith("data:image/")
-      ? `<img class="resume-avatar" src="${escapeHtml(avatarUrl)}" alt="${escapeHtml(name || "头像")}" />`
-      : "";
+  const avatarHtml = hasAvatarSource(avatarUrl)
+    ? `<img class="resume-avatar" src="${AVATAR_PLACEHOLDER}" alt="${escapeHtml(name || "头像")}" />`
+    : "";
 
   const headerHtml = `
   <header class="resume-header">

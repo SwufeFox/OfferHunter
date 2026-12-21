@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { MessageSquare, Pause, Play, ShieldCheck, ThumbsDown, ThumbsUp, X } from "lucide-react";
 import { useMotionPreference } from "@/components/app/MotionPreferenceProvider";
+import { AccessibleDialog } from "@/components/ui/AccessibleDialog";
 import { submitFeedback } from "@/lib/telemetry/client";
 
 interface FeedbackAndPrivacyBarProps {
@@ -17,28 +18,13 @@ export function FeedbackAndPrivacyBar({ currentView }: FeedbackAndPrivacyBarProp
   const [comment, setComment] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [submitted, setSubmitted] = useState(false);
-  const triggerBtnRef = useRef<HTMLButtonElement>(null);
   const confirmCloseBtnRef = useRef<HTMLButtonElement>(null);
 
   const closeFeedback = useCallback(() => {
+    if (submitting) return;
     setOpenFeedback(false);
     setSubmitted(false);
-    requestAnimationFrame(() => {
-      triggerBtnRef.current?.focus();
-    });
-  }, []);
-
-  useEffect(() => {
-    if (!openFeedback) return;
-    function onKeyDown(e: KeyboardEvent) {
-      if (e.key === "Escape") {
-        e.preventDefault();
-        closeFeedback();
-      }
-    }
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [openFeedback, closeFeedback]);
+  }, [submitting]);
 
   useEffect(() => {
     if (openFeedback && submitted) {
@@ -90,7 +76,6 @@ export function FeedbackAndPrivacyBar({ currentView }: FeedbackAndPrivacyBarProp
               <span>{reducedMotion ? "已暂停动画" : "暂停动画"}</span>
             </button>
             <button
-              ref={triggerBtnRef}
               type="button"
               onClick={() => setOpenFeedback(true)}
               className="inline-flex items-center gap-1 font-medium text-[var(--md-sys-color-primary)] hover:underline"
@@ -102,19 +87,21 @@ export function FeedbackAndPrivacyBar({ currentView }: FeedbackAndPrivacyBarProp
         </div>
       </footer>
 
-      {openFeedback && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-label="内测反馈"
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/35 p-4"
-          onClick={(e) => {
-            if (e.target === e.currentTarget) closeFeedback();
-          }}
-        >
-          <div className="w-full max-w-md rounded-[24px] bg-white p-6 shadow-xl">
+      <AccessibleDialog
+        open={openFeedback}
+        onClose={closeFeedback}
+        role="dialog"
+        hasDescription
+        busy={submitting}
+        backdropClassName="fixed inset-0 z-50 flex items-center justify-center bg-black/35 p-4"
+        panelClassName="w-full max-w-md rounded-[24px] bg-white p-6 shadow-xl"
+      >
+        {({ titleId, descriptionId }) => (
+          <>
             <div className="flex items-center justify-between">
-              <h2 className="text-base font-semibold">内测体验反馈</h2>
+              <h2 id={titleId} className="text-base font-semibold">
+                内测体验反馈
+              </h2>
               <button
                 type="button"
                 aria-label="关闭"
@@ -124,7 +111,10 @@ export function FeedbackAndPrivacyBar({ currentView }: FeedbackAndPrivacyBarProp
                 <X className="size-4" />
               </button>
             </div>
-            <p className="mt-1 text-xs text-[var(--md-sys-color-on-surface-variant)]">
+            <p
+              id={descriptionId}
+              className="mt-1 text-xs text-[var(--md-sys-color-on-surface-variant)]"
+            >
               匿名提交，不附带简历内容
             </p>
 
@@ -198,9 +188,9 @@ export function FeedbackAndPrivacyBar({ currentView }: FeedbackAndPrivacyBarProp
                 </div>
               </form>
             )}
-          </div>
-        </div>
-      )}
+          </>
+        )}
+      </AccessibleDialog>
     </>
   );
 }

@@ -1,6 +1,6 @@
 "use client";
 
-import { useRef, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import {
   Bookmark,
   BookOpen,
@@ -20,7 +20,9 @@ import {
 } from "lucide-react";
 import { ResumePreviewFrame } from "@/components/app/ResumePreviewFrame";
 import { applyMaterialDynamicSeed } from "@/components/material/MaterialProvider";
-import type { OfferHuntDatabase, OfferStage, StoredOfferRecord } from "@/lib/storage/db";
+import { hydrateAvatarHtml } from "@/lib/avatar-placeholder";
+import { useAvatarPreviewUrl } from "@/lib/client/use-avatar-preview-url";
+import type { ClientOfferHuntDatabase, OfferStage, StoredOfferRecord } from "@/lib/storage/db";
 
 const STAGES: Array<{ id: OfferStage; label: string; dot: string; Icon: LucideIcon }> = [
   { id: "saved", label: "待投递", dot: "bg-[#747775]", Icon: Bookmark },
@@ -31,7 +33,7 @@ const STAGES: Array<{ id: OfferStage; label: string; dot: string; Icon: LucideIc
 ];
 
 interface KanbanBoardViewProps {
-  store: OfferHuntDatabase;
+  store: ClientOfferHuntDatabase;
   onUpdateOffer: (id: string, patch: { stage?: OfferStage; notes?: string }) => Promise<void>;
   onDeleteOffer: (id: string) => Promise<void>;
   onGoToRadar: () => void;
@@ -51,6 +53,12 @@ export function KanbanBoardView({
 
   const selected: StoredOfferRecord | null =
     store.offers.find((o) => o.id === selectedId) ?? store.offers[0] ?? null;
+  const avatarPreviewUrl = useAvatarPreviewUrl(store.profile.avatarUrl);
+  const selectedPreviewHtml = useMemo(
+    () =>
+      selected ? hydrateAvatarHtml(selected.tailoredResume.html, avatarPreviewUrl) : "",
+    [selected, avatarPreviewUrl],
+  );
 
   async function copyText(key: string, text: string) {
     await navigator.clipboard.writeText(text);
@@ -306,7 +314,11 @@ export function KanbanBoardView({
                   <div className="flex items-center gap-1.5">
                     <md-outlined-button
                       onClick={() => {
-                        const blob = new Blob([selected.tailoredResume.html], {
+                        const standaloneHtml = hydrateAvatarHtml(
+                          selected.tailoredResume.html,
+                          store.profile.avatarUrl,
+                        );
+                        const blob = new Blob([standaloneHtml], {
                           type: "text/html;charset=utf-8",
                         });
                         const url = URL.createObjectURL(blob);
@@ -353,7 +365,7 @@ export function KanbanBoardView({
                 <ResumePreviewFrame
                   iframeRef={iframeRef}
                   title={`已存档定制简历-${selected.company}`}
-                  srcDoc={selected.tailoredResume.html}
+                  srcDoc={selectedPreviewHtml}
                   className="h-[calc(100vh-276px)] min-h-[480px] w-full rounded-[16px] border border-[var(--md-sys-color-outline-variant)]/70 bg-white"
                 />
               ) : detailTab === "boss" ? (

@@ -26,10 +26,16 @@ import { ResumeEvidence } from "@/components/app/ResumeEvidence";
 import { ResumePreviewFrame } from "@/components/app/ResumePreviewFrame";
 import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
 import { TactileStepSlider, type StepSliderOption } from "@/components/ui/TactileStepSlider";
+import { hydrateAvatarHtml, resolveMaterialImageUrl } from "@/lib/avatar-placeholder";
+import { useAvatarPreviewUrl } from "@/lib/client/use-avatar-preview-url";
 import { buildResumeDocumentHtml } from "@/lib/resume-html";
 import { streamPostSse } from "@/lib/sse";
-import { applyStoreMutation, type StoreMutationResult } from "@/lib/store-mutations";
-import type { GeneratedResumeRecord, OfferHuntDatabase } from "@/lib/storage/db";
+import {
+  applyStoreMutation,
+  type StoreMutationResult,
+  type StoreUpdater,
+} from "@/lib/store-mutations";
+import type { ClientGeneratedResumeRecord, ClientOfferHuntDatabase } from "@/lib/storage/db";
 import { trackEvent } from "@/lib/telemetry/client";
 
 type DesignBoldness = "restrained" | "balanced" | "bold" | "editorial";
@@ -800,8 +806,8 @@ function DesigningOverlay({
 }
 
 interface ResumeBuilderViewProps {
-  store: OfferHuntDatabase;
-  onStoreUpdated: (next: OfferHuntDatabase) => void;
+  store: ClientOfferHuntDatabase;
+  onStoreUpdated: StoreUpdater;
   onGoToProfile: () => void;
   focusResumeId?: string | null;
   onFocusResumeConsumed?: () => void;
@@ -817,6 +823,8 @@ export function ResumeBuilderView({
   const [roleInput, setRoleInput] = useState<string>();
   const targetRole = roleInput ?? store.profile.targetRoles[0] ?? "";
   const [targetJd, setTargetJd] = useState("");
+  const [latexById, setLatexById] = useState<Record<string, string>>({});
+  const [loadingLatexId, setLoadingLatexId] = useState<string | null>(null);
   const [theme] = useState<VisualTheme>("offerhunter");
   const [streaming, setStreaming] = useState(false);
   const [elapsedSec, setElapsedSec] = useState(0);
@@ -884,15 +892,16 @@ export function ResumeBuilderView({
 
       const contentType = res.headers.get("content-type") ?? "";
       if (!res.ok || !contentType.includes("text/event-stream") || !res.body) {
-        const data = (await res.json().catch(() => ({}))) as {
-          store?: OfferHuntDatabase;
+        const data = (await res.json().catch(() => ({}))) as Partial<StoreMutationResult> & {
           error?: string;
         };
-        if (!res.ok || !data.store) {
+        if (!res.ok || !data.patch || typeof data.updatedAt !== "number") {
           setAiEditError(data.error || "AI 精修失败，请重试。");
           return;
         }
-        onStoreUpdated(data.store);
+        onStoreUpdated((prev) =>
+          applyStoreMutation(prev, { patch: data.patch!, updatedAt: data.updatedAt! }),
+        );
         setEditedById((prev) => {
           const next = { ...prev };
           delete next[targetId];
@@ -924,9 +933,8 @@ export function ResumeBuilderView({
             const payloadStr = line.slice(5).trim();
             if (!payloadStr) continue;
             try {
-              const payload = JSON.parse(payloadStr) as {
+              const payload = JSON.parse(payloadStr) as Partial<StoreMutationResult> & {
                 text?: string;
-                store?: OfferHuntDatabase;
                 error?: string;
               };
               if (currentEvent === "delta" && payload.text) {
@@ -938,9 +946,17 @@ export function ResumeBuilderView({
                 if (cleaned.trim()) {
                   setEditedById((prev) => ({ ...prev, [targetId]: cleaned }));
                 }
-              } else if (currentEvent === "done" && payload.store) {
+              } else if (
+                currentEvent === "done" &&
+                payload.patch &&
+                typeof payload.updatedAt === "number"
+              ) {
                 completed = true;
-                onStoreUpdated(payload.store);
+                const patchResult: StoreMutationResult = {
+                  patch: payload.patch,
+                  updatedAt: payload.updatedAt,
+                };
+                onStoreUpdated((prev) => applyStoreMutation(prev, patchResult));
                 setEditedById((prev) => {
                   const next = { ...prev };
                   delete next[targetId];
@@ -981,7 +997,8 @@ export function ResumeBuilderView({
         body: JSON.stringify({ action: "save_resume_markdown", id: recordId, markdown: nextMd }),
       });
       if (res.ok) {
-        onStoreUpdated((await res.json()) as OfferHuntDatabase);
+        const result = (await res.json()) as StoreMutationResult;
+        onStoreUpdated((prev) => applyStoreMutation(prev, result));
         setEditedById((prev) => {
           const next = { ...prev };
           delete next[recordId];
@@ -993,18 +1010,43 @@ export function ResumeBuilderView({
     }
   }
 
-  const effectiveAvatarUrl =
-    showAvatar
-      ? (store.profile.avatarUrl ??
-          store.materials.find((m) => m.enabled && m.format === "image" && m.dataUrl)?.dataUrl)
-      : undefined;
-  const hasAnyAvatar = Boolean(
-    store.profile.avatarUrl ||
-      store.materials.some((m) => m.enabled && m.format === "image" && m.dataUrl),
-  );
+  const fallbackMaterialAvatar = store.materials
+    .filter((m) => m.enabled && m.format === "image" && m.dataUrl)
+    .map((m) => resolveMaterialImageUrl(m.dataUrl, store.profile.avatarUrl))
+    .find(Boolean);
+  const effectiveAvatarUrl = showAvatar
+    ? (store.profile.avatarUrl ?? fallbackMaterialAvatar)
+    : undefined;
+  const avatarPreviewUrl = useAvatarPreviewUrl(effectiveAvatarUrl);
+  const hasAnyAvatar = Boolean(store.profile.avatarUrl || fallbackMaterialAvatar);
 
-  const selected: GeneratedResumeRecord | null =
+  const selected: ClientGeneratedResumeRecord | null =
     store.generatedResumes.find((r) => r.id === selectedId) ?? store.generatedResumes[0] ?? null;
+
+  useEffect(() => {
+    if (viewMode !== "latex" || !selected) return;
+    if (selected.latex !== undefined || latexById[selected.id] !== undefined) return;
+    let cancelled = false;
+    setLoadingLatexId(selected.id);
+    fetch(`/api/store?resumeId=${encodeURIComponent(selected.id)}&field=latex`)
+      .then((res) => (res.ok ? res.json() : Promise.reject(new Error("latex fetch failed"))))
+      .then((data: { id?: string; latex?: string }) => {
+        if (cancelled) return;
+        setLatexById((prev) => ({ ...prev, [selected.id]: data.latex ?? "" }));
+      })
+      .catch(() => {
+        if (cancelled) return;
+        setLatexById((prev) => ({ ...prev, [selected.id]: "" }));
+      })
+      .finally(() => {
+        if (!cancelled) {
+          setLoadingLatexId((cur) => (cur === selected.id ? null : cur));
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [viewMode, selected, latexById]);
 
   const isModified = Boolean(
     selected && editedById[selected.id] !== undefined && editedById[selected.id] !== selected.markdown,
@@ -1084,8 +1126,15 @@ export function ResumeBuilderView({
           if (evName === "delta" && parsed.text) {
             setLiveMarkdown((prev) => prev + parsed.text);
           } else if (evName === "result") {
-            onStoreUpdated(parsed.store as OfferHuntDatabase);
-            setSelectedId(parsed.id);
+            if (parsed.patch && typeof parsed.updatedAt === "number") {
+              onStoreUpdated((prev) =>
+                applyStoreMutation(prev, {
+                  patch: parsed.patch,
+                  updatedAt: parsed.updatedAt,
+                }),
+              );
+            }
+            if (parsed.id) setSelectedId(parsed.id);
           } else if (evName === "error") {
             setError(parsed.message || "生成出错");
           }
@@ -1110,7 +1159,7 @@ export function ResumeBuilderView({
     return () => clearInterval(timer);
   }, [designing]);
 
-  const liveResumeDocHtml = useMemo(() => {
+  const rawResumeDocHtml = useMemo(() => {
     if (!activeMarkdown.trim()) return "";
     // Preserve exact HTML when imported from 投递 or already rendered, unless user edited markdown or applied customCss
     if (!isModified && selected?.html && !selected.customCss && showAvatar) {
@@ -1123,6 +1172,11 @@ export function ResumeBuilderView({
     });
   }, [activeMarkdown, selected, effectiveAvatarUrl, isModified, showAvatar]);
 
+  const liveResumeDocHtml = useMemo(
+    () => hydrateAvatarHtml(rawResumeDocHtml, avatarPreviewUrl),
+    [rawResumeDocHtml, avatarPreviewUrl],
+  );
+
   async function handleDesignVisual(overridePrompt?: string) {
     if (!selected || designing || streaming) return;
     const prompt = (overridePrompt ?? visualPrompt).trim();
@@ -1132,7 +1186,7 @@ export function ResumeBuilderView({
     setDesignStages([]);
     setDesignError(null);
     try {
-      await streamPostSse<{ store?: OfferHuntDatabase }>(
+      await streamPostSse<Partial<StoreMutationResult>>(
         "/api/design-resume",
         { resumeId: selected.id, prompt, boldness },
         {
@@ -1141,7 +1195,13 @@ export function ResumeBuilderView({
             if (stage) setDesignStages((prev) => [...prev, stage]);
           },
           onResult(data) {
-            if (data.store) onStoreUpdated(data.store);
+            if (data.patch && typeof data.updatedAt === "number") {
+              const result: StoreMutationResult = {
+                patch: data.patch,
+                updatedAt: data.updatedAt,
+              };
+              onStoreUpdated((prev) => applyStoreMutation(prev, result));
+            }
           },
           onError(msg) {
             setDesignError(msg);
@@ -1165,9 +1225,13 @@ export function ResumeBuilderView({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ resumeId: selected.id, action: "reset" }),
       });
-      const data = (await res.json().catch(() => ({}))) as { store?: OfferHuntDatabase };
-      if (res.ok && data.store) {
-        onStoreUpdated(data.store);
+      const data = (await res.json().catch(() => ({}))) as Partial<StoreMutationResult>;
+      if (res.ok && data.patch && typeof data.updatedAt === "number") {
+        const result: StoreMutationResult = {
+          patch: data.patch,
+          updatedAt: data.updatedAt,
+        };
+        onStoreUpdated((prev) => applyStoreMutation(prev, result));
         setVisualPrompt("");
       }
     } finally {
@@ -1186,7 +1250,7 @@ export function ResumeBuilderView({
     }
     const printWin = window.open("", "_blank", "width=860,height=1020");
     if (!printWin) return;
-    printWin.document.write(liveResumeDocHtml);
+    printWin.document.write(hydrateAvatarHtml(rawResumeDocHtml, effectiveAvatarUrl));
     printWin.document.close();
     printWin.focus();
     setTimeout(() => printWin.print(), 250);
@@ -1205,7 +1269,14 @@ export function ResumeBuilderView({
         delete next[id];
         return next;
       });
-      onStoreUpdated(applyStoreMutation(store, (await res.json()) as StoreMutationResult));
+      setLatexById((prev) => {
+        if (!(id in prev)) return prev;
+        const next = { ...prev };
+        delete next[id];
+        return next;
+      });
+      const result = (await res.json()) as StoreMutationResult;
+      onStoreUpdated((prev) => applyStoreMutation(prev, result));
     }
     setPendingDeleteId(null);
   }
@@ -1493,8 +1564,9 @@ export function ResumeBuilderView({
                       <md-icon-button
                         aria-label="复制内容"
                         onClick={async () => {
+                          const latexText = latexById[selected.id] ?? selected.latex ?? "";
                           await navigator.clipboard.writeText(
-                            viewMode === "latex" ? selected.latex : activeMarkdown,
+                            viewMode === "latex" ? latexText : activeMarkdown,
                           );
                           setCopied(true);
                           setTimeout(() => setCopied(false), 1500);
@@ -1775,7 +1847,11 @@ export function ResumeBuilderView({
                 )
               ) : (
                 <pre className="font-code max-h-[620px] overflow-auto rounded-[24px] border border-[var(--md-sys-color-outline-variant)] bg-[var(--md-sys-color-surface-container-lowest)] p-6 text-xs leading-relaxed text-[var(--md-sys-color-on-surface)]">
-                  {selected?.latex}
+                  {selected
+                    ? loadingLatexId === selected.id
+                      ? "正在加载 LaTeX 源码…"
+                      : (latexById[selected.id] ?? selected.latex ?? "")
+                    : ""}
                 </pre>
               )}
             </div>
