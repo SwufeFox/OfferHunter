@@ -17,6 +17,7 @@ import {
   X,
 } from "lucide-react";
 import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
+import { FormField } from "@/components/ui/FormField";
 import { resolveMaterialImageUrl } from "@/lib/avatar-placeholder";
 import { buildMaterialsFormData } from "@/lib/client/extract-material";
 import type { ClientMaterialItem, MaterialFormat } from "@/lib/storage/db";
@@ -303,22 +304,30 @@ export function MaterialVaultPanel({
             <StickyNote className="size-4 text-[var(--md-sys-color-primary)]" />
             记一条零散素材
           </div>
-          <input
-            type="text"
-            value={noteTitle}
-            onChange={(e) => setNoteTitle(e.target.value)}
-            aria-label="笔记标题"
-            placeholder="笔记标题，如实习复盘…"
-            className="w-full rounded-[14px] border border-[var(--app-color-input-border)] bg-[var(--md-sys-color-surface-container-lowest)] px-3.5 py-2 text-xs text-[var(--md-sys-color-on-surface)] placeholder:text-[var(--app-color-text-muted)] focus:border-[var(--app-color-input-border-focus)] focus:ring-1 focus:ring-[var(--app-color-input-border-focus)]"
-          />
-          <textarea
-            value={noteText}
-            onChange={(e) => setNoteText(e.target.value)}
-            rows={4}
-            aria-label="笔记内容"
-            placeholder="粘贴项目记录、代码链接或成绩数据…"
-            className="w-full resize-none rounded-[14px] border border-[var(--app-color-input-border)] bg-[var(--md-sys-color-surface-container-lowest)] p-3 text-xs leading-relaxed text-[var(--md-sys-color-on-surface)] placeholder:text-[var(--app-color-text-muted)] focus:border-[var(--app-color-input-border-focus)] focus:ring-1 focus:ring-[var(--app-color-input-border-focus)]"
-          />
+          <FormField label="笔记标题">
+            {(controlProps) => (
+              <input
+                {...controlProps}
+                type="text"
+                value={noteTitle}
+                onChange={(e) => setNoteTitle(e.target.value)}
+                placeholder="如实习复盘…"
+                className="w-full rounded-[14px] border border-[var(--md-sys-color-outline-variant)] bg-[var(--md-sys-color-surface-container-lowest)] px-3.5 py-2 text-xs text-[var(--md-sys-color-on-surface)] placeholder:text-[var(--md-sys-color-on-surface-variant)]/60 focus:border-[var(--md-sys-color-primary)]"
+              />
+            )}
+          </FormField>
+          <FormField label="笔记内容">
+            {(controlProps) => (
+              <textarea
+                {...controlProps}
+                value={noteText}
+                onChange={(e) => setNoteText(e.target.value)}
+                rows={4}
+                placeholder="粘贴项目记录、代码链接或成绩数据…"
+                className="w-full resize-none rounded-[14px] border border-[var(--md-sys-color-outline-variant)] bg-[var(--md-sys-color-surface-container-lowest)] p-3 text-xs leading-relaxed text-[var(--md-sys-color-on-surface)] placeholder:text-[var(--md-sys-color-on-surface-variant)]/60 focus:border-[var(--md-sys-color-primary)]"
+              />
+            )}
+          </FormField>
           <div className="flex items-center justify-end gap-2">
             <md-text-button type="button" onClick={() => setAddingNote(false)}>
               取消

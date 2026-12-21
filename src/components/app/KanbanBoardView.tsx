@@ -20,6 +20,7 @@ import {
 } from "lucide-react";
 import { ResumePreviewFrame } from "@/components/app/ResumePreviewFrame";
 import { applyMaterialDynamicSeed } from "@/components/material/MaterialProvider";
+import { FormField } from "@/components/ui/FormField";
 import { hydrateAvatarHtml } from "@/lib/avatar-placeholder";
 import { useAvatarPreviewUrl } from "@/lib/client/use-avatar-preview-url";
 import type { ClientOfferHuntDatabase, OfferStage, StoredOfferRecord } from "@/lib/storage/db";
@@ -274,15 +275,24 @@ export function KanbanBoardView({
                     </button>
                   );
                 })}
-                <input
-                  id="offer-notes"
-                  type="text"
-                  defaultValue={selected.notes}
-                  key={selected.id}
-                  onBlur={(e) => onUpdateOffer(selected.id, { notes: e.target.value })}
-                  placeholder="备注（HR 微信、一面时间…）"
-                  className="min-w-[160px] flex-1 rounded-full border border-[var(--app-color-input-border)] bg-[var(--md-sys-color-surface-container-low)] px-3.5 py-1 text-[11px] text-[var(--md-sys-color-on-surface)] placeholder:text-[var(--app-color-text-muted)] focus:border-[var(--app-color-input-border-focus)] focus:bg-[var(--md-sys-color-surface-container-lowest)] focus:ring-1 focus:ring-[var(--app-color-input-border-focus)]"
-                />
+                <FormField
+                  label="投递备注"
+                  layout="inline"
+                  className="min-w-[200px] flex-1"
+                  labelClassName="shrink-0 text-[11px] font-medium text-[var(--md-sys-color-on-surface-variant)]"
+                >
+                  {(controlProps) => (
+                    <input
+                      {...controlProps}
+                      type="text"
+                      defaultValue={selected.notes}
+                      key={selected.id}
+                      onBlur={(e) => onUpdateOffer(selected.id, { notes: e.target.value })}
+                      placeholder="HR 微信、一面时间…"
+                      className="min-w-0 flex-1 rounded-full bg-[var(--md-sys-color-surface-container-low)] px-3.5 py-1 text-[11px] text-[var(--md-sys-color-on-surface)] placeholder:text-[var(--md-sys-color-on-surface-variant)]/70 focus:bg-[var(--md-sys-color-surface-container-lowest)] focus:ring-1.5 focus:ring-[var(--md-sys-color-primary)]"
+                    />
+                  )}
+                </FormField>
               </div>
 
               {/* Tabbed Content Bar (Resume first!) */}

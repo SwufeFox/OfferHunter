@@ -1,7 +1,8 @@
 "use client";
 
-import { useState } from "react";
+import { useId, useState } from "react";
 import { ChevronDown, PanelsTopLeft } from "lucide-react";
+import { FormField } from "@/components/ui/FormField";
 import type { StoredOfferRecord } from "@/lib/storage/db";
 import {
   applyStoreMutation,
@@ -25,6 +26,7 @@ export function WebsiteStyle({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [applied, setApplied] = useState(false);
+  const errorId = useId();
 
   return (
     <details className="group/site mb-4 rounded-2xl bg-[var(--md-sys-color-surface-container-low)] text-[13px]">
@@ -139,20 +141,31 @@ export function WebsiteStyle({
             }
           }}
         >
-          <input
-            name="companyUrl"
-            type="url"
-            aria-label="参考官网地址"
-            placeholder="https://…"
-            required
-            disabled={busy}
-            value={url}
-            onChange={(e) => {
-              setUrl(e.target.value);
-              setApplied(false);
-            }}
-            className="min-w-0 flex-1 basis-56 rounded-xl border border-[var(--app-color-input-border)] bg-white px-3 py-2.5 placeholder:text-[var(--app-color-text-muted)] focus:border-[var(--app-color-input-border-focus)] focus:ring-1 focus:ring-[var(--app-color-input-border-focus)]"
-          />
+          <FormField
+            label="参考官网地址"
+            layout="inline"
+            invalid={Boolean(error)}
+            describedBy={error ? errorId : undefined}
+            className="min-w-0 flex-1 basis-64"
+            labelClassName="shrink-0 text-xs font-medium text-[var(--md-sys-color-on-surface-variant)]"
+          >
+            {(controlProps) => (
+              <input
+                {...controlProps}
+                name="companyUrl"
+                type="url"
+                placeholder="https://…"
+                required
+                disabled={busy}
+                value={url}
+                onChange={(e) => {
+                  setUrl(e.target.value);
+                  setApplied(false);
+                }}
+                className="min-w-0 flex-1 rounded-xl bg-white px-3 py-2.5"
+              />
+            )}
+          </FormField>
           <button
             type="submit"
             disabled={busy || !url.trim()}
@@ -163,7 +176,7 @@ export function WebsiteStyle({
         </form>
         )}
         {error && (
-          <p role="alert" className="text-[var(--md-sys-color-error)]">
+          <p id={errorId} role="alert" className="text-[var(--md-sys-color-error)]">
             {error} 原版式已保留。
           </p>
         )}
