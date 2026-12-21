@@ -1,12 +1,13 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import { Check, Copy, Crown, KeyRound, LogOut, Sparkles, User, Users, X, Zap } from "lucide-react";
 import {
   TierUpgradeCeremony,
   type UpgradeCeremonyTier,
 } from "@/components/app/TierUpgradeCeremony";
+import { AccessibleDialog } from "@/components/ui/AccessibleDialog";
 import type { PublicAccount } from "@/lib/security/accounts";
 import type { BetaBudgetSnapshot } from "@/lib/security/beta-budget";
 import type { PublicReferralSummary } from "@/lib/security/referrals";
@@ -44,7 +45,6 @@ export function TierBadgeButton({
   if (tier === "ultra") {
     return (
       <motion.button
-        key="tier-ultra"
         initial={{ opacity: 0.4, scale: 0.94 }}
         animate={{ opacity: 1, scale: 1 }}
         transition={{ type: "spring", stiffness: 460, damping: 28 }}
@@ -75,7 +75,6 @@ export function TierBadgeButton({
   if (tier === "pro") {
     return (
       <motion.button
-        key="tier-pro"
         initial={{ opacity: 0.4, scale: 0.94 }}
         animate={{ opacity: 1, scale: 1 }}
         transition={{ type: "spring", stiffness: 460, damping: 28 }}
@@ -101,7 +100,6 @@ export function TierBadgeButton({
 
   return (
     <motion.button
-      key="tier-free"
       initial={{ opacity: 0.4, scale: 0.94 }}
       animate={{ opacity: 1, scale: 1 }}
       transition={{ type: "spring", stiffness: 460, damping: 28 }}
@@ -161,15 +159,6 @@ export function AccountTierModal({
     }
     trackEvent("pricing_vote", { price, tier: snapshot?.tier ?? "pro" });
   }
-
-  useEffect(() => {
-    if (!open) return;
-    function onKeyDown(e: KeyboardEvent) {
-      if (e.key === "Escape") onClose();
-    }
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [open, onClose]);
 
   async function refreshAccount() {
     const res = await fetch("/api/account");
@@ -320,67 +309,72 @@ export function AccountTierModal({
 
   return (
     <>
-      <AnimatePresence>
-        {open && snapshot && (
-        <motion.div
-          role="dialog"
-          aria-modal="true"
-          aria-label="账户与会员分级"
-          initial={{ opacity: 0 }}
-          animate={{ opacity: 1 }}
-          exit={{ opacity: 0 }}
-          transition={{ duration: 0.16 }}
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-3 backdrop-blur-[3px] sm:p-5"
-          onClick={(e) => {
-            if (e.target === e.currentTarget) onClose();
-          }}
-        >
-          <motion.div
-            initial={{ opacity: 0, scale: 0.96, y: 10 }}
-            animate={{ opacity: 1, scale: 1, y: 0 }}
-            exit={{ opacity: 0, scale: 0.96, y: 8 }}
-            transition={{ type: "spring", stiffness: 420, damping: 30 }}
-            className="max-h-[90dvh] w-full max-w-3xl overflow-y-auto rounded-[28px] border border-[var(--md-sys-color-outline-variant)]/80 bg-[var(--md-sys-color-surface)] p-5 shadow-2xl sm:p-7"
-          >
-            {/* Header */}
-            <div className="flex items-start justify-between gap-3">
-              <div>
-                <div className="flex flex-wrap items-center gap-2">
-                  <h2 className="text-lg font-bold tracking-tight text-slate-900">
-                    账户与会员
-                  </h2>
-                  {snapshot.betaBudget?.enabled && (
-                    <span
-                      className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-medium ${
-                        snapshot.betaBudget.exhausted
-                          ? "bg-amber-50 text-amber-700"
-                          : "bg-indigo-50 text-indigo-700"
-                      }`}
+      <AccessibleDialog
+        open={open && Boolean(snapshot)}
+        onClose={onClose}
+        role="dialog"
+        hasDescription
+        busy={busy}
+        backdropClassName="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-3 backdrop-blur-[3px] sm:p-5"
+        panelClassName="max-h-[90dvh] w-full max-w-3xl overflow-y-auto rounded-[28px] border border-[var(--md-sys-color-outline-variant)]/80 bg-[var(--md-sys-color-surface)] p-5 shadow-2xl sm:p-7"
+        backdropMotionProps={{
+          initial: { opacity: 0 },
+          animate: { opacity: 1 },
+          exit: { opacity: 0 },
+          transition: { duration: 0.16 },
+        }}
+        panelMotionProps={{
+          initial: { opacity: 0, scale: 0.96, y: 10 },
+          animate: { opacity: 1, scale: 1, y: 0 },
+          exit: { opacity: 0, scale: 0.96, y: 8 },
+          transition: { type: "spring", stiffness: 420, damping: 30 },
+        }}
+      >
+        {({ titleId, descriptionId }) =>
+          snapshot ? (
+            <>
+              {/* Header */}
+              <div className="flex items-start justify-between gap-3">
+                <div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h2
+                      id={titleId}
+                      className="text-lg font-bold tracking-tight text-slate-900"
                     >
+                      账户与会员
+                    </h2>
+                    {snapshot.betaBudget?.enabled && (
                       <span
-                        className={`size-1.5 rounded-full ${
-                          snapshot.betaBudget.exhausted ? "bg-amber-500" : "bg-indigo-500"
+                        className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-medium ${
+                          snapshot.betaBudget.exhausted
+                            ? "bg-amber-50 text-amber-700"
+                            : "bg-indigo-50 text-indigo-700"
                         }`}
-                      />
-                      {snapshot.betaBudget.exhausted
-                        ? "内测算力池已耗尽 · 已有数据永久保留"
-                        : `内测算力池剩余 ${snapshot.betaBudget.remainingPct}%`}
-                    </span>
-                  )}
+                      >
+                        <span
+                          className={`size-1.5 rounded-full ${
+                            snapshot.betaBudget.exhausted ? "bg-amber-500" : "bg-indigo-500"
+                          }`}
+                        />
+                        {snapshot.betaBudget.exhausted
+                          ? "内测算力池已耗尽 · 已有数据永久保留"
+                          : `内测算力池剩余 ${snapshot.betaBudget.remainingPct}%`}
+                      </span>
+                    )}
+                  </div>
+                  <p id={descriptionId} className="mt-0.5 text-xs text-slate-500">
+                    无自动续费 · 拿到 Offer 随时停
+                  </p>
                 </div>
-                <p className="mt-0.5 text-xs text-slate-500">
-                  无自动续费 · 拿到 Offer 随时停
-                </p>
+                <button
+                  type="button"
+                  aria-label="关闭"
+                  onClick={onClose}
+                  className="rounded-full p-1.5 text-slate-400 transition-colors hover:bg-slate-100 hover:text-slate-700"
+                >
+                  <X className="size-4" />
+                </button>
               </div>
-              <button
-                type="button"
-                aria-label="关闭"
-                onClick={onClose}
-                className="rounded-full p-1.5 text-slate-400 transition-colors hover:bg-slate-100 hover:text-slate-700"
-              >
-                <X className="size-4" />
-              </button>
-            </div>
 
             {/* Quota progress bar + account strip */}
             <div className="mt-4 rounded-2xl border border-[var(--md-sys-color-outline-variant)]/70 bg-white p-4">
@@ -767,10 +761,10 @@ export function AccountTierModal({
                 </>
               )}
             </div>
-          </motion.div>
-        </motion.div>
-        )}
-      </AnimatePresence>
+            </>
+          ) : null
+        }
+      </AccessibleDialog>
       <TierUpgradeCeremony
         tier={ceremonyTier}
         onDone={() => {

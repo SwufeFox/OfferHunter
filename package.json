@@ -14,6 +14,7 @@
     "cf:agent:typecheck": "npm --prefix workers/agent run typecheck",
     "lint:focus": "node scripts/check-focus-outline.mjs",
     "lint": "npm run lint:focus",
+    "test": "node --import ./tests/register-alias.mjs --test tests/*.test.ts",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
