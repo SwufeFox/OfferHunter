@@ -194,6 +194,39 @@ export function AccountTierModal({
       setAuthMode("none");
       setPassword("");
       setNotice(authMode === "register" ? "账号已创建，当前档案已自动绑定。" : "登录成功！");
+      if (typeof window !== "undefined") {
+        let pendingRef = "";
+        let pendingCh = "";
+        try {
+          pendingRef = window.sessionStorage.getItem("oh_pending_ref") ?? "";
+          pendingCh = window.sessionStorage.getItem("oh_pending_ch") ?? "";
+        } catch {
+          // ignore
+        }
+        if (pendingRef) {
+          try {
+            const claimRes = await fetch("/api/account", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                action: "claim_referral",
+                refCode: pendingRef,
+                channel: pendingCh || undefined,
+              }),
+            });
+            if (claimRes.ok || claimRes.status === 403) {
+              try {
+                window.sessionStorage.removeItem("oh_pending_ref");
+                window.sessionStorage.removeItem("oh_pending_ch");
+              } catch {
+                // ignore
+              }
+            }
+          } catch {
+            // ignore transient referral claim errors
+          }
+        }
+      }
       if (data.workspaceChanged) {
         await onWorkspaceReload();
       }
@@ -270,6 +303,35 @@ export function AccountTierModal({
       trackEvent("referral_link_copied", { ref: code, tier: snapshot?.tier ?? "free" });
     } catch {
       setError("复制失败，请手动复制链接。");
+    }
+  }
+
+  async function handleClaimReferralReward() {
+    if (busy) return;
+    setBusy(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const res = await fetch("/api/account", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "claim_referral_reward" }),
+      });
+      const data = (await res.json().catch(() => ({}))) as AccountSnapshot & { error?: string };
+      if (!res.ok) {
+        setError(data.error || "奖励领取失败，请重试。");
+        return;
+      }
+      onUpdated(data);
+      setNotice(`已领取邀请奖励，成功升级至 ${data.tierConfig.name}！`);
+      if (data.tier === "pro" || data.tier === "ultra") {
+        onClose();
+        setCeremonyTier(data.tier);
+      }
+    } catch {
+      setError("网络请求失败，请重试。");
+    } finally {
+      setBusy(false);
     }
   }
 
@@ -683,20 +745,20 @@ export function AccountTierModal({
             </div>
 
             {/* Referral unlock card */}
-            {snapshot.referral && (
+            {snapshot.account && snapshot.referral ? (
               <div className="mt-4 rounded-2xl border border-[var(--md-sys-color-outline-variant)]/80 bg-[var(--md-sys-color-surface-container-low)]/55 p-4">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-2 text-sm font-semibold text-[var(--md-sys-color-on-surface)]">
                     <Users className="size-4 text-[var(--md-sys-color-primary)]" aria-hidden />
-                    <span>邀请同学解锁更高额度</span>
+                    <span>邀请同学注册解锁更高额度</span>
                   </div>
                   <span className="rounded-full bg-white px-2.5 py-0.5 text-xs font-medium tabular-nums text-[var(--md-sys-color-on-surface)]">
                     已邀请 {snapshot.referral.invitedCount}/{snapshot.referral.ultraTarget} 人
                   </span>
                 </div>
                 <p className="mt-1.5 text-xs leading-relaxed text-[var(--md-sys-color-on-surface-variant)]">
-                  邀请 {snapshot.referral.proTarget} 位同学进入工作台自动解锁 Pro，邀请{" "}
-                  {snapshot.referral.ultraTarget} 位解锁 Ultra 并发定制。
+                  邀请 {snapshot.referral.proTarget} 位同学注册账号可领取 Pro 升级，邀请{" "}
+                  {snapshot.referral.ultraTarget} 位注册可领取 Ultra 并发定制。
                 </p>
                 <div className="mt-3 flex flex-wrap items-center gap-2">
                   <code className="min-w-0 flex-1 truncate rounded-xl border border-[var(--md-sys-color-outline-variant)]/70 bg-white px-3 py-2 text-xs text-[var(--md-sys-color-on-surface)]">
@@ -711,6 +773,44 @@ export function AccountTierModal({
                     <span>{copiedInvite ? "已复制链接" : "复制邀请链接"}</span>
                   </button>
                 </div>
+                {snapshot.referral.unlockedTier &&
+                  tiers.indexOf(snapshot.referral.unlockedTier) > tiers.indexOf(tier) && (
+                    <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-indigo-200 bg-indigo-50/70 px-3.5 py-2.5">
+                      <span className="text-xs font-medium text-indigo-800">
+                        已达成 {snapshot.allTiers[snapshot.referral.unlockedTier].name} 邀请条件，可立即领取升级。
+                      </span>
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => void handleClaimReferralReward()}
+                        className="rounded-full bg-indigo-600 px-3.5 py-1.5 text-xs font-semibold text-white transition-opacity hover:opacity-90 disabled:opacity-50"
+                      >
+                        领取 {snapshot.allTiers[snapshot.referral.unlockedTier].name} 升级
+                      </button>
+                    </div>
+                  )}
+              </div>
+            ) : (
+              <div className="mt-4 rounded-2xl border border-[var(--md-sys-color-outline-variant)]/80 bg-[var(--md-sys-color-surface-container-low)]/55 p-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 text-sm font-semibold text-[var(--md-sys-color-on-surface)]">
+                    <Users className="size-4 text-[var(--md-sys-color-primary)]" aria-hidden />
+                    <span>邀请同学注册解锁更高额度</span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAuthMode("register");
+                      setError(null);
+                    }}
+                    className="rounded-full bg-slate-900 px-3.5 py-1.5 text-xs font-medium text-white transition-opacity hover:opacity-90"
+                  >
+                    注册账号获取邀请链接
+                  </button>
+                </div>
+                <p className="mt-1.5 text-xs leading-relaxed text-[var(--md-sys-color-on-surface-variant)]">
+                  登录后可生成专属邀请链接，邀请同学完成账号注册即可领取 Pro / Ultra 会员额度。
+                </p>
               </div>
             )}
 
