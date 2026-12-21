@@ -7,7 +7,7 @@ import { AGENT_SKILLS } from "@/lib/agents/skills";
 import { buildLlmHeaders, forkOpenAIMessages } from "@/lib/llm-session";
 import { guardApiRequest } from "@/lib/security/access";
 import { recordBetaTokenUsage, type LlmUsagePayload } from "@/lib/security/beta-budget";
-import { readStore, updateStore } from "@/lib/storage/db";
+import { projectClientResume, readStore, updateStore } from "@/lib/storage/db";
 import { indexResumeSources, materialLimits } from "@/lib/resume-evidence";
 import { recordTelemetryEvent } from "@/lib/telemetry/events";
 import type { ResumeHeaderProposal, TailoredProject } from "@/lib/types";
@@ -307,7 +307,20 @@ export async function POST(req: Request) {
           draft.generatedResumes = draft.generatedResumes.slice(0, 20);
         });
 
-        send("result", { id: recordId, store: updatedDb });
+        const createdResume = updatedDb.generatedResumes.find((r) => r.id === recordId);
+        send("result", {
+          id: recordId,
+          ...(createdResume
+            ? {
+                patch: {
+                  action: "upsert_generated_resume",
+                  resume: projectClientResume(createdResume),
+                  maxResumes: 20,
+                },
+                updatedAt: updatedDb.profile.updatedAt,
+              }
+            : {}),
+        });
         void recordTelemetryEvent({
           workspaceId: wid,
           event: "resume_completed",
