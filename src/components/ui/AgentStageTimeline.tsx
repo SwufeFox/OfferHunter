@@ -1,7 +1,9 @@
 "use client";
 
+import { useEffect, useRef } from "react";
 import { AnimatePresence, motion } from "framer-motion";
-import { Check } from "lucide-react";
+import { useAnnounce } from "@/components/ui/LiveAnnouncer";
+import { StepStatusIndicator } from "@/components/ui/StepStatusIndicator";
 
 export interface AgentStageItem {
   id: string;
@@ -31,10 +33,22 @@ export function AgentStageTimeline({
   queries,
   onStop,
 }: AgentStageTimelineProps) {
+  const announcePolite = useAnnounce("polite");
+  const lastAnnouncedRef = useRef<string>("");
+
   const active =
     stages.find((s) => s.status === "running") ??
     stages.findLast((s) => s.status === "done") ??
     stages[0];
+
+  const activeLabel = active?.detail || active?.title || "正在处理…";
+
+  useEffect(() => {
+    const key = `${active?.id ?? ""}:${active?.status ?? ""}:${activeLabel}`;
+    if (key === lastAnnouncedRef.current) return;
+    lastAnnouncedRef.current = key;
+    announcePolite(activeLabel);
+  }, [active?.id, active?.status, activeLabel, announcePolite]);
 
   const cleanQueries = (queries ?? [])
     .flatMap((q) => q.split(" · "))
@@ -44,13 +58,12 @@ export function AgentStageTimeline({
 
   return (
     <div
-      role="status"
       className="rounded-2xl border border-[var(--md-sys-color-outline-variant)]/70 bg-white px-4 py-3.5 text-xs shadow-2xs"
     >
       {/* Header: current status + elapsed + stop */}
       <div className="flex items-center justify-between gap-3">
         <div className="flex min-w-0 items-center gap-2">
-          <span className="relative flex size-2 shrink-0">
+          <span aria-hidden="true" className="relative flex size-2 shrink-0">
             <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-[var(--md-sys-color-primary)] opacity-45" />
             <span className="relative inline-flex size-2 rounded-full bg-[var(--md-sys-color-primary)]" />
           </span>
@@ -63,7 +76,7 @@ export function AgentStageTimeline({
               transition={{ duration: 0.15 }}
               className="truncate text-[13px] font-medium text-[var(--md-sys-color-on-surface)]"
             >
-              {active?.detail || active?.title || "正在处理…"}
+              {activeLabel}
             </motion.span>
           </AnimatePresence>
         </div>
@@ -96,7 +109,10 @@ export function AgentStageTimeline({
           const isRunning = stage.status === "running";
           return (
             <div key={stage.id} className="space-y-1.5">
-              <div className="h-1 w-full overflow-hidden rounded-full bg-[var(--md-sys-color-surface-container)]">
+              <div
+                aria-hidden="true"
+                className="h-1 w-full overflow-hidden rounded-full bg-[var(--md-sys-color-surface-container)]"
+              >
                 {isDone ? (
                   <div className="h-full w-full rounded-full bg-[var(--md-sys-color-primary)] transition-all duration-300" />
                 ) : isRunning ? (
@@ -116,7 +132,7 @@ export function AgentStageTimeline({
                       : "text-[var(--app-color-text-muted)]"
                 }`}
               >
-                {isDone && <Check className="size-3 shrink-0 text-[var(--md-sys-color-primary)]" />}
+                <StepStatusIndicator status={stage.status} variant="compact" />
                 <span className="truncate">{cleanStageLabel(stage.role)}</span>
               </div>
             </div>

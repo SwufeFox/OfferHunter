@@ -14,7 +14,7 @@
     "cf:agent:typecheck": "npm --prefix workers/agent run typecheck",
     "lint:focus": "node scripts/check-focus-outline.mjs",
     "lint": "npm run lint:focus",
-    "test": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --import ./tests/register-alias.mjs --experimental-strip-types --experimental-test-module-mocks --test tests/*.test.ts tests/*.test.mjs src/lib/tools/website-capture.test.ts",
+    "test": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --import ./tests/register-alias.mjs --experimental-strip-types --experimental-test-module-mocks --test tests/*.test.ts tests/*.test.mjs src/lib/tools/website-capture.test.ts && esbuild src/__tests__/live-announcer.test.ts --bundle --platform=node --format=esm --packages=external --jsx=automatic --outfile=node_modules/.cache/live-announcer.test.mjs && node ./node_modules/.cache/live-announcer.test.mjs",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {

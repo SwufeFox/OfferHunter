@@ -21,6 +21,7 @@ import {
 import { ResumePreviewFrame } from "@/components/app/ResumePreviewFrame";
 import { applyMaterialDynamicSeed } from "@/components/material/MaterialProvider";
 import { FormField } from "@/components/ui/FormField";
+import { useAnnounce } from "@/components/ui/LiveAnnouncer";
 import { hydrateAvatarHtml } from "@/lib/avatar-placeholder";
 import { useAvatarPreviewUrl } from "@/lib/client/use-avatar-preview-url";
 import type { ClientOfferHuntDatabase, OfferStage, StoredOfferRecord } from "@/lib/storage/db";
@@ -51,6 +52,7 @@ export function KanbanBoardView({
   const [detailTab, setDetailTab] = useState<"resume" | "boss" | "email">("resume");
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const iframeRef = useRef<HTMLIFrameElement>(null);
+  const announcePolite = useAnnounce("polite");
 
   const selected: StoredOfferRecord | null =
     store.offers.find((o) => o.id === selectedId) ?? store.offers[0] ?? null;
@@ -64,6 +66,7 @@ export function KanbanBoardView({
   async function copyText(key: string, text: string) {
     await navigator.clipboard.writeText(text);
     setCopiedKey(key);
+    announcePolite(key.includes("-boss-") ? "已复制打招呼语" : "已复制直投邮件");
     setTimeout(() => setCopiedKey(null), 1600);
   }
 

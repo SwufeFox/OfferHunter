@@ -2,6 +2,7 @@ import type { Metadata, Viewport } from "next";
 import { JetBrains_Mono, Newsreader, Roboto_Flex } from "next/font/google";
 import { MotionPreferenceProvider } from "@/components/app/MotionPreferenceProvider";
 import { MaterialProvider } from "@/components/material/MaterialProvider";
+import { LiveAnnouncerProvider } from "@/components/ui/LiveAnnouncer";
 import "./globals.css";
 
 export const viewport: Viewport = {
@@ -55,7 +56,9 @@ export default function RootLayout({
     >
       <body className="min-h-dvh antialiased">
         <MaterialProvider>
-          <MotionPreferenceProvider>{children}</MotionPreferenceProvider>
+          <MotionPreferenceProvider>
+            <LiveAnnouncerProvider>{children}</LiveAnnouncerProvider>
+          </MotionPreferenceProvider>
         </MaterialProvider>
       </body>
     </html>

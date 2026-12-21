@@ -24,6 +24,7 @@ import { WebsiteStyle } from "@/components/app/WebsiteStyle";
 import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
 import { AgentStageTimeline, type AgentStageItem } from "@/components/ui/AgentStageTimeline";
 import { DinoRunnerGame } from "@/components/ui/DinoRunnerGame";
+import { useAnnounce } from "@/components/ui/LiveAnnouncer";
 import { TactileStepSlider, type StepSliderOption } from "@/components/ui/TactileStepSlider";
 import {
   buildMailtoUrl,
@@ -226,6 +227,7 @@ export function OfferHuntWorkspace({
     preferred: OfferControlKind;
     fallbacks: OfferControlKind[];
   } | null>(null);
+  const announcePolite = useAnnounce("polite");
   const mobileBackButtonRef = useRef<HTMLButtonElement | null>(null);
   const prevMobileDetailOpenRef = useRef(mobileDetailOpen);
 
@@ -393,7 +395,10 @@ export function OfferHuntWorkspace({
     setError(null);
     setTailoringIds((prev) => [...prev, offerId]);
     setTailorElapsedById((prev) => ({ ...prev, [offerId]: 0 }));
-    setTailorProgress((prev) => ({ ...prev, [offerId]: "已锁定岗位，正在分析匹配度…" }));
+    const initialMilestone = "已锁定岗位，正在分析匹配度…";
+    setTailorProgress((prev) => ({ ...prev, [offerId]: initialMilestone }));
+    announcePolite(initialMilestone);
+    let lastMilestone = initialMilestone;
     trackEvent("offer_tailor_started", {
       tier: userTier,
       readyCount: store.offers.filter((o) => o.packageReady !== false).length,
@@ -407,6 +412,10 @@ export function OfferHuntWorkspace({
             const step = ev as ProgressStepEvent;
             if (step.label) {
               setTailorProgress((prev) => ({ ...prev, [offerId]: step.label }));
+              if (step.label !== lastMilestone) {
+                lastMilestone = step.label;
+                announcePolite(step.label);
+              }
             }
           },
           onResult(data) {
@@ -416,6 +425,7 @@ export function OfferHuntWorkspace({
                 updatedAt: data.updatedAt,
               };
               onStoreUpdated((prev) => applyStoreMutation(prev, result));
+              announcePolite("定制简历与打招呼已生成");
               trackEvent("offer_tailor_completed", { tier: userTier });
             }
           },
@@ -485,6 +495,15 @@ export function OfferHuntWorkspace({
   async function copyText(key: string, text: string) {
     await navigator.clipboard.writeText(text);
     setCopiedKey(key);
+    if (key.startsWith("plain-")) {
+      announcePolite("已复制表单纯文本");
+    } else if (key.startsWith("boss-")) {
+      announcePolite("已复制打招呼语");
+    } else if (key.startsWith("email-")) {
+      announcePolite("已复制直投邮件");
+    } else {
+      announcePolite("已复制内容");
+    }
     setTimeout(() => setCopiedKey(null), 1600);
     trackEvent("outreach_copied", { tab: key, tier: userTier });
   }
@@ -1106,10 +1125,13 @@ export function OfferHuntWorkspace({
                             type="button"
                             title={`退回「${prev.label}」`}
                             aria-label={`退回${prev.label}`}
-                            onClick={() => void onUpdateOffer(selectedOffer.id, { stage: prev.id })}
+                            onClick={() => {
+                              void onUpdateOffer(selectedOffer.id, { stage: prev.id });
+                              announcePolite(`已退回至「${prev.label}」`);
+                            }}
                             className="inline-flex size-6 items-center justify-center rounded-full text-[var(--md-sys-color-on-surface-variant)] transition-colors hover:bg-white hover:text-[var(--md-sys-color-on-surface)]"
                           >
-                            <Undo2 className="size-3.5" />
+                            <Undo2 aria-hidden="true" className="size-3.5" />
                           </button>
                         )}
                         <span className="inline-flex items-center gap-1 px-2 text-xs font-medium text-[var(--md-sys-color-on-surface)]">
@@ -1121,6 +1143,8 @@ export function OfferHuntWorkspace({
                             type="button"
                             onClick={() => {
                               const nextStage = cur.nextStage!;
+                              const nextStageLabel =
+                                STAGES.find((s) => s.id === nextStage)?.label ?? nextStage;
                               if (nextStage === "offer") {
                                 const key = Date.now();
                                 setCelebrateKey(key);
@@ -1129,6 +1153,11 @@ export function OfferHuntWorkspace({
                                 }, 1000);
                               }
                               void onUpdateOffer(selectedOffer.id, { stage: nextStage });
+                              announcePolite(
+                                nextStage === "offer"
+                                  ? `恭喜，已更新状态为「${nextStageLabel}」`
+                                  : `已更新状态为「${nextStageLabel}」`,
+                              );
                               if (cur.nextTab) setDetailTab(cur.nextTab);
                             }}
                             className="inline-flex items-center gap-1 rounded-full bg-[var(--md-sys-color-primary)] px-3 py-1 text-xs font-medium text-white transition-opacity hover:opacity-90"

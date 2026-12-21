@@ -1,7 +1,8 @@
 "use client";
 
-import { AlertTriangle, CheckCircle2, Loader2, Sparkles } from "lucide-react";
+import { Loader2, Sparkles } from "lucide-react";
 import { Badge } from "@appica/ui-react/badge";
+import { StepStatusIndicator } from "@/components/ui/StepStatusIndicator";
 import type { ProgressStepEvent, RunSummary } from "@/lib/types";
 
 interface AgentTracePanelProps {
@@ -20,9 +21,9 @@ export function AgentTracePanel({ steps, running, summary }: AgentTracePanelProp
       <div className="flex items-center justify-between border-b border-slate-100 bg-slate-50/70 px-4 py-2.5">
         <div className="flex items-center gap-2 text-xs font-semibold text-slate-800">
           {running ? (
-            <Loader2 className="h-3.5 w-3.5 animate-spin text-blue-700" />
+            <Loader2 aria-hidden="true" className="h-3.5 w-3.5 animate-spin text-blue-700" />
           ) : (
-            <Sparkles className="h-3.5 w-3.5 text-emerald-700" />
+            <Sparkles aria-hidden="true" className="h-3.5 w-3.5 text-emerald-700" />
           )}
           <span>{running ? "AI 助手正在多步自主执行中…" : "本轮任务已完成并存档"}</span>
         </div>
@@ -33,26 +34,27 @@ export function AgentTracePanel({ steps, running, summary }: AgentTracePanelProp
         )}
       </div>
 
-      <ol className="max-h-64 space-y-2 overflow-y-auto p-3">
+      <ol
+        role="log"
+        aria-live="polite"
+        aria-relevant="additions"
+        aria-label="执行步骤日志"
+        className="max-h-64 space-y-2 overflow-y-auto p-3"
+      >
         {steps.map((s) => (
           <li
             key={s.id}
             className="flex items-start justify-between gap-2.5 rounded-lg border border-slate-100 bg-slate-50/60 px-3 py-2 text-xs"
           >
             <div className="flex min-w-0 items-start gap-2.5">
-              {s.status === "error" ? (
-                <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-600" />
-              ) : s.status === "running" ? (
-                <Loader2 className="mt-0.5 h-3.5 w-3.5 shrink-0 animate-spin text-blue-700" />
-              ) : (
-                <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0 text-emerald-700" />
-              )}
+              <StepStatusIndicator status={s.status} className="mt-0.5 shrink-0" />
               <div className="min-w-0">
                 <div className="flex flex-wrap items-center gap-1.5 font-medium text-slate-900">
                   <span>{s.label}</span>
                   {s.accentColor && (
                     <span className="inline-flex items-center gap-1 rounded border border-slate-200 bg-white px-1.5 py-0.5 text-[10px] text-slate-600">
                       <span
+                        aria-hidden="true"
                         className="h-2.5 w-2.5 rounded-full border border-slate-200"
                         style={{ backgroundColor: s.accentColor }}
                       />
