@@ -8,7 +8,7 @@ import { guardApiRequest } from "@/lib/security/access";
 export const runtime = "nodejs";
 
 export async function GET(req: Request) {
-  const access = guardApiRequest(req, { rateLimit: "store" });
+  const access = await guardApiRequest(req, { rateLimit: "store" });
   if (!access.ok) return access.response;
 
   const snapshot = await getAgentRuntimeSnapshot(access.workspaceId);
@@ -20,7 +20,7 @@ export async function GET(req: Request) {
 }
 
 export async function POST(req: Request) {
-  const access = guardApiRequest(req, { rateLimit: "store" });
+  const access = await guardApiRequest(req, { rateLimit: "store" });
   if (!access.ok) return access.response;
 
   const body = (await req.json().catch(() => ({}))) as {

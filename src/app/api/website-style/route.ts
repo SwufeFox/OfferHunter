@@ -9,7 +9,7 @@ export const runtime = "nodejs";
 export const maxDuration = 90;
 
 export async function POST(req: Request) {
-  const guard = guardApiRequest(req, { rateLimit: "ai" });
+  const guard = await guardApiRequest(req, { rateLimit: "ai" });
   if (!guard.ok) return guard.response;
 
   const wid = guard.workspaceId;

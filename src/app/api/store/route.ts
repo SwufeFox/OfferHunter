@@ -19,7 +19,7 @@ import { recordTelemetryEvent } from "@/lib/telemetry/events";
 export const runtime = "nodejs";
 
 export async function GET(request: Request) {
-  const guard = guardApiRequest(request, { rateLimit: "store" });
+  const guard = await guardApiRequest(request, { rateLimit: "store" });
   if (!guard.ok) return guard.response;
 
   try {
@@ -66,7 +66,7 @@ export async function GET(request: Request) {
 }
 
 export async function POST(req: Request) {
-  const guard = guardApiRequest(req, { rateLimit: "store" });
+  const guard = await guardApiRequest(req, { rateLimit: "store" });
   if (!guard.ok) return guard.response;
 
   const body = (await req.json()) as

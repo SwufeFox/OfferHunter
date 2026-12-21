@@ -100,7 +100,7 @@ function extractCssAndNote(rawText: string): { designNote: string; css: string }
 }
 
 export async function POST(req: Request) {
-  const access = guardApiRequest(req, { rateLimit: "ai" });
+  const access = await guardApiRequest(req, { rateLimit: "ai" });
   if (!access.ok) return access.response;
   const wid = access.workspaceId;
 

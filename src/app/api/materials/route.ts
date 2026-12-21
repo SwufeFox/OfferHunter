@@ -217,7 +217,7 @@ async function mapWithConcurrency<T, R>(
 }
 
 export async function POST(req: Request) {
-  const guard = guardApiRequest(req, { rateLimit: "upload" });
+  const guard = await guardApiRequest(req, { rateLimit: "upload" });
   if (!guard.ok) return guard.response;
 
   const wid = guard.workspaceId;
