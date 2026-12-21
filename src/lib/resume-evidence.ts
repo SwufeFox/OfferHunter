@@ -98,7 +98,12 @@ function sourceKey(id: string, text: string) {
   return `${id}:${(hash >>> 0).toString(36)}`;
 }
 
-export function indexResumeSources(store: OfferHuntDatabase, materialLimit: number) {
+export function indexResumeSources(
+  store: Pick<OfferHuntDatabase, "profile" | "dialog"> & {
+    materials: Array<{ id: string; name: string; enabled: boolean; extractedText?: string }>;
+  },
+  materialLimit: number,
+) {
   const sources = new Map<string, Source>();
   const postings = new Map<string, Source[]>();
   function add(id: string, category: string, title: string, value: string) {
@@ -125,7 +130,9 @@ export function indexResumeSources(store: OfferHuntDatabase, materialLimit: numb
 
   const { profile } = store;
   for (const item of store.materials) {
-    if (item.enabled) add(`m:${item.id}`, "素材", item.name, item.extractedText.slice(0, materialLimit));
+    if (item.enabled && item.extractedText) {
+      add(`m:${item.id}`, "素材", item.name, item.extractedText.slice(0, materialLimit));
+    }
   }
   for (const fact of profile.facts) add(`f:${fact.id}`, "问答", fact.question, fact.answer);
   for (const exp of profile.experiences) {

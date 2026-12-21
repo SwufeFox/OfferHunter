@@ -1,3 +1,4 @@
+import { AVATAR_PLACEHOLDER, hasAvatarSource } from "@/lib/avatar-placeholder";
 import { sanitizeResumeCss } from "@/lib/resume-html";
 import type { EmployerAestheticDNA, ResumeHeaderProposal, TailoredProject } from "@/lib/types";
 
@@ -163,17 +164,16 @@ export function renderOfferHunterHtml(input: RenderResumeInput): string {
     )
     .join("\n");
 
-  const avatarHtml =
-    input.header.avatarUrl && input.header.avatarUrl.startsWith("data:image/")
-      ? `<img class="header-avatar" src="${escHtml(input.header.avatarUrl)}" alt="${escHtml(input.header.name)}" />`
-      : "";
+  const avatarHtml = hasAvatarSource(input.header.avatarUrl)
+    ? `<img class="header-avatar" src="${AVATAR_PLACEHOLDER}" alt="${escHtml(input.header.name)}" />`
+    : "";
 
   return `<!doctype html>
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:;">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data: blob:;">
   <title>${escHtml(input.header.name)} - ${escHtml(input.header.targetRole)}</title>
   <style>${resumeStyles(input.aesthetic)}</style>
 </head>

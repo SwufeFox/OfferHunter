@@ -2,8 +2,10 @@ import { NextResponse } from "next/server";
 import { buildLlmHeaders } from "@/lib/llm-session";
 import { guardApiRequest, isWebsiteCaptureSupported } from "@/lib/security/access";
 import { recordBetaTokenUsage, type LlmUsagePayload } from "@/lib/security/beta-budget";
+import { hydrateAvatarHtml } from "@/lib/avatar-placeholder";
 import { buildResumeDocumentHtml, sanitizeResumeCss } from "@/lib/resume-html";
-import { readStore, updateStore } from "@/lib/storage/db";
+import { projectClientResume, readStore, updateStore } from "@/lib/storage/db";
+import { patchResponse } from "@/lib/storage/store-http";
 import { recordTelemetryEvent } from "@/lib/telemetry/events";
 import { captureWebsite, renderResumeForVisualCheck } from "@/lib/tools/website-capture";
 
@@ -139,12 +141,29 @@ export async function POST(req: Request) {
         }
       }
     });
-    const res = NextResponse.json(
-      { store: updated, css: "", designNote: "" },
-      { headers: { "Cache-Control": "private, no-store" } },
+    const resetRec = updated.generatedResumes.find((r) => r.id === resumeId);
+    const linkedOffer = resetRec?.sourceOfferId
+      ? updated.offers.find((o) => o.id === resetRec.sourceOfferId)
+      : undefined;
+    if (!resetRec) {
+      return NextResponse.json({ error: "未找到对应的简历版本。" }, { status: 404 });
+    }
+    return patchResponse(
+      {
+        action: "update_resume_design",
+        resume: projectClientResume(resetRec),
+        ...(linkedOffer
+          ? {
+              linkedOfferId: linkedOffer.id,
+              linkedOfferHtml: linkedOffer.tailoredResume.html,
+              linkedOfferUpdatedAt: linkedOffer.updatedAt,
+            }
+          : {}),
+      },
+      updated.profile.updatedAt,
+      access.workspaceCookie,
+      { css: "", designNote: "" },
     );
-    if (access.workspaceCookie) res.headers.append("Set-Cookie", access.workspaceCookie);
-    return res;
   }
 
   const prompt = (body.prompt ?? "").trim();
@@ -301,11 +320,14 @@ export async function POST(req: Request) {
         // inspect DOM layout + screenshot with Vision model, and auto-fix any broken layout.
         if (isWebsiteCaptureSupported() && !req.signal.aborted) {
           send("trace", { stage: "正在渲染 A4 成品并视觉质检…" });
-          const candidateHtml = buildResumeDocumentHtml(targetResume.markdown, {
-            title: `${targetResume.targetRole} - 定制简历`,
-            avatarUrl: db.profile.avatarUrl,
-            customCss: cleanCss,
-          });
+          const candidateHtml = hydrateAvatarHtml(
+            buildResumeDocumentHtml(targetResume.markdown, {
+              title: `${targetResume.targetRole} - 定制简历`,
+              avatarUrl: db.profile.avatarUrl,
+              customCss: cleanCss,
+            }),
+            db.profile.avatarUrl,
+          );
           const check = await renderResumeForVisualCheck(candidateHtml);
           if (check && !req.signal.aborted) {
             const diagLines = [
@@ -412,7 +434,31 @@ export async function POST(req: Request) {
           meta: { hasUrl: Boolean(refUrl), captured: Boolean(captured) },
         });
 
-        send("result", { store: updated, css: cleanCss, designNote });
+        const designedRec = updated.generatedResumes.find((r) => r.id === resumeId);
+        const linkedOffer = designedRec?.sourceOfferId
+          ? updated.offers.find((o) => o.id === designedRec.sourceOfferId)
+          : undefined;
+        send("result", {
+          ...(designedRec
+            ? {
+                patch: {
+                  action: "update_resume_design",
+                  resume: projectClientResume(designedRec),
+                  ...(linkedOffer
+                    ? {
+                        linkedOfferId: linkedOffer.id,
+                        linkedOfferHtml: linkedOffer.tailoredResume.html,
+                        linkedOfferUpdatedAt: linkedOffer.updatedAt,
+                      }
+                    : {}),
+                  preferences: updated.profile.preferences ?? [],
+                },
+                updatedAt: updated.profile.updatedAt,
+              }
+            : {}),
+          css: cleanCss,
+          designNote,
+        });
       } catch (err) {
         if (!req.signal.aborted) {
           const message = err instanceof Error ? err.message : "视觉定制失败，请重试。";
