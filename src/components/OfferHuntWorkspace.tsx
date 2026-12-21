@@ -25,6 +25,7 @@ import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
 import { AgentStageTimeline, type AgentStageItem } from "@/components/ui/AgentStageTimeline";
 import { DinoRunnerGame } from "@/components/ui/DinoRunnerGame";
 import { useAnnounce } from "@/components/ui/LiveAnnouncer";
+import { Tab, TabList, TabPanel, Tabs } from "@/components/ui/Tabs";
 import { TactileStepSlider, type StepSliderOption } from "@/components/ui/TactileStepSlider";
 import {
   buildMailtoUrl,
@@ -141,6 +142,7 @@ function renderActionableStep(text: string) {
           href={cleaned}
           target="_blank"
           rel="noreferrer"
+          aria-label={`${cleaned}（在新窗口打开）`}
           className="font-medium text-[var(--md-sys-color-primary)] underline underline-offset-2"
         >
           {cleaned}
@@ -1083,9 +1085,11 @@ export function OfferHuntWorkspace({
                       href={selectedOffer.sourceUrl}
                       target="_blank"
                       rel="noreferrer"
+                      aria-label={`查看 ${selectedOffer.company} ${selectedOffer.role} ${selectedOffer.sourceKind === "posting" ? "原文" : "来源"}（在新窗口打开）`}
                       className="compact-target-tight gap-0.5 rounded-md text-[var(--md-sys-color-primary)] hover:underline"
                     >
-                      {selectedOffer.sourceKind === "posting" ? "原文" : "来源"} ↗
+                      {selectedOffer.sourceKind === "posting" ? "原文" : "来源"}{" "}
+                      <span aria-hidden="true">↗</span>
                     </a>
                   </div>
                 </div>
@@ -1254,8 +1258,12 @@ export function OfferHuntWorkspace({
                   )}
                 </details>
               )}
+              <Tabs value={detailTab} onValueChange={setDetailTab}>
               <div className="mb-3 mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-[var(--md-sys-color-outline-variant)]/40 pt-3">
-                <div className="inline-flex items-center rounded-full bg-[var(--md-sys-color-surface-container-low)] p-0.5">
+                <TabList
+                  aria-label="岗位投递详情"
+                  className="inline-flex items-center rounded-full bg-[var(--md-sys-color-surface-container-low)] p-0.5"
+                >
                   {(
                     [
                       { id: "resume", label: "简历" },
@@ -1264,10 +1272,9 @@ export function OfferHuntWorkspace({
                       ...(store.latestPlaybook ? [{ id: "playbook" as const, label: "攻略" }] : []),
                     ] as const
                   ).map((t) => (
-                    <button
+                    <Tab
                       key={t.id}
-                      type="button"
-                      onClick={() => setDetailTab(t.id)}
+                      value={t.id}
                       className={`rounded-full px-3 py-1 text-xs font-medium transition-colors ${
                         detailTab === t.id
                           ? "bg-[var(--md-sys-color-surface-container-lowest)] text-[var(--md-sys-color-on-surface)] shadow-xs"
@@ -1275,9 +1282,9 @@ export function OfferHuntWorkspace({
                       }`}
                     >
                       {t.label}
-                    </button>
+                    </Tab>
                   ))}
-                </div>
+                </TabList>
 
                 <div className="flex flex-wrap items-center gap-1.5">
                   {detailTab === "resume" ? (
@@ -1366,277 +1373,298 @@ export function OfferHuntWorkspace({
               </div>
 
               {selectedOffer.packageReady === false ? (
-                <div className="rounded-[20px] border border-[var(--md-sys-color-outline-variant)]/80 bg-[var(--md-sys-color-surface-container-low)]/55 p-5 sm:p-6">
-                  <div className="text-center">
-                    <div className="mb-2 inline-flex items-center gap-2 rounded-full bg-white px-3 py-1 text-xs font-medium shadow-2xs">
-                      <span
-                        className={
-                          selectedOffer.matchScore < 60
-                            ? "text-amber-700"
-                            : selectedOffer.matchScore >= 80
-                              ? "text-emerald-700"
-                              : "text-[var(--md-sys-color-on-surface)]"
-                        }
-                      >
-                        预估匹配度 {selectedOffer.matchScore}%
-                      </span>
-                      {selectedOffer.matchScore < 60 && (
-                        <span className="text-[11px] text-amber-700">· 跨方向，不建议优先投递</span>
-                      )}
-                    </div>
-                    <h3 className="text-base font-semibold text-[var(--md-sys-color-on-surface)]">
-                      {selectedOffer.company} · {selectedOffer.role}
-                    </h3>
-                    {selectedOffer.missingGaps[0] && (
-                      <p
-                        className={`mx-auto mt-2.5 max-w-lg rounded-xl px-3.5 py-2 text-left text-xs leading-relaxed ${
-                          selectedOffer.matchScore < 60
-                            ? "bg-amber-50 text-amber-900"
-                            : "bg-white/80 text-[var(--md-sys-color-on-surface-variant)]"
-                        }`}
-                      >
-                        主要缺口：{selectedOffer.missingGaps[0]}
-                      </p>
-                    )}
-                    {selectedOffer.jdHighlights[0] && (
-                      <p className="mx-auto mt-2 max-w-lg text-xs leading-relaxed text-[var(--md-sys-color-on-surface-variant)]">
-                        {selectedOffer.jdHighlights[0]}
-                      </p>
-                    )}
-                    <div className="mt-5 flex flex-wrap items-center justify-center gap-2.5">
-                      <button
-                        type="button"
-                        disabled={
-                          tailoringIds.includes(selectedOffer.id) ||
-                          (!isUltra && tailoringIds.length > 0)
-                        }
-                        onClick={() => void handleTailorOffer(selectedOffer.id)}
-                        className={`rounded-full px-5 py-2.5 text-sm font-medium transition-opacity hover:opacity-90 disabled:opacity-50 ${
-                          selectedOffer.matchScore < 60
-                            ? "border border-[var(--md-sys-color-outline)] bg-white text-[var(--md-sys-color-on-surface)]"
-                            : "bg-[var(--md-sys-color-primary)] text-white"
-                        }`}
-                      >
-                        {tailoringIds.includes(selectedOffer.id)
-                          ? `定制中 ${tailorElapsedById[selectedOffer.id] ?? 0}s…`
-                          : !isUltra && tailoringIds.length > 0
-                            ? "等待当前公司完成…"
-                            : selectedOffer.matchScore < 60
-                              ? "仍要生成定制简历"
-                              : "生成定制简历与打招呼"}
-                      </button>
-                      {isUltra && offers.filter((o) => o.packageReady === false).length > 1 && (
-                        <button
-                          type="button"
-                          disabled={tailoringIds.length > 0}
-                          onClick={() => void handleTailorAllParallel()}
-                          className="rounded-full bg-[#0b0d17] px-4 py-2.5 text-xs font-semibold text-amber-200 hover:opacity-90 disabled:opacity-50"
-                        >
-                          Ultra 并发生成全部
-                        </button>
-                      )}
-                    </div>
-                  </div>
-                  {tailoringIds.includes(selectedOffer.id) && (
-                    <div className="mx-auto mt-4 max-w-lg">
-                      <div className="flex items-center justify-between gap-2 rounded-xl bg-white px-3.5 py-2.5 text-xs">
-                        <span className="inline-flex items-center gap-2 text-[var(--md-sys-color-on-surface)]">
-                          <span className="size-2 animate-pulse rounded-full bg-[var(--md-sys-color-primary)]" />
-                          <span>{tailorProgress[selectedOffer.id] || "正在定制简历与打招呼话术…"}</span>
-                        </span>
-                        <span className="shrink-0 tabular-nums text-[var(--md-sys-color-on-surface-variant)]">
-                          {tailorElapsedById[selectedOffer.id] ?? 0}s
-                        </span>
-                      </div>
-                      <DinoRunnerGame />
-                    </div>
-                  )}
-                </div>
-              ) : detailTab === "resume" ? (
                 <>
-                  <WebsiteStyle
-                    key={selectedOffer.id}
-                    offer={selectedOffer}
-                    websiteCaptureSupported={websiteCaptureSupported}
-                    onStoreUpdated={onStoreUpdated}
-                  />
-                  {selectedOffer.outreach.applySteps && selectedOffer.outreach.applySteps.length > 0 && (
-                    <div className="mb-3 rounded-2xl border border-[var(--md-sys-color-outline-variant)]/70 bg-[var(--md-sys-color-surface-container-low)]/60 px-4 py-3 text-xs leading-relaxed text-[var(--md-sys-color-on-surface-variant)]">
-                      <div className="mb-1.5 flex items-center justify-between gap-2 font-semibold text-[var(--md-sys-color-on-surface)]">
-                        <span>📮 怎么样投递简历</span>
-                        {selectedOffer.sourceUrl && (
-                          <a
-                            href={selectedOffer.sourceUrl}
-                            target="_blank"
-                            rel="noreferrer"
-                            className="compact-target-tight shrink-0 rounded-md text-[var(--md-sys-color-primary)] hover:underline"
-                          >
-                            打开投递页 ↗
-                          </a>
-                        )}
-                      </div>
-                      <ol className="list-decimal space-y-1 pl-4">
-                        {selectedOffer.outreach.applySteps.map((step, i) => (
-                          <li key={i}>{renderActionableStep(step)}</li>
-                        ))}
-                      </ol>
-                    </div>
-                  )}
-                  <ResumePreviewFrame
-                    iframeRef={iframeRef}
-                    title={`定制简历-${selectedOffer.company}`}
-                    srcDoc={selectedOfferPreviewHtml}
-                    className="h-[calc(100vh-168px)] min-h-[540px] w-full rounded-[16px] border border-[var(--md-sys-color-outline-variant)]/60 bg-white"
-                  />
-                </>
-              ) : detailTab === "boss" ? (
-                <div className="space-y-4">
-                  <div className="min-h-[200px] whitespace-pre-line rounded-[18px] bg-[var(--md-sys-color-surface-container-low)] p-6 text-sm leading-relaxed text-[var(--md-sys-color-on-surface)]">
-                    {selectedOffer.outreach.bossGreeting}
-                  </div>
-                  {selectedOffer.outreach.greetingSteps &&
-                    selectedOffer.outreach.greetingSteps.length > 0 && (
-                      <div className="rounded-2xl border border-[var(--md-sys-color-outline-variant)]/70 bg-white p-4 text-xs leading-relaxed text-[var(--md-sys-color-on-surface-variant)]">
-                        <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
-                          <span className="font-semibold text-[var(--md-sys-color-on-surface)]">
-                            💬 我如何打招呼
-                          </span>
-                          <div className="flex flex-wrap items-center gap-x-3 gap-y-3.5">
-                            {(() => {
-                              const email = extractOfferEmail(selectedOffer);
-                              return email ? (
-                                <a
-                                  href={buildMailtoUrl({
-                                    to: email,
-                                    subject: selectedOffer.outreach.coldEmailSubject,
-                                    body: selectedOffer.outreach.coldEmailBody,
-                                  })}
-                                  className="compact-target-tight rounded-md font-medium text-[var(--md-sys-color-primary)] hover:underline"
-                                >
-                                  📧 {email}
-                                </a>
-                              ) : null;
-                            })()}
-                            {selectedOffer.sourceUrl && (
-                              <a
-                                href={selectedOffer.sourceUrl}
-                                target="_blank"
-                                rel="noreferrer"
-                                className="compact-target-tight rounded-md font-medium text-[var(--md-sys-color-primary)] hover:underline"
+                  {(["resume", "boss", "email", ...(store.latestPlaybook ? ["playbook"] : [])] as const).map(
+                    (tabId) => (
+                      <TabPanel key={tabId} value={tabId}>
+                        <div className="rounded-[20px] border border-[var(--md-sys-color-outline-variant)]/80 bg-[var(--md-sys-color-surface-container-low)]/55 p-5 sm:p-6">
+                          <div className="text-center">
+                            <div className="mb-2 inline-flex items-center gap-2 rounded-full bg-white px-3 py-1 text-xs font-medium shadow-2xs">
+                              <span
+                                className={
+                                  selectedOffer.matchScore < 60
+                                    ? "text-amber-700"
+                                    : selectedOffer.matchScore >= 80
+                                      ? "text-emerald-700"
+                                      : "text-[var(--md-sys-color-on-surface)]"
+                                }
                               >
-                                原岗位页 ↗
-                              </a>
-                            )}
-                            {selectedOffer.companyUrl &&
-                              selectedOffer.companyUrl !== selectedOffer.sourceUrl && (
-                                <a
-                                  href={selectedOffer.companyUrl}
-                                  target="_blank"
-                                  rel="noreferrer"
-                                  className="compact-target-tight rounded-md font-medium text-[var(--md-sys-color-primary)] hover:underline"
-                                >
-                                  公司官网 ↗
-                                </a>
+                                预估匹配度 {selectedOffer.matchScore}%
+                              </span>
+                              {selectedOffer.matchScore < 60 && (
+                                <span className="text-[11px] text-amber-700">· 跨方向，不建议优先投递</span>
                               )}
+                            </div>
+                            <h3 className="text-base font-semibold text-[var(--md-sys-color-on-surface)]">
+                              {selectedOffer.company} · {selectedOffer.role}
+                            </h3>
+                            {selectedOffer.missingGaps[0] && (
+                              <p
+                                className={`mx-auto mt-2.5 max-w-lg rounded-xl px-3.5 py-2 text-left text-xs leading-relaxed ${
+                                  selectedOffer.matchScore < 60
+                                    ? "bg-amber-50 text-amber-900"
+                                    : "bg-white/80 text-[var(--md-sys-color-on-surface-variant)]"
+                                }`}
+                              >
+                                主要缺口：{selectedOffer.missingGaps[0]}
+                              </p>
+                            )}
+                            {selectedOffer.jdHighlights[0] && (
+                              <p className="mx-auto mt-2 max-w-lg text-xs leading-relaxed text-[var(--md-sys-color-on-surface-variant)]">
+                                {selectedOffer.jdHighlights[0]}
+                              </p>
+                            )}
+                            <div className="mt-5 flex flex-wrap items-center justify-center gap-2.5">
+                              <button
+                                type="button"
+                                disabled={
+                                  tailoringIds.includes(selectedOffer.id) ||
+                                  (!isUltra && tailoringIds.length > 0)
+                                }
+                                onClick={() => void handleTailorOffer(selectedOffer.id)}
+                                className={`rounded-full px-5 py-2.5 text-sm font-medium transition-opacity hover:opacity-90 disabled:opacity-50 ${
+                                  selectedOffer.matchScore < 60
+                                    ? "border border-[var(--md-sys-color-outline)] bg-white text-[var(--md-sys-color-on-surface)]"
+                                    : "bg-[var(--md-sys-color-primary)] text-white"
+                                }`}
+                              >
+                                {tailoringIds.includes(selectedOffer.id)
+                                  ? `定制中 ${tailorElapsedById[selectedOffer.id] ?? 0}s…`
+                                  : !isUltra && tailoringIds.length > 0
+                                    ? "等待当前公司完成…"
+                                    : selectedOffer.matchScore < 60
+                                      ? "仍要生成定制简历"
+                                      : "生成定制简历与打招呼"}
+                              </button>
+                              {isUltra && offers.filter((o) => o.packageReady === false).length > 1 && (
+                                <button
+                                  type="button"
+                                  disabled={tailoringIds.length > 0}
+                                  onClick={() => void handleTailorAllParallel()}
+                                  className="rounded-full bg-[#0b0d17] px-4 py-2.5 text-xs font-semibold text-amber-200 hover:opacity-90 disabled:opacity-50"
+                                >
+                                  Ultra 并发生成全部
+                                </button>
+                              )}
+                            </div>
                           </div>
+                          {tailoringIds.includes(selectedOffer.id) && (
+                            <div className="mx-auto mt-4 max-w-lg">
+                              <div className="flex items-center justify-between gap-2 rounded-xl bg-white px-3.5 py-2.5 text-xs">
+                                <span className="inline-flex items-center gap-2 text-[var(--md-sys-color-on-surface)]">
+                                  <span className="size-2 animate-pulse rounded-full bg-[var(--md-sys-color-primary)]" />
+                                  <span>{tailorProgress[selectedOffer.id] || "正在定制简历与打招呼话术…"}</span>
+                                </span>
+                                <span className="shrink-0 tabular-nums text-[var(--md-sys-color-on-surface-variant)]">
+                                  {tailorElapsedById[selectedOffer.id] ?? 0}s
+                                </span>
+                              </div>
+                              <DinoRunnerGame />
+                            </div>
+                          )}
                         </div>
-                        <ol className="list-decimal space-y-1.5 pl-4">
-                          {selectedOffer.outreach.greetingSteps.map((step, i) => (
-                            <li key={i}>{renderActionableStep(step)}</li>
-                          ))}
-                        </ol>
-                      </div>
-                    )}
-                  <input
-                    type="text"
-                    defaultValue={selectedOffer.notes}
-                    key={selectedOffer.id}
-                    onBlur={(e) => onUpdateOffer(selectedOffer.id, { notes: e.target.value })}
-                    aria-label="跟进备注"
-                    placeholder="跟进备注（如 HR 联系方式、一面时间）…"
-                    className="w-full rounded-full border border-[var(--app-color-input-border)] bg-[var(--md-sys-color-surface-container-low)] px-4 py-2.5 text-xs text-[var(--md-sys-color-on-surface)] placeholder:text-[var(--app-color-text-muted)] focus:border-[var(--app-color-input-border-focus)] focus:ring-1 focus:ring-[var(--app-color-input-border-focus)]"
-                  />
-                </div>
-              ) : detailTab === "email" ? (
-                <div className="space-y-4">
-                  <div className="min-h-[200px] space-y-3 rounded-[18px] bg-[var(--md-sys-color-surface-container-low)] p-6 text-sm leading-relaxed text-[var(--md-sys-color-on-surface)]">
-                    <div className="font-semibold text-[var(--md-sys-color-primary)]">
-                      {selectedOffer.outreach.coldEmailSubject}
-                    </div>
-                    <div className="whitespace-pre-line text-[13.5px] text-[var(--md-sys-color-on-surface-variant)]">
-                      {selectedOffer.outreach.coldEmailBody}
-                    </div>
-                  </div>
-                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-[var(--md-sys-color-outline-variant)]/70 bg-white px-4 py-2.5 text-xs">
-                    <span className="text-[var(--md-sys-color-on-surface-variant)]">
-                      建议附件命名：
-                      <strong className="font-medium text-[var(--md-sys-color-on-surface)]">
-                        {buildStandardResumeFilename({
-                          name: store.profile.name,
-                          role: selectedOffer.role,
-                          company: selectedOffer.company,
-                          education: store.profile.education,
-                        })}
-                        .pdf
-                      </strong>
-                    </span>
-                    <a
-                      href={buildMailtoUrl({
-                        to: extractOfferEmail(selectedOffer) ?? undefined,
-                        subject: selectedOffer.outreach.coldEmailSubject,
-                        body: selectedOffer.outreach.coldEmailBody,
-                      })}
-                      className="inline-flex items-center gap-1 rounded-full bg-zinc-900 px-3 py-1 text-[11px] font-medium text-white transition-opacity hover:opacity-90"
-                    >
-                      {extractOfferEmail(selectedOffer)
-                        ? `发给 ${extractOfferEmail(selectedOffer)} ↗`
-                        : "唤起邮件客户端发送 ↗"}
-                    </a>
-                  </div>
-                  {selectedOffer.outreach.applySteps &&
-                    selectedOffer.outreach.applySteps.length > 0 && (
-                      <div className="rounded-2xl border border-[var(--md-sys-color-outline-variant)]/70 bg-white p-4 text-xs leading-relaxed text-[var(--md-sys-color-on-surface-variant)]">
-                        <div className="mb-2 flex items-center justify-between gap-2 font-semibold text-[var(--md-sys-color-on-surface)]">
+                      </TabPanel>
+                    ),
+                  )}
+                </>
+              ) : (
+                <>
+                  <TabPanel value="resume">
+                    <WebsiteStyle
+                      key={selectedOffer.id}
+                      offer={selectedOffer}
+                      websiteCaptureSupported={websiteCaptureSupported}
+                      onStoreUpdated={onStoreUpdated}
+                    />
+                    {selectedOffer.outreach.applySteps && selectedOffer.outreach.applySteps.length > 0 && (
+                      <div className="mb-3 rounded-2xl border border-[var(--md-sys-color-outline-variant)]/70 bg-[var(--md-sys-color-surface-container-low)]/60 px-4 py-3 text-xs leading-relaxed text-[var(--md-sys-color-on-surface-variant)]">
+                        <div className="mb-1.5 flex items-center justify-between gap-2 font-semibold text-[var(--md-sys-color-on-surface)]">
                           <span>📮 怎么样投递简历</span>
                           {selectedOffer.sourceUrl && (
                             <a
                               href={selectedOffer.sourceUrl}
                               target="_blank"
                               rel="noreferrer"
+                              aria-label={`打开 ${selectedOffer.company} ${selectedOffer.role} 投递页（在新窗口打开）`}
                               className="compact-target-tight shrink-0 rounded-md text-[var(--md-sys-color-primary)] hover:underline"
                             >
-                              打开官网 / 招聘页 ↗
+                              打开投递页 <span aria-hidden="true">↗</span>
                             </a>
                           )}
                         </div>
-                        <ol className="list-decimal space-y-1.5 pl-4">
+                        <ol className="list-decimal space-y-1 pl-4">
                           {selectedOffer.outreach.applySteps.map((step, i) => (
                             <li key={i}>{renderActionableStep(step)}</li>
                           ))}
                         </ol>
                       </div>
                     )}
-                </div>
-              ) : store.latestPlaybook ? (
-                <div className="space-y-4 rounded-[18px] bg-[var(--md-sys-color-surface-container-low)] p-6 text-xs leading-relaxed text-[var(--md-sys-color-on-surface-variant)]">
-                  <p className="text-sm font-medium text-[var(--md-sys-color-on-surface)]">
-                    {store.latestPlaybook.strategySummary}
-                  </p>
-                  <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
-                    {store.latestPlaybook.dailyCadence.map((c, i) => (
-                      <div
-                        key={i}
-                        className="rounded-[14px] bg-[var(--md-sys-color-surface-container-lowest)] p-3.5"
-                      >
-                        <div className="font-semibold text-[var(--md-sys-color-on-surface)]">
-                          {c.phase} · {c.timeWindow}
-                        </div>
-                        <div className="mt-1">{c.action}</div>
+                    <ResumePreviewFrame
+                      iframeRef={iframeRef}
+                      title={`定制简历-${selectedOffer.company}`}
+                      srcDoc={selectedOfferPreviewHtml}
+                      className="h-[calc(100vh-168px)] min-h-[540px] w-full rounded-[16px] border border-[var(--md-sys-color-outline-variant)]/60 bg-white"
+                    />
+                  </TabPanel>
+                  <TabPanel value="boss">
+                    <div className="space-y-4">
+                      <div className="min-h-[200px] whitespace-pre-line rounded-[18px] bg-[var(--md-sys-color-surface-container-low)] p-6 text-sm leading-relaxed text-[var(--md-sys-color-on-surface)]">
+                        {selectedOffer.outreach.bossGreeting}
                       </div>
-                    ))}
-                  </div>
-                </div>
-              ) : null}
+                      {selectedOffer.outreach.greetingSteps &&
+                        selectedOffer.outreach.greetingSteps.length > 0 && (
+                          <div className="rounded-2xl border border-[var(--md-sys-color-outline-variant)]/70 bg-white p-4 text-xs leading-relaxed text-[var(--md-sys-color-on-surface-variant)]">
+                            <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+                              <span className="font-semibold text-[var(--md-sys-color-on-surface)]">
+                                💬 我如何打招呼
+                              </span>
+                              <div className="flex flex-wrap items-center gap-2">
+                                {(() => {
+                                  const email = extractOfferEmail(selectedOffer);
+                                  return email ? (
+                                    <a
+                                      href={buildMailtoUrl({
+                                        to: email,
+                                        subject: selectedOffer.outreach.coldEmailSubject,
+                                        body: selectedOffer.outreach.coldEmailBody,
+                                      })}
+                                      className="font-medium text-[var(--md-sys-color-primary)] hover:underline"
+                                    >
+                                      📧 {email}
+                                    </a>
+                                  ) : null;
+                                })()}
+                                {selectedOffer.sourceUrl && (
+                                  <a
+                                    href={selectedOffer.sourceUrl}
+                                    target="_blank"
+                                    rel="noreferrer"
+                                    aria-label={`打开 ${selectedOffer.company} ${selectedOffer.role} 原岗位页（在新窗口打开）`}
+                                    className="font-medium text-[var(--md-sys-color-primary)] hover:underline"
+                                  >
+                                    原岗位页 <span aria-hidden="true">↗</span>
+                                  </a>
+                                )}
+                                {selectedOffer.companyUrl &&
+                                  selectedOffer.companyUrl !== selectedOffer.sourceUrl && (
+                                    <a
+                                      href={selectedOffer.companyUrl}
+                                      target="_blank"
+                                      rel="noreferrer"
+                                      aria-label={`打开 ${selectedOffer.company} 公司官网（在新窗口打开）`}
+                                      className="font-medium text-[var(--md-sys-color-primary)] hover:underline"
+                                    >
+                                      公司官网 <span aria-hidden="true">↗</span>
+                                    </a>
+                                  )}
+                              </div>
+                            </div>
+                            <ol className="list-decimal space-y-1.5 pl-4">
+                              {selectedOffer.outreach.greetingSteps.map((step, i) => (
+                                <li key={i}>{renderActionableStep(step)}</li>
+                              ))}
+                            </ol>
+                          </div>
+                        )}
+                      <input
+                        type="text"
+                        defaultValue={selectedOffer.notes}
+                        key={selectedOffer.id}
+                        onBlur={(e) => onUpdateOffer(selectedOffer.id, { notes: e.target.value })}
+                        aria-label="跟进备注"
+                        placeholder="跟进备注（如 HR 联系方式、一面时间）…"
+                        className="w-full rounded-full bg-[var(--md-sys-color-surface-container-low)] px-4 py-2.5 text-xs text-[var(--md-sys-color-on-surface)] placeholder:text-[var(--md-sys-color-on-surface-variant)]/65 focus:ring-1.5 focus:ring-[var(--md-sys-color-primary)] focus:outline-none"
+                      />
+                    </div>
+                  </TabPanel>
+                  <TabPanel value="email">
+                    <div className="space-y-4">
+                      <div className="min-h-[200px] space-y-3 rounded-[18px] bg-[var(--md-sys-color-surface-container-low)] p-6 text-sm leading-relaxed text-[var(--md-sys-color-on-surface)]">
+                        <div className="font-semibold text-[var(--md-sys-color-primary)]">
+                          {selectedOffer.outreach.coldEmailSubject}
+                        </div>
+                        <div className="whitespace-pre-line text-[13.5px] text-[var(--md-sys-color-on-surface-variant)]">
+                          {selectedOffer.outreach.coldEmailBody}
+                        </div>
+                      </div>
+                      <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-[var(--md-sys-color-outline-variant)]/70 bg-white px-4 py-2.5 text-xs">
+                        <span className="text-[var(--md-sys-color-on-surface-variant)]">
+                          建议附件命名：
+                          <strong className="font-medium text-[var(--md-sys-color-on-surface)]">
+                            {buildStandardResumeFilename({
+                              name: store.profile.name,
+                              role: selectedOffer.role,
+                              company: selectedOffer.company,
+                              education: store.profile.education,
+                            })}
+                            .pdf
+                          </strong>
+                        </span>
+                        <a
+                          href={buildMailtoUrl({
+                            to: extractOfferEmail(selectedOffer) ?? undefined,
+                            subject: selectedOffer.outreach.coldEmailSubject,
+                            body: selectedOffer.outreach.coldEmailBody,
+                          })}
+                          className="inline-flex items-center gap-1 rounded-full bg-zinc-900 px-3 py-1 text-[11px] font-medium text-white transition-opacity hover:opacity-90"
+                        >
+                          {extractOfferEmail(selectedOffer)
+                            ? `发给 ${extractOfferEmail(selectedOffer)}`
+                            : "唤起邮件客户端发送"}{" "}
+                          <span aria-hidden="true">↗</span>
+                        </a>
+                      </div>
+                      {selectedOffer.outreach.applySteps &&
+                        selectedOffer.outreach.applySteps.length > 0 && (
+                          <div className="rounded-2xl border border-[var(--md-sys-color-outline-variant)]/70 bg-white p-4 text-xs leading-relaxed text-[var(--md-sys-color-on-surface-variant)]">
+                            <div className="mb-2 flex items-center justify-between gap-2 font-semibold text-[var(--md-sys-color-on-surface)]">
+                              <span>📮 怎么样投递简历</span>
+                              {selectedOffer.sourceUrl && (
+                                <a
+                                  href={selectedOffer.sourceUrl}
+                                  target="_blank"
+                                  rel="noreferrer"
+                                  aria-label={`打开 ${selectedOffer.company} 官网或招聘页（在新窗口打开）`}
+                                  className="text-[var(--md-sys-color-primary)] hover:underline"
+                                >
+                                  打开官网 / 招聘页 <span aria-hidden="true">↗</span>
+                                </a>
+                              )}
+                            </div>
+                            <ol className="list-decimal space-y-1.5 pl-4">
+                              {selectedOffer.outreach.applySteps.map((step, i) => (
+                                <li key={i}>{renderActionableStep(step)}</li>
+                              ))}
+                            </ol>
+                          </div>
+                        )}
+                    </div>
+                  </TabPanel>
+                  {store.latestPlaybook && (
+                    <TabPanel value="playbook">
+                      <div className="space-y-4 rounded-[18px] bg-[var(--md-sys-color-surface-container-low)] p-6 text-xs leading-relaxed text-[var(--md-sys-color-on-surface-variant)]">
+                        <p className="text-sm font-medium text-[var(--md-sys-color-on-surface)]">
+                          {store.latestPlaybook.strategySummary}
+                        </p>
+                        <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+                          {store.latestPlaybook.dailyCadence.map((c, i) => (
+                            <div
+                              key={i}
+                              className="rounded-[14px] bg-[var(--md-sys-color-surface-container-lowest)] p-3.5"
+                            >
+                              <div className="font-semibold text-[var(--md-sys-color-on-surface)]">
+                                {c.phase} · {c.timeWindow}
+                              </div>
+                              <div className="mt-1">{c.action}</div>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    </TabPanel>
+                  )}
+                </>
+              )}
+              </Tabs>
             </div>
           )}
         </div>

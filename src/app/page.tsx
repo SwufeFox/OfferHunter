@@ -28,6 +28,12 @@ const views = [
 
 type AppView = (typeof views)[number]["id"];
 
+const VIEW_HEADINGS: Record<AppView, string> = {
+  mentor: "建档 — 个人档案与 AI 简历点评",
+  builder: "简历 — AI 简历生成与精修",
+  radar: "投递 — 全网猎 Offer 与投递看板",
+};
+
 const LUCKY_CHARMS = [
   "Offer +1 ✨",
   "简历直通二面 🚀",
@@ -275,21 +281,30 @@ export default function OfferHuntApp() {
 
   if (!store) {
     return (
-      <main role="status" className="flex min-h-dvh flex-wrap items-center justify-center gap-3 px-4 py-8 text-sm">
-        {loadFailed ? (
-          <>
-            档案加载失败。
-            <md-outlined-button onClick={() => void bootstrap()}>重新加载</md-outlined-button>
-          </>
-        ) : (
-          <md-circular-progress indeterminate four-color aria-label="正在读取档案" />
-        )}
+      <main id="main-content" tabIndex={-1} className="flex min-h-dvh flex-wrap items-center justify-center gap-3 px-4 py-8 text-sm">
+        <h1 className="sr-only">OfferHunt 求职工作台</h1>
+        <div role="status" aria-live="polite" className="flex flex-wrap items-center justify-center gap-3">
+          {loadFailed ? (
+            <>
+              档案加载失败。
+              <md-outlined-button onClick={() => void bootstrap()}>重新加载</md-outlined-button>
+            </>
+          ) : (
+            <md-circular-progress indeterminate four-color aria-label="正在读取档案" />
+          )}
+        </div>
       </main>
     );
   }
 
   return (
     <div className="fixed inset-0 flex flex-col overflow-hidden bg-[var(--md-sys-color-surface)]">
+      <a
+        href="#main-content"
+        className="sr-only focus:not-sr-only focus:fixed focus:left-4 focus:top-3 focus:z-50 focus:rounded-full focus:bg-[var(--md-sys-color-primary)] focus:px-4 focus:py-2 focus:text-sm focus:font-medium focus:text-[var(--md-sys-color-on-primary)] focus:shadow-md"
+      >
+        跳转到主内容
+      </a>
         <header className="shrink-0 [scrollbar-gutter:stable]">
           <div className="mx-auto flex h-14 max-w-7xl items-center justify-between gap-1.5 px-2.5 sm:h-16 sm:gap-3 sm:px-6">
             <div className="relative flex min-w-0 items-center">
@@ -390,7 +405,8 @@ export default function OfferHuntApp() {
             </div>
           </div>
         </header>
-        <main className="relative min-h-0 flex-1 overflow-hidden">
+        <main id="main-content" tabIndex={-1} className="relative min-h-0 flex-1 overflow-hidden focus:outline-none">
+          <h1 className="sr-only">{VIEW_HEADINGS[view]}</h1>
           {(() => {
             const activeIndex = views.findIndex((v) => v.id === view);
             const tabMotion = (idx: number) => {

@@ -445,6 +445,12 @@ export function MaterialVaultPanel({
                 {resolvedImageUrl && (
                   <button
                     type="button"
+                    aria-pressed={isCurrentAvatar}
+                    aria-label={
+                      isCurrentAvatar
+                        ? `取消将 ${m.name} 设为简历头像`
+                        : `将 ${m.name} 设为头像`
+                    }
                     onClick={() => void setAsAvatar(isCurrentAvatar ? null : resolvedImageUrl, m.id)}
                     className={`shrink-0 rounded-full px-2.5 py-1 text-[11px] font-medium transition-colors ${
                       isCurrentAvatar

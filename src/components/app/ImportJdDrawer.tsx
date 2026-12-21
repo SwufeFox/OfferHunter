@@ -90,6 +90,7 @@ export function ImportJdDrawer({
               <button
                 key={p}
                 type="button"
+                aria-pressed={platform === p}
                 onClick={() => setPlatform(p)}
                 className={`rounded-full px-2.5 py-1 text-[11px] font-medium transition-colors ${
                   platform === p

@@ -174,11 +174,11 @@ nav[aria-label="求职工作台"] button {
   color: var(--md-sys-color-on-surface-variant);
 }
 
-.pane-tab:hover, .pane-tab[aria-pressed="true"] {
+.pane-tab:hover, .pane-tab[aria-selected="true"] {
   color: var(--md-sys-color-primary);
 }
 
-.pane-tab[aria-pressed="true"] {
+.pane-tab[aria-selected="true"] {
   border-color: currentColor;
   font-weight: 600;
 }

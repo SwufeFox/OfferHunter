@@ -35,10 +35,11 @@ export function AgentTracePanel({ steps, running, summary }: AgentTracePanelProp
       </div>
 
       <ol
+        tabIndex={0}
         role="log"
         aria-live="polite"
         aria-relevant="additions"
-        aria-label="执行步骤日志"
+        aria-label="AI 执行过程日志"
         className="max-h-64 space-y-2 overflow-y-auto p-3"
       >
         {steps.map((s) => (

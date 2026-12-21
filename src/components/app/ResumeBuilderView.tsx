@@ -558,7 +558,14 @@ function M3WavyProgress({
   }
 
   return (
-    <div className="relative flex h-4 w-full items-center" role="progressbar" aria-valuenow={Math.round(pct)} aria-valuemin={0} aria-valuemax={100}>
+    <div
+      className="relative flex h-4 w-full items-center"
+      role="progressbar"
+      aria-label="简历生成进度"
+      aria-valuenow={Math.round(pct)}
+      aria-valuemin={0}
+      aria-valuemax={100}
+    >
       {/* Active wavy portion */}
       <div
         className="relative h-4 shrink-0 overflow-hidden transition-[width] duration-500 ease-out"
@@ -904,6 +911,7 @@ export function ResumeBuilderView({
   const [visualPrompt, setVisualPrompt] = useState("");
   const [boldness, setBoldness] = useState<DesignBoldness>("balanced");
   const [showVisualPanel, setShowVisualPanel] = useState(false);
+  const visualPanelId = useId();
   const [designing, setDesigning] = useState(false);
   const [designElapsedSec, setDesignElapsedSec] = useState(0);
   const [designStages, setDesignStages] = useState<string[]>([]);
@@ -1622,6 +1630,10 @@ export function ResumeBuilderView({
                   const isActive = !streaming && selected?.id === rec.id;
                   const hasLocalEdit =
                     editedById[rec.id] !== undefined && editedById[rec.id] !== rec.markdown;
+                  const createdTime = new Date(rec.createdAt).toLocaleTimeString("zh-CN", {
+                    hour: "2-digit",
+                    minute: "2-digit",
+                  });
                   return (
                     <div
                       key={rec.id}
@@ -1633,6 +1645,7 @@ export function ResumeBuilderView({
                     >
                       <button
                         type="button"
+                        aria-current={isActive ? "true" : undefined}
                         onClick={() => {
                           setSelectedId(rec.id);
                         }}
@@ -1649,15 +1662,12 @@ export function ResumeBuilderView({
                           )}
                         </div>
                         <div className="mt-0.5 text-[11px] text-[var(--md-sys-color-on-surface-variant)]">
-                          {new Date(rec.createdAt).toLocaleTimeString("zh-CN", {
-                            hour: "2-digit",
-                            minute: "2-digit",
-                          })}
+                          {createdTime}
                         </div>
                       </button>
                       <button
                         type="button"
-                        aria-label="删除版本"
+                        aria-label={`删除版本 ${rec.targetRole}（${createdTime}）`}
                         onClick={() => setPendingDeleteId(rec.id)}
                         className="shrink-0 rounded-lg p-1.5 text-[var(--md-sys-color-on-surface-variant)] transition-colors hover:bg-[var(--md-sys-color-error-container)]/70 hover:text-[var(--md-sys-color-error)]"
                       >
@@ -1702,6 +1712,8 @@ export function ResumeBuilderView({
                     {!streaming && selected && viewMode === "outline" && (
                       <button
                         type="button"
+                        aria-expanded={showVisualPanel}
+                        aria-controls={visualPanelId}
                         onClick={() => setShowVisualPanel((v) => !v)}
                         className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-medium transition-colors ${
                           showVisualPanel || selected.customCss
@@ -1709,7 +1721,7 @@ export function ResumeBuilderView({
                             : "bg-[var(--md-sys-color-surface-container-low)] text-[var(--md-sys-color-on-surface)] hover:bg-[var(--md-sys-color-surface-container)]"
                         }`}
                       >
-                        <Palette className="size-3.5" />
+                        <Palette className="size-3.5" aria-hidden="true" />
                         <span>{designing ? "视觉定制中…" : "定制视觉"}</span>
                       </button>
                     )}
@@ -1726,6 +1738,7 @@ export function ResumeBuilderView({
                     {hasAnyAvatar && !streaming && (
                       <button
                         type="button"
+                        aria-pressed={showAvatar}
                         onClick={() => setShowAvatar((v) => !v)}
                         className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-xs font-medium transition-colors ${
                           showAvatar
@@ -1734,9 +1747,9 @@ export function ResumeBuilderView({
                         }`}
                       >
                         {showAvatar ? (
-                          <UserCircle2 className="size-3.5" />
+                          <UserCircle2 className="size-3.5" aria-hidden="true" />
                         ) : (
-                          <UserX className="size-3.5" />
+                          <UserX className="size-3.5" aria-hidden="true" />
                         )}
                         {showAvatar ? "头像" : "无头像"}
                       </button>
@@ -1849,6 +1862,7 @@ export function ResumeBuilderView({
                 <AnimatePresence initial={false}>
                   {showVisualPanel && !streaming && selected && viewMode === "outline" && (
                     <motion.div
+                      id={visualPanelId}
                       initial={{ opacity: 0, height: 0 }}
                       animate={{ opacity: 1, height: "auto" }}
                       exit={{ opacity: 0, height: 0 }}
@@ -2149,7 +2163,12 @@ export function ResumeBuilderView({
                   </motion.div>
                 )
               ) : (
-                <pre className="font-code max-h-[620px] overflow-auto rounded-[24px] border border-[var(--md-sys-color-outline-variant)] bg-[var(--md-sys-color-surface-container-lowest)] p-6 text-xs leading-relaxed text-[var(--md-sys-color-on-surface)]">
+                <pre
+                  tabIndex={0}
+                  role="region"
+                  aria-label={selected ? `${selected.targetRole} LaTeX 源码` : "简历 LaTeX 源码"}
+                  className="font-code max-h-[620px] overflow-auto rounded-[24px] border border-[var(--md-sys-color-outline-variant)] bg-[var(--md-sys-color-surface-container-lowest)] p-6 text-xs leading-relaxed text-[var(--md-sys-color-on-surface)]"
+                >
                   {selected
                     ? loadingLatexId === selected.id
                       ? "正在加载 LaTeX 源码…"

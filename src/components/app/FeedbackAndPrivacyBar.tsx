@@ -143,6 +143,7 @@ export function FeedbackAndPrivacyBar({ currentView }: FeedbackAndPrivacyBarProp
                 <div className="flex gap-2">
                   <button
                     type="button"
+                    aria-pressed={rating === "up"}
                     onClick={() => setRating("up")}
                     className={`flex flex-1 items-center justify-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-medium transition-colors ${
                       rating === "up"
@@ -150,11 +151,12 @@ export function FeedbackAndPrivacyBar({ currentView }: FeedbackAndPrivacyBarProp
                         : "border-[var(--md-sys-color-outline-variant)]"
                     }`}
                   >
-                    <ThumbsUp className="size-3.5" />
+                    <ThumbsUp className="size-3.5" aria-hidden="true" />
                     好用 / 有帮助
                   </button>
                   <button
                     type="button"
+                    aria-pressed={rating === "down"}
                     onClick={() => setRating("down")}
                     className={`flex flex-1 items-center justify-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-medium transition-colors ${
                       rating === "down"
@@ -162,7 +164,7 @@ export function FeedbackAndPrivacyBar({ currentView }: FeedbackAndPrivacyBarProp
                         : "border-[var(--md-sys-color-outline-variant)]"
                     }`}
                   >
-                    <ThumbsDown className="size-3.5" />
+                    <ThumbsDown className="size-3.5" aria-hidden="true" />
                     有 Bug / 不顺手
                   </button>
                 </div>
