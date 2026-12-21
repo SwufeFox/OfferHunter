@@ -226,7 +226,7 @@ export function KanbanBoardView({
                       href={selected.sourceUrl}
                       target="_blank"
                       rel="noreferrer"
-                      className="inline-flex items-center gap-0.5 text-[11px] font-medium text-[var(--md-sys-color-primary)] hover:underline"
+                      className="compact-target-tight gap-0.5 rounded-md text-[11px] font-medium text-[var(--md-sys-color-primary)] hover:underline"
                     >
                       原链接
                       <ExternalLink className="size-3" />
@@ -253,7 +253,7 @@ export function KanbanBoardView({
                       key={st.id}
                       type="button"
                       onClick={() => onUpdateOffer(selected.id, { stage: st.id })}
-                      className={`relative inline-flex items-center gap-1 overflow-hidden rounded-full px-3 py-1 text-[11px] font-medium transition-colors ${
+                      className={`compact-target relative gap-1 overflow-hidden rounded-full px-3 py-1 text-[11px] font-medium transition-colors ${
                         active
                           ? "bg-[var(--md-sys-color-primary)] text-[var(--md-sys-color-on-primary)]"
                           : "bg-[var(--md-sys-color-surface-container-low)] text-[var(--md-sys-color-on-surface-variant)] hover:bg-[var(--md-sys-color-surface-container)]"

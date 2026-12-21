@@ -236,7 +236,7 @@ export function TactileStepSlider<T extends string>({
               type="button"
               disabled={disabled}
               onClick={() => onChange(opt.id)}
-              className={`rounded-md px-1.5 py-0.5 text-[10.5px] transition-colors ${
+              className={`compact-target rounded-md px-1.5 py-0.5 text-[10.5px] transition-colors ${
                 isCurrent
                   ? "font-semibold text-[#5b4ce6]"
                   : "text-[var(--md-sys-color-on-surface-variant)]/80"

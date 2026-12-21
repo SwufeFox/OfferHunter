@@ -124,6 +124,26 @@ button:not(:disabled), summary {
   }
 }
 
+/* WCAG 2.2 SC 2.5.8 / Technique C42: enforce 24x24 CSS px minimum pointer targets */
+@utility compact-target {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 24px;
+  min-width: 24px;
+}
+
+/* Tight-bar variant: preserves 24x24 DOM bounds without inflating dense toolbars, chips, or footers */
+@utility compact-target-tight {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 24px;
+  min-width: 24px;
+  padding-block: 0.25rem;
+  margin-block: -0.25rem;
+}
+
 nav[aria-label="求职工作台"] button {
   white-space: nowrap;
 }

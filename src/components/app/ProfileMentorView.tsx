@@ -822,7 +822,7 @@ export function ProfileMentorView({
                           type="button"
                           aria-label={`移除偏好 ${pref}`}
                           onClick={() => void removePreference(pref)}
-                          className="ml-0.5 text-[var(--md-sys-color-on-surface-variant)] hover:text-[var(--md-sys-color-error)]"
+                          className="compact-target-tight -mr-1.5 rounded-full text-[var(--md-sys-color-on-surface-variant)] hover:text-[var(--md-sys-color-error)]"
                         >
                           ×
                         </button>
@@ -845,7 +845,7 @@ export function ProfileMentorView({
                       onClick={() => {
                         void navigator.clipboard.writeText(profile.agentNotesMarkdown ?? "");
                       }}
-                      className="rounded-full border border-[var(--md-sys-color-outline-variant)] bg-white px-2.5 py-0.5 text-[11px] text-[var(--md-sys-color-on-surface-variant)] hover:text-[var(--md-sys-color-on-surface)]"
+                      className="compact-target rounded-full border border-[var(--md-sys-color-outline-variant)] bg-white px-2.5 py-0.5 text-[11px] text-[var(--md-sys-color-on-surface-variant)] hover:text-[var(--md-sys-color-on-surface)]"
                     >
                       复制
                     </button>
@@ -862,7 +862,7 @@ export function ProfileMentorView({
                         a.click();
                         URL.revokeObjectURL(url);
                       }}
-                      className="rounded-full border border-[var(--md-sys-color-outline-variant)] bg-white px-2.5 py-0.5 text-[11px] text-[var(--md-sys-color-on-surface-variant)] hover:text-[var(--md-sys-color-on-surface)]"
+                      className="compact-target rounded-full border border-[var(--md-sys-color-outline-variant)] bg-white px-2.5 py-0.5 text-[11px] text-[var(--md-sys-color-on-surface-variant)] hover:text-[var(--md-sys-color-on-surface)]"
                     >
                       下载 .md
                     </button>
@@ -1056,7 +1056,7 @@ export function ProfileMentorView({
                     <button
                       type="button"
                       onClick={stopMentor}
-                      className="shrink-0 text-[11px] font-medium text-[var(--md-sys-color-on-surface-variant)] hover:text-[var(--md-sys-color-error)]"
+                      className="compact-target-tight shrink-0 rounded-md px-1.5 text-[11px] font-medium text-[var(--md-sys-color-on-surface-variant)] hover:text-[var(--md-sys-color-error)]"
                     >
                       停止
                     </button>
@@ -1099,7 +1099,7 @@ export function ProfileMentorView({
                   <button
                     type="button"
                     onClick={() => setAnsweringQuestion(null)}
-                    className="text-[var(--md-sys-color-primary)] hover:underline"
+                    className="compact-target-tight shrink-0 rounded-md px-1 text-[var(--md-sys-color-primary)] hover:underline"
                   >
                     取消
                   </button>

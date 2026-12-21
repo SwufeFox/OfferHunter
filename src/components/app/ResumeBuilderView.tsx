@@ -1526,7 +1526,7 @@ export function ResumeBuilderView({
                                 type="button"
                                 disabled={designing}
                                 onClick={() => void handleDesignVisual(item.prompt)}
-                                className="rounded-full bg-[var(--md-sys-color-surface-container-low)] px-2.5 py-1 text-[11px] text-[var(--md-sys-color-on-surface-variant)] transition-colors hover:bg-[var(--md-sys-color-primary-container)]/60 hover:text-[var(--md-sys-color-on-primary-container)] disabled:opacity-50 sm:py-0.5"
+                                className="compact-target rounded-full bg-[var(--md-sys-color-surface-container-low)] px-2.5 py-1 text-[11px] text-[var(--md-sys-color-on-surface-variant)] transition-colors hover:bg-[var(--md-sys-color-primary-container)]/60 hover:text-[var(--md-sys-color-on-primary-container)] disabled:opacity-50"
                               >
                                 {item.label}
                               </button>
@@ -1642,7 +1642,7 @@ export function ResumeBuilderView({
                                   return next;
                                 })
                               }
-                              className="text-[11px] text-[var(--md-sys-color-on-surface-variant)] hover:text-[var(--md-sys-color-on-surface)]"
+                              className="compact-target-tight shrink-0 rounded-md px-1 text-[11px] text-[var(--md-sys-color-on-surface-variant)] hover:text-[var(--md-sys-color-on-surface)]"
                             >
                               撤销修改
                             </button>

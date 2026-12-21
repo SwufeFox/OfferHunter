@@ -606,7 +606,7 @@ export function OfferHuntWorkspace({
                 <button
                   type="button"
                   onClick={() => onOpenAccountModal("batch_nudge")}
-                  className="shrink-0 rounded-full bg-slate-900 px-2.5 py-0.5 text-[10px] font-semibold text-amber-200 transition-opacity hover:opacity-90"
+                  className="compact-target shrink-0 rounded-full bg-slate-900 px-2.5 py-0.5 text-[10px] font-semibold text-amber-200 transition-opacity hover:opacity-90"
                 >
                   解锁并发
                 </button>
@@ -820,7 +820,7 @@ export function OfferHuntWorkspace({
                           type="button"
                           disabled={tailoringIds.includes(selectedOffer.id)}
                           onClick={() => void handleTailorOffer(selectedOffer.id)}
-                          className="inline-flex items-center gap-1 rounded-full bg-amber-50 px-2.5 py-0.5 text-[11px] font-medium text-amber-800 transition-colors hover:bg-amber-100 disabled:opacity-50"
+                          className="compact-target gap-1 rounded-full bg-amber-50 px-2.5 py-0.5 text-[11px] font-medium text-amber-800 transition-colors hover:bg-amber-100 disabled:opacity-50"
                         >
                           {tailoringIds.includes(selectedOffer.id) ? "刷新中…" : "档案已更新 · 刷新"}
                         </button>
@@ -853,7 +853,7 @@ export function OfferHuntWorkspace({
                       href={selectedOffer.sourceUrl}
                       target="_blank"
                       rel="noreferrer"
-                      className="inline-flex items-center gap-0.5 text-[var(--md-sys-color-primary)] hover:underline"
+                      className="compact-target-tight gap-0.5 rounded-md text-[var(--md-sys-color-primary)] hover:underline"
                     >
                       {selectedOffer.sourceKind === "posting" ? "原文" : "来源"} ↗
                     </a>
@@ -978,7 +978,7 @@ export function OfferHuntWorkspace({
                                     },
                                   )
                                 }
-                                className="text-xs font-medium text-[var(--md-sys-color-primary)] hover:underline"
+                                className="compact-target-tight shrink-0 rounded-md text-xs font-medium text-[var(--md-sys-color-primary)] hover:underline"
                               >
                                 打包去建档讨论 →
                               </button>
@@ -1001,7 +1001,7 @@ export function OfferHuntWorkspace({
                                         },
                                       )
                                     }
-                                    className="ml-2 inline-flex items-center rounded-full bg-[var(--md-sys-color-primary-container)]/70 px-2 py-0.5 text-[11px] font-medium text-[var(--md-sys-color-on-primary-container)] transition-opacity hover:opacity-85"
+                                    className="compact-target ml-2 rounded-full bg-[var(--md-sys-color-primary-container)]/70 px-2 py-0.5 text-[11px] font-medium text-[var(--md-sys-color-on-primary-container)] transition-opacity hover:opacity-85"
                                   >
                                     去讨论 →
                                   </button>
@@ -1229,7 +1229,7 @@ export function OfferHuntWorkspace({
                             href={selectedOffer.sourceUrl}
                             target="_blank"
                             rel="noreferrer"
-                            className="text-[var(--md-sys-color-primary)] hover:underline"
+                            className="compact-target-tight shrink-0 rounded-md text-[var(--md-sys-color-primary)] hover:underline"
                           >
                             打开投递页 ↗
                           </a>
@@ -1262,7 +1262,7 @@ export function OfferHuntWorkspace({
                           <span className="font-semibold text-[var(--md-sys-color-on-surface)]">
                             💬 我如何打招呼
                           </span>
-                          <div className="flex flex-wrap items-center gap-2">
+                          <div className="flex flex-wrap items-center gap-x-3 gap-y-3.5">
                             {(() => {
                               const email = extractOfferEmail(selectedOffer);
                               return email ? (
@@ -1272,7 +1272,7 @@ export function OfferHuntWorkspace({
                                     subject: selectedOffer.outreach.coldEmailSubject,
                                     body: selectedOffer.outreach.coldEmailBody,
                                   })}
-                                  className="font-medium text-[var(--md-sys-color-primary)] hover:underline"
+                                  className="compact-target-tight rounded-md font-medium text-[var(--md-sys-color-primary)] hover:underline"
                                 >
                                   📧 {email}
                                 </a>
@@ -1283,7 +1283,7 @@ export function OfferHuntWorkspace({
                                 href={selectedOffer.sourceUrl}
                                 target="_blank"
                                 rel="noreferrer"
-                                className="font-medium text-[var(--md-sys-color-primary)] hover:underline"
+                                className="compact-target-tight rounded-md font-medium text-[var(--md-sys-color-primary)] hover:underline"
                               >
                                 原岗位页 ↗
                               </a>
@@ -1294,7 +1294,7 @@ export function OfferHuntWorkspace({
                                   href={selectedOffer.companyUrl}
                                   target="_blank"
                                   rel="noreferrer"
-                                  className="font-medium text-[var(--md-sys-color-primary)] hover:underline"
+                                  className="compact-target-tight rounded-md font-medium text-[var(--md-sys-color-primary)] hover:underline"
                                 >
                                   公司官网 ↗
                                 </a>
@@ -1364,7 +1364,7 @@ export function OfferHuntWorkspace({
                               href={selectedOffer.sourceUrl}
                               target="_blank"
                               rel="noreferrer"
-                              className="text-[var(--md-sys-color-primary)] hover:underline"
+                              className="compact-target-tight shrink-0 rounded-md text-[var(--md-sys-color-primary)] hover:underline"
                             >
                               打开官网 / 招聘页 ↗
                             </a>
