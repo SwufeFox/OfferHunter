@@ -1,6 +1,6 @@
 "use client";
 
-import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
+import { memo, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import {
   AlertCircle,
@@ -340,11 +340,114 @@ function buildPrintableResumeHtml(
 </html>`;
 }
 
+function renderOutlineLine(
+  raw: string,
+  idx: number,
+  t: (typeof THEMES)[VisualTheme],
+): ReactNode {
+  const line = raw.trim();
+  if (!line) return <div key={idx} className="h-1.5" />;
+
+  if (line.startsWith("# ") && !line.startsWith("##")) {
+    return (
+      <h1
+        key={idx}
+        className={`text-2xl font-bold tracking-tight text-[var(--md-sys-color-on-surface)] ${t.headingClass}`}
+      >
+        {line.slice(2)}
+      </h1>
+    );
+  }
+
+  if (line.startsWith("## ")) {
+    return (
+      <h2
+        key={idx}
+        style={{ color: t.accent, borderColor: t.accent }}
+        className={`mt-5 border-b-2 pb-1 text-base font-bold ${t.headingClass}`}
+      >
+        {line.slice(3)}
+      </h2>
+    );
+  }
+
+  if (line.startsWith("### ")) {
+    return (
+      <h3
+        key={idx}
+        style={{ borderLeftColor: t.accent }}
+        className="mt-3.5 rounded-r-md border-l-[3px] bg-[var(--md-sys-color-surface-container-low)] px-2.5 py-1 text-[13px] font-semibold text-[var(--md-sys-color-on-surface)]"
+      >
+        {line.slice(4)}
+      </h3>
+    );
+  }
+
+  if (line.startsWith("#### ")) {
+    return (
+      <h4 key={idx} style={{ color: t.accent }} className="mt-2.5 text-[13.5px] font-bold">
+        {line.slice(5)}
+      </h4>
+    );
+  }
+
+  if (line.startsWith("> ")) {
+    return (
+      <blockquote
+        key={idx}
+        style={{ borderLeftColor: t.accent }}
+        className="my-2 border-l-2 bg-[var(--md-sys-color-surface-container-low)]/60 py-1.5 pl-3 pr-2 text-[13px] text-[var(--md-sys-color-on-surface-variant)]"
+      >
+        {renderInlineRichText(line.slice(2), t.accent)}
+      </blockquote>
+    );
+  }
+
+  if (/^(?:-\s+|\*\s+)亮点[:：]/.test(line)) {
+    return (
+      <p key={idx} style={{ color: t.accent }} className="font-semibold">
+        {renderInlineRichText(line.replace(/^(?:-\s+|\*\s+)/, ""), t.accent)}
+      </p>
+    );
+  }
+
+  if (/^(?:-\s+|\*\s+)/.test(line)) {
+    const content = line.replace(/^(?:-\s+|\*\s+)/, "");
+    const boldMatch = content.match(/^\*\*(.+?)\*\*[:：]?\s*(.*)$/);
+    if (boldMatch) {
+      return (
+        <div key={idx} className="flex items-start gap-2 pl-2">
+          <span className="mt-2 h-1 w-1 shrink-0 rounded-full bg-[var(--md-sys-color-on-surface-variant)]/50" />
+          <p>
+            <strong style={{ color: t.accent }}>{boldMatch[1]}</strong>
+            {boldMatch[2] ? <> · {renderInlineRichText(boldMatch[2], t.accent)}</> : null}
+          </p>
+        </div>
+      );
+    }
+    return (
+      <div
+        key={idx}
+        className="flex items-start gap-2 pl-2 text-[var(--md-sys-color-on-surface-variant)]"
+      >
+        <span className="mt-2 h-1 w-1 shrink-0 rounded-full bg-[var(--md-sys-color-on-surface-variant)]/50" />
+        <p>{renderInlineRichText(content, t.accent)}</p>
+      </div>
+    );
+  }
+
+  return (
+    <p key={idx} className="text-[var(--md-sys-color-on-surface-variant)]">
+      {renderInlineRichText(line, t.accent)}
+    </p>
+  );
+}
+
 /**
  * Renders the live streaming or user-edited Markdown outline directly as crisp, styled HTML DOM
  * so the user watches every heading, highlight, and STAR bullet materialize live.
  */
-function LiveHtmlOutline({
+const LiveHtmlOutline = memo(function LiveHtmlOutline({
   markdown,
   theme,
   streaming,
@@ -358,7 +461,41 @@ function LiveHtmlOutline({
   avatarUrl?: string;
 }) {
   const t = THEMES[theme];
-  const lines = markdown.split(/\r?\n/);
+  const lineCacheRef = useRef<{
+    theme: VisualTheme;
+    rawLines: string[];
+    nodes: ReactNode[];
+  }>({ theme, rawLines: [], nodes: [] });
+
+  const renderedLines = useMemo(() => {
+    const cache = lineCacheRef.current;
+    if (cache.theme !== theme) {
+      cache.theme = theme;
+      cache.rawLines = [];
+      cache.nodes = [];
+    }
+
+    const lines = markdown.split(/\r?\n/);
+    const completedCount = Math.max(0, lines.length - 1);
+    const nextNodes: ReactNode[] = new Array(lines.length);
+
+    for (let idx = 0; idx < lines.length; idx++) {
+      const raw = lines[idx]!;
+      if (
+        idx < completedCount &&
+        idx < cache.rawLines.length &&
+        cache.rawLines[idx] === raw
+      ) {
+        nextNodes[idx] = cache.nodes[idx];
+      } else {
+        nextNodes[idx] = renderOutlineLine(raw, idx, t);
+      }
+    }
+
+    cache.rawLines = lines.slice(0, completedCount);
+    cache.nodes = nextNodes.slice(0, completedCount);
+    return nextNodes;
+  }, [markdown, theme, t]);
 
   return (
     <article
@@ -374,104 +511,7 @@ function LiveHtmlOutline({
         />
       )}
       <div className="space-y-1.5 text-[13.5px] leading-relaxed [overflow-wrap:anywhere]">
-        {lines.map((raw, idx) => {
-          const line = raw.trim();
-          if (!line) return <div key={idx} className="h-1.5" />;
-
-          if (line.startsWith("# ") && !line.startsWith("##")) {
-            return (
-              <h1
-                key={idx}
-                className={`text-2xl font-bold tracking-tight text-[var(--md-sys-color-on-surface)] ${t.headingClass}`}
-              >
-                {line.slice(2)}
-              </h1>
-            );
-          }
-
-          if (line.startsWith("## ")) {
-            return (
-              <h2
-                key={idx}
-                style={{ color: t.accent, borderColor: t.accent }}
-                className={`mt-5 border-b-2 pb-1 text-base font-bold ${t.headingClass}`}
-              >
-                {line.slice(3)}
-              </h2>
-            );
-          }
-
-          if (line.startsWith("### ")) {
-            return (
-              <h3
-                key={idx}
-                style={{ borderLeftColor: t.accent }}
-                className="mt-3.5 rounded-r-md border-l-[3px] bg-[var(--md-sys-color-surface-container-low)] px-2.5 py-1 text-[13px] font-semibold text-[var(--md-sys-color-on-surface)]"
-              >
-                {line.slice(4)}
-              </h3>
-            );
-          }
-
-          if (line.startsWith("#### ")) {
-            return (
-              <h4 key={idx} style={{ color: t.accent }} className="mt-2.5 text-[13.5px] font-bold">
-                {line.slice(5)}
-              </h4>
-            );
-          }
-
-          if (line.startsWith("> ")) {
-            return (
-              <blockquote
-                key={idx}
-                style={{ borderLeftColor: t.accent }}
-                className="my-2 border-l-2 bg-[var(--md-sys-color-surface-container-low)]/60 py-1.5 pl-3 pr-2 text-[13px] text-[var(--md-sys-color-on-surface-variant)]"
-              >
-                {renderInlineRichText(line.slice(2), t.accent)}
-              </blockquote>
-            );
-          }
-
-          if (/^(?:-\s+|\*\s+)亮点[:：]/.test(line)) {
-            return (
-              <p key={idx} style={{ color: t.accent }} className="font-semibold">
-                {renderInlineRichText(line.replace(/^(?:-\s+|\*\s+)/, ""), t.accent)}
-              </p>
-            );
-          }
-
-          if (/^(?:-\s+|\*\s+)/.test(line)) {
-            const content = line.replace(/^(?:-\s+|\*\s+)/, "");
-            const boldMatch = content.match(/^\*\*(.+?)\*\*[:：]?\s*(.*)$/);
-            if (boldMatch) {
-              return (
-                <div key={idx} className="flex items-start gap-2 pl-2">
-                  <span className="mt-2 h-1 w-1 shrink-0 rounded-full bg-[var(--md-sys-color-on-surface-variant)]/50" />
-                  <p>
-                    <strong style={{ color: t.accent }}>{boldMatch[1]}</strong>
-                    {boldMatch[2] ? <> · {renderInlineRichText(boldMatch[2], t.accent)}</> : null}
-                  </p>
-                </div>
-              );
-            }
-            return (
-              <div
-                key={idx}
-                className="flex items-start gap-2 pl-2 text-[var(--md-sys-color-on-surface-variant)]"
-              >
-                <span className="mt-2 h-1 w-1 shrink-0 rounded-full bg-[var(--md-sys-color-on-surface-variant)]/50" />
-                <p>{renderInlineRichText(content, t.accent)}</p>
-              </div>
-            );
-          }
-
-          return (
-            <p key={idx} className="text-[var(--md-sys-color-on-surface-variant)]">
-              {renderInlineRichText(line, t.accent)}
-            </p>
-          );
-        })}
+        {renderedLines}
 
         {streaming && (
           <span
@@ -482,7 +522,7 @@ function LiveHtmlOutline({
       </div>
     </article>
   );
-}
+});
 
 const GENERATION_STAGES = [
   { minSec: 0, title: "筛选经历", desc: "挑选与目标岗位最相关的项目…" },
@@ -810,6 +850,12 @@ export function ResumeBuilderView({
   const editor = useRef<HTMLTextAreaElement>(null);
   const iframeRef = useRef<HTMLIFrameElement>(null);
   const abortRef = useRef<AbortController | null>(null);
+  const streamRafRef = useRef<number | null>(null);
+  const streamBufferRef = useRef("");
+  const aiEditRafRef = useRef<number | null>(null);
+  const pendingAiEditRef = useRef<{ id: string; markdown: string } | null>(null);
+  const previewTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const lastAiPreviewFlushRef = useRef<number>(0);
   const [editedById, setEditedById] = useState<Record<string, string>>({});
   const [copied, setCopied] = useState(false);
   const [pendingDeleteId, setPendingDeleteId] = useState<string | null>(null);
@@ -833,6 +879,38 @@ export function ResumeBuilderView({
     { label: "转为英文版", prompt: "将整份简历润色为地道、简洁的硅谷技术简历英文版，保持事实与分工 100% 一致。" },
   ] as const;
 
+  const cancelStreamRaf = useCallback(() => {
+    if (streamRafRef.current !== null) {
+      cancelAnimationFrame(streamRafRef.current);
+      streamRafRef.current = null;
+    }
+  }, []);
+
+  const cancelAiEditRaf = useCallback(() => {
+    if (aiEditRafRef.current !== null) {
+      cancelAnimationFrame(aiEditRafRef.current);
+      aiEditRafRef.current = null;
+    }
+    pendingAiEditRef.current = null;
+  }, []);
+
+  const clearPreviewTimer = useCallback(() => {
+    if (previewTimerRef.current !== null) {
+      clearTimeout(previewTimerRef.current);
+      previewTimerRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      cancelStreamRaf();
+      cancelAiEditRaf();
+      clearPreviewTimer();
+      abortRef.current?.abort();
+      abortRef.current = null;
+    };
+  }, [cancelStreamRaf, cancelAiEditRaf, clearPreviewTimer]);
+
   async function handleAiEdit(customInstruction?: string) {
     if (!selected || aiEditing) return;
     const instruction = (customInstruction ?? aiEditPrompt).trim();
@@ -840,6 +918,7 @@ export function ResumeBuilderView({
     const targetId = selected.id;
     setAiEditing(true);
     setAiEditError(null);
+    lastAiPreviewFlushRef.current = 0;
     try {
       const res = await fetch("/api/edit-resume", {
         method: "POST",
@@ -905,7 +984,16 @@ export function ResumeBuilderView({
                   .replace(/^```(?:markdown|md)?\s*/i, "")
                   .replace(/```$/i, "");
                 if (cleaned.trim()) {
-                  setEditedById((prev) => ({ ...prev, [targetId]: cleaned }));
+                  pendingAiEditRef.current = { id: targetId, markdown: cleaned };
+                  if (aiEditRafRef.current === null) {
+                    aiEditRafRef.current = requestAnimationFrame(() => {
+                      aiEditRafRef.current = null;
+                      const pending = pendingAiEditRef.current;
+                      if (pending) {
+                        setEditedById((prev) => ({ ...prev, [pending.id]: pending.markdown }));
+                      }
+                    });
+                  }
                 }
               } else if (
                 currentEvent === "done" &&
@@ -913,6 +1001,7 @@ export function ResumeBuilderView({
                 typeof payload.updatedAt === "number"
               ) {
                 completed = true;
+                cancelAiEditRaf();
                 const patchResult: StoreMutationResult = {
                   patch: payload.patch,
                   updatedAt: payload.updatedAt,
@@ -935,6 +1024,7 @@ export function ResumeBuilderView({
       }
 
       if (!completed) {
+        cancelAiEditRaf();
         setEditedById((prev) => {
           const next = { ...prev };
           delete next[targetId];
@@ -942,8 +1032,10 @@ export function ResumeBuilderView({
         });
       }
     } catch {
+      cancelAiEditRaf();
       setAiEditError("网络中断，AI 精修失败。");
     } finally {
+      cancelAiEditRaf();
       setAiEditing(false);
     }
   }
@@ -1019,6 +1111,73 @@ export function ResumeBuilderView({
       ? (editedById[selected.id] ?? selected.markdown)
       : "";
 
+  const activeMarkdownRef = useRef(activeMarkdown);
+  activeMarkdownRef.current = activeMarkdown;
+
+  const [previewMarkdown, setPreviewMarkdown] = useState(activeMarkdown);
+  const prevFlushContextRef = useRef({
+    selectedId: selected?.id ?? null,
+    isEditing,
+    aiEditing,
+    streaming,
+    showAvatar,
+  });
+
+  useEffect(() => {
+    const prev = prevFlushContextRef.current;
+    const currentSelectedId = selected?.id ?? null;
+    const contextChanged =
+      prev.selectedId !== currentSelectedId ||
+      (prev.isEditing && !isEditing) ||
+      (prev.aiEditing && !aiEditing) ||
+      (prev.streaming && !streaming) ||
+      prev.showAvatar !== showAvatar;
+
+    prevFlushContextRef.current = {
+      selectedId: currentSelectedId,
+      isEditing,
+      aiEditing,
+      streaming,
+      showAvatar,
+    };
+
+    if (streaming) {
+      clearPreviewTimer();
+      return;
+    }
+
+    if (!isEditing || contextChanged) {
+      clearPreviewTimer();
+      setPreviewMarkdown(activeMarkdown);
+      return;
+    }
+
+    if (aiEditing) {
+      const now = Date.now();
+      const elapsed = now - lastAiPreviewFlushRef.current;
+      if (elapsed >= 250) {
+        clearPreviewTimer();
+        lastAiPreviewFlushRef.current = now;
+        setPreviewMarkdown(activeMarkdown);
+      } else if (previewTimerRef.current === null) {
+        previewTimerRef.current = setTimeout(() => {
+          previewTimerRef.current = null;
+          lastAiPreviewFlushRef.current = Date.now();
+          setPreviewMarkdown(activeMarkdownRef.current);
+        }, 250 - elapsed);
+      }
+      return;
+    }
+
+    clearPreviewTimer();
+    previewTimerRef.current = setTimeout(() => {
+      previewTimerRef.current = null;
+      setPreviewMarkdown(activeMarkdown);
+    }, 200);
+
+    return clearPreviewTimer;
+  }, [activeMarkdown, selected?.id, isEditing, aiEditing, streaming, showAvatar, clearPreviewTimer]);
+
   const hasData = Boolean(
     store.profile.name ||
       store.profile.experiences.length ||
@@ -1026,16 +1185,19 @@ export function ResumeBuilderView({
       store.materials.some((m) => m.enabled),
   );
 
+  const isWaitingForFirstToken = streaming && !liveMarkdown.trim();
+
   useEffect(() => {
-    if (!streaming) {
+    if (!isWaitingForFirstToken) {
       setElapsedSec(0);
       return;
     }
     const timer = setInterval(() => setElapsedSec((s) => s + 1), 1000);
     return () => clearInterval(timer);
-  }, [streaming]);
+  }, [isWaitingForFirstToken]);
 
   function handleStopBuild() {
+    cancelStreamRaf();
     abortRef.current?.abort();
     abortRef.current = null;
     trackEvent("resume_aborted");
@@ -1044,6 +1206,8 @@ export function ResumeBuilderView({
   async function handleBuild() {
     const controller = new AbortController();
     abortRef.current = controller;
+    cancelStreamRaf();
+    streamBufferRef.current = "";
     setStreaming(true);
     setLiveMarkdown("");
     setError(null);
@@ -1085,8 +1249,15 @@ export function ResumeBuilderView({
           if (!dataStr) continue;
           const parsed = JSON.parse(dataStr);
           if (evName === "delta" && parsed.text) {
-            setLiveMarkdown((prev) => prev + parsed.text);
+            streamBufferRef.current += parsed.text;
+            if (streamRafRef.current === null) {
+              streamRafRef.current = requestAnimationFrame(() => {
+                streamRafRef.current = null;
+                setLiveMarkdown(streamBufferRef.current);
+              });
+            }
           } else if (evName === "result") {
+            cancelStreamRaf();
             if (parsed.patch && typeof parsed.updatedAt === "number") {
               onStoreUpdated((prev) =>
                 applyStoreMutation(prev, {
@@ -1106,6 +1277,7 @@ export function ResumeBuilderView({
         setError("流式连接中断");
       }
     } finally {
+      cancelStreamRaf();
       if (abortRef.current === controller) abortRef.current = null;
       setStreaming(false);
     }
@@ -1120,21 +1292,30 @@ export function ResumeBuilderView({
     return () => clearInterval(timer);
   }, [designing]);
 
+  const resolveResumeDocHtml = useCallback(
+    (markdown: string) => {
+      if (!markdown.trim()) return "";
+      const markdownModified = Boolean(selected && markdown !== selected.markdown);
+      // Preserve exact HTML when imported from 投递 or already rendered, unless user edited markdown or applied customCss
+      if (!markdownModified && selected?.html && !selected.customCss && showAvatar) {
+        return selected.html;
+      }
+      return buildResumeDocumentHtml(markdown, {
+        title: selected ? `${selected.targetRole} - 定制简历` : "OfferHunt 定制简历",
+        avatarUrl: effectiveAvatarUrl,
+        customCss: selected?.customCss,
+      });
+    },
+    [selected, effectiveAvatarUrl, showAvatar],
+  );
+
   const rawResumeDocHtml = useMemo(() => {
-    if (!activeMarkdown.trim()) return "";
-    // Preserve exact HTML when imported from 投递 or already rendered, unless user edited markdown or applied customCss
-    if (!isModified && selected?.html && !selected.customCss && showAvatar) {
-      return selected.html;
-    }
-    return buildResumeDocumentHtml(activeMarkdown, {
-      title: selected ? `${selected.targetRole} - 定制简历` : "OfferHunt 定制简历",
-      avatarUrl: effectiveAvatarUrl,
-      customCss: selected?.customCss,
-    });
-  }, [activeMarkdown, selected, effectiveAvatarUrl, isModified, showAvatar]);
+    if (streaming) return "";
+    return resolveResumeDocHtml(previewMarkdown);
+  }, [streaming, previewMarkdown, resolveResumeDocHtml]);
 
   const liveResumeDocHtml = useMemo(
-    () => hydrateAvatarHtml(rawResumeDocHtml, avatarPreviewUrl),
+    () => (rawResumeDocHtml ? hydrateAvatarHtml(rawResumeDocHtml, avatarPreviewUrl) : ""),
     [rawResumeDocHtml, avatarPreviewUrl],
   );
 
@@ -1203,15 +1384,20 @@ export function ResumeBuilderView({
   function exportPdf() {
     if (!activeMarkdown.trim()) return;
     trackEvent("resume_exported", { format: "pdf", customCss: Boolean(selected?.customCss) });
+    const isPreviewUpToDate = previewMarkdown === activeMarkdown;
     const frameWin = iframeRef.current?.contentWindow;
-    if (frameWin && viewMode === "outline" && !streaming) {
+    if (isPreviewUpToDate && frameWin && viewMode === "outline" && !streaming) {
       frameWin.focus();
       frameWin.print();
       return;
     }
     const printWin = window.open("", "_blank", "width=860,height=1020");
     if (!printWin) return;
-    printWin.document.write(hydrateAvatarHtml(rawResumeDocHtml, effectiveAvatarUrl));
+    const rawHtmlToPrint =
+      isPreviewUpToDate && rawResumeDocHtml
+        ? rawResumeDocHtml
+        : resolveResumeDocHtml(activeMarkdown);
+    printWin.document.write(hydrateAvatarHtml(rawHtmlToPrint, effectiveAvatarUrl));
     printWin.document.close();
     printWin.focus();
     setTimeout(() => printWin.print(), 250);
@@ -1707,13 +1893,15 @@ export function ResumeBuilderView({
                           {isModified && (
                             <button
                               type="button"
-                              onClick={() =>
+                              onClick={() => {
+                                clearPreviewTimer();
                                 setEditedById((prev) => {
                                   const next = { ...prev };
                                   delete next[selected.id];
                                   return next;
-                                })
-                              }
+                                });
+                                setPreviewMarkdown(selected.markdown);
+                              }}
                               className="text-[11px] text-[var(--md-sys-color-on-surface-variant)] hover:text-[var(--md-sys-color-on-surface)]"
                             >
                               撤销修改
