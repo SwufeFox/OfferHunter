@@ -140,7 +140,7 @@ export function createMentorTools(state: MentorRunState, firstProfile = false): 
         parameters: {
           type: "object",
           properties: {
-            roastContent: { type: "string", maxLength: 80, description: "一句话指出最重要的问题和原因，不重复 fix" },
+            roastContent: { type: "string", maxLength: 100, description: "1-2句简短点评：按当前风格先肯定并放大真实亮点，再给出最值钱的包装方向，不重复 fix" },
             roastScore: { type: "number", description: "当前画像可投递成色 0-100" },
             redFlags: {
               type: "array",
