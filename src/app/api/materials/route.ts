@@ -13,6 +13,7 @@ const MAX_FILE_BYTES = 5 * 1024 * 1024; // 5 MB per file
 const MAX_TOTAL_UPLOAD_BYTES = 15 * 1024 * 1024; // 15 MB per request
 const MAX_TOTAL_MATERIALS = 20;
 const MAX_NOTE_CHARS = 50_000;
+const FILE_PARSE_CONCURRENCY = 4;
 
 const ALLOWED_EXTENSIONS: Record<string, MaterialFormat> = {
   pdf: "pdf",
@@ -182,6 +183,33 @@ async function parseFileContent(
   return { text: text.trim() };
 }
 
+type FileParseOutcome =
+  | { ok: true; item: MaterialItem; isPortrait: boolean }
+  | { ok: false; error: string };
+
+async function mapWithConcurrency<T, R>(
+  items: readonly T[],
+  concurrency: number,
+  worker: (item: T, index: number) => Promise<R>,
+): Promise<R[]> {
+  if (items.length === 0) return [];
+  const results = new Array<R>(items.length);
+  let nextIndex = 0;
+  const workerCount = Math.min(Math.max(1, Math.floor(concurrency)), items.length);
+
+  await Promise.all(
+    Array.from({ length: workerCount }, async () => {
+      while (nextIndex < items.length) {
+        const currentIndex = nextIndex;
+        nextIndex += 1;
+        results[currentIndex] = await worker(items[currentIndex], currentIndex);
+      }
+    }),
+  );
+
+  return results;
+}
+
 export async function POST(req: Request) {
   const guard = guardApiRequest(req, { rateLimit: "upload" });
   if (!guard.ok) return guard.response;
@@ -340,50 +368,70 @@ export async function POST(req: Request) {
   }
 
   const remainingFileSlots = Math.max(0, availableSlots - parsedItems.length);
-  for (const file of files.slice(0, remainingFileSlots)) {
-    if (file.size === 0) {
-      errors.push(`${file.name} 为空文件`);
-      continue;
-    }
-    if (file.size > maxFileBytes) {
-      errors.push(
-        `${file.name} 超过当前 ${guard.tierConfig.name} 档位单文件 ${Math.round(maxFileBytes / 1024 / 1024)} MB 限制`,
-      );
-      continue;
-    }
-    const format = detectFormat(file);
-    if (!format) {
-      errors.push(
-        `${file.name} 格式不支持（支持 PDF / DOCX / PNG / JPG / WebP / MD / TXT / RTF / CSV / JSON / YAML / TEX / HTML）`,
-      );
-      continue;
-    }
-    try {
-      const parsed = await parseFileContent(file, format);
-      if (!parsed.text) {
-        errors.push(
-          format === "pdf"
-            ? `${file.name} 未提取到文字（若是扫描件 PDF，可直接截图后上传图片识别）`
-            : `${file.name} 未提取到可读文字`,
-        );
-        continue;
+  const filesToProcess = files.slice(0, remainingFileSlots);
+  const fileOutcomes = await mapWithConcurrency(
+    filesToProcess,
+    FILE_PARSE_CONCURRENCY,
+    async (file): Promise<FileParseOutcome> => {
+      if (file.size === 0) {
+        return { ok: false, error: `${file.name} 为空文件` };
       }
-      if (parsed.isPortrait && parsed.dataUrl && !detectedAvatarUrl) {
-        detectedAvatarUrl = parsed.dataUrl;
+      if (file.size > maxFileBytes) {
+        return {
+          ok: false,
+          error: `${file.name} 超过当前 ${guard.tierConfig.name} 档位单文件 ${Math.round(maxFileBytes / 1024 / 1024)} MB 限制`,
+        };
       }
-      parsedItems.push({
-        id: `mat-${now}-${Math.random().toString(36).slice(2, 6)}`,
-        name: file.name.slice(0, 120),
-        format,
-        sizeBytes: file.size,
-        extractedText: parsed.text.slice(0, 30_000),
-        ...(parsed.dataUrl ? { dataUrl: parsed.dataUrl } : {}),
-        enabled: true,
-        addedAt: now,
-      });
-    } catch (err) {
-      errors.push(`${file.name}: ${err instanceof Error ? err.message : "解析失败"}`);
+      const format = detectFormat(file);
+      if (!format) {
+        return {
+          ok: false,
+          error: `${file.name} 格式不支持（支持 PDF / DOCX / PNG / JPG / WebP / MD / TXT / RTF / CSV / JSON / YAML / TEX / HTML）`,
+        };
+      }
+      try {
+        const parsed = await parseFileContent(file, format);
+        if (!parsed.text) {
+          return {
+            ok: false,
+            error:
+              format === "pdf"
+                ? `${file.name} 未提取到文字（若是扫描件 PDF，可直接截图后上传图片识别）`
+                : `${file.name} 未提取到可读文字`,
+          };
+        }
+        return {
+          ok: true,
+          isPortrait: Boolean(parsed.isPortrait),
+          item: {
+            id: `mat-${now}-${Math.random().toString(36).slice(2, 6)}`,
+            name: file.name.slice(0, 120),
+            format,
+            sizeBytes: file.size,
+            extractedText: parsed.text.slice(0, 30_000),
+            ...(parsed.dataUrl ? { dataUrl: parsed.dataUrl } : {}),
+            enabled: true,
+            addedAt: now,
+          },
+        };
+      } catch (err) {
+        return {
+          ok: false,
+          error: `${file.name}: ${err instanceof Error ? err.message : "解析失败"}`,
+        };
+      }
+    },
+  );
+
+  for (const outcome of fileOutcomes) {
+    if (!outcome.ok) {
+      errors.push(outcome.error);
+      continue;
     }
+    if (outcome.isPortrait && outcome.item.dataUrl && !detectedAvatarUrl) {
+      detectedAvatarUrl = outcome.item.dataUrl;
+    }
+    parsedItems.push(outcome.item);
   }
 
   if (totalIncomingCount > availableSlots) {
