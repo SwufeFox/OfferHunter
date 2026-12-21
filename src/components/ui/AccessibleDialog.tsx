@@ -501,7 +501,7 @@ export function AccessibleDialog({
               aria-describedby={hasDescription ? descriptionId : undefined}
               tabIndex={-1}
               {...panelMotionProps}
-              className={`${panelClassName} focus:outline-none`}
+              className={panelClassName}
             >
               {content}
             </motion.div>

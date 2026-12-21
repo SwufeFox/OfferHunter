@@ -1,5 +1,4 @@
 import { NextResponse } from "next/server";
-import { isInviteGateEnabled, isRequestAuthenticated } from "@/lib/security/access";
 import {
   allowSelfTierSwitch,
   buildAccountSessionCookie,
@@ -179,7 +178,7 @@ export async function POST(req: Request) {
       );
     }
   } else if (body.action === "claim_referral") {
-    const ipRl = checkRateLimit(`acct:referral:ip:${ip}`, 5, 10 * 60 * 1000);
+    const ipRl = await checkRateLimit(`acct:referral:ip:${ip}`, 5, 10 * 60 * 1000);
     if (!ipRl.allowed) {
       return NextResponse.json(
         { error: `邀请码核验过于频繁，请 ${ipRl.retryAfterSec} 秒后再试。` },
@@ -187,7 +186,7 @@ export async function POST(req: Request) {
       );
     }
     const refBucket = sanitizeRefCode(body.refCode).toLowerCase() || "empty";
-    const refRl = checkRateLimit(`acct:referral:code:${refBucket}`, 10, 10 * 60 * 1000);
+    const refRl = await checkRateLimit(`acct:referral:code:${refBucket}`, 10, 10 * 60 * 1000);
     if (!refRl.allowed) {
       return NextResponse.json(
         { error: `该邀请码当前请求过多，请 ${refRl.retryAfterSec} 秒后再试。` },
@@ -195,7 +194,7 @@ export async function POST(req: Request) {
       );
     }
   } else if (body.action === "claim_referral_reward") {
-    const rl = checkRateLimit(`acct:referral_reward:ip:${ip}`, 10, 10 * 60 * 1000);
+    const rl = await checkRateLimit(`acct:referral_reward:ip:${ip}`, 10, 10 * 60 * 1000);
     if (!rl.allowed) {
       return NextResponse.json(
         { error: `奖励领取尝试过于频繁，请 ${rl.retryAfterSec} 秒后再试。` },

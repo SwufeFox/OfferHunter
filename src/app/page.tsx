@@ -435,7 +435,7 @@ export default function OfferHuntApp() {
             </div>
           </div>
         </header>
-        <main id="main-content" tabIndex={-1} className="relative min-h-0 flex-1 overflow-hidden focus:outline-none">
+        <main id="main-content" tabIndex={-1} className="relative min-h-0 flex-1 overflow-hidden">
           <h1 className="sr-only">{VIEW_HEADINGS[view]}</h1>
           {(() => {
             const activeIndex = views.findIndex((v) => v.id === view);

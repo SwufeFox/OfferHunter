@@ -93,10 +93,21 @@ const makeLlmResponse = (overrides = {}) =>
   );
 
 describe("resolveCompanyWebsiteUrl concurrency and priority", () => {
+  let safeFetchMock;
+  let resolveCompanyWebsiteUrl;
+
   it("probes .com, .ai, and .io concurrently and preserves .com > .ai > .io priority", async () => {
-    const { resolveCompanyWebsiteUrl } = await import(
+    class SafeUrlError extends Error {}
+    safeFetchMock = mock.module("@/lib/security/safe-fetch", {
+      namedExports: {
+        SafeUrlError,
+        safeFetch: (url, init) => globalThis.fetch(url, init),
+        validateSafeUrl: async (url) => ({ url: new URL(url), addresses: ["93.184.216.34"] }),
+      },
+    });
+    ({ resolveCompanyWebsiteUrl } = await import(
       `${pathToFileURL(path.join(REPO_ROOT, "src/lib/tools/web-tools.ts")).href}?real=1`
-    );
+    ));
 
     const originalFetch = globalThis.fetch;
     const probeStarts = new Map();
@@ -144,9 +155,6 @@ describe("resolveCompanyWebsiteUrl concurrency and priority", () => {
   });
 
   it("preserves HTTPS and aggregator domain filtering during concurrent probes", async () => {
-    const { resolveCompanyWebsiteUrl } = await import(
-      `${pathToFileURL(path.join(REPO_ROOT, "src/lib/tools/web-tools.ts")).href}?real=1`
-    );
 
     const originalFetch = globalThis.fetch;
     globalThis.fetch = async (input, init) => {
@@ -179,6 +187,7 @@ describe("resolveCompanyWebsiteUrl concurrency and priority", () => {
       assert.equal(result, "https://filterbrand.io/");
     } finally {
       globalThis.fetch = originalFetch;
+      safeFetchMock?.restore();
     }
   });
 });
@@ -338,7 +347,8 @@ describe("POST /api/import-jd concurrency and 10s styling cap", () => {
       assert.ok(typeof json.offerId === "string" && json.offerId.startsWith("off-jd-"), "Response must include offerId");
       assert.equal(json.patch.offer.companyUrl, "https://acme.com/");
       assert.equal(json.patch.offer.aestheticDna.liveInspected, true);
-      assert.deepEqual(inspectCssOptions, { generateCss: true });
+      assert.equal(inspectCssOptions?.generateCss, true);
+      assert.ok(inspectCssOptions?.signal instanceof AbortSignal);
 
       // Assert readStore and inspectPublicWork overlapped (fails if serial >= 500ms)
       const overlapStart = Math.max(events.readStoreStart, events.inspectPublicWorkStart);

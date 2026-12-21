@@ -116,7 +116,7 @@ export function TierUpgradeCeremony({
             onClick={(e) => {
               if (e.target === e.currentTarget) handleDismiss();
             }}
-            className="fixed inset-0 z-[90] flex items-center justify-center overflow-y-auto bg-[#050608]/95 px-4 py-12 select-none focus:outline-none"
+            className="fixed inset-0 z-[90] flex items-center justify-center overflow-y-auto bg-[#050608]/95 px-4 py-12 select-none"
           >
             <span className="sr-only" role="status" aria-live="polite">
               已切换至 OfferHunt {copy.wordmark}，{copy.subtitle}
@@ -130,7 +130,7 @@ export function TierUpgradeCeremony({
                 e.stopPropagation();
                 handleDismiss();
               }}
-              className="absolute top-[calc(10vh+1rem)] right-5 z-20 inline-flex items-center gap-1.5 rounded-full border border-white/15 bg-white/10 px-3 py-1.5 text-xs font-medium text-white/80 backdrop-blur-sm transition-colors hover:bg-white/20 hover:text-white focus-visible:ring-2 focus-visible:ring-white/85 focus-visible:outline-none"
+              className="absolute top-[calc(10vh+1rem)] right-5 z-20 inline-flex items-center gap-1.5 rounded-full border border-white/15 bg-white/10 px-3 py-1.5 text-xs font-medium text-white/80 backdrop-blur-sm transition-colors hover:bg-white/20 hover:text-white focus-visible:ring-2 focus-visible:ring-white/85"
             >
               <X className="size-3.5" aria-hidden />
               <span>跳过</span>

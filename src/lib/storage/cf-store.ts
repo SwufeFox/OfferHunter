@@ -152,7 +152,7 @@ export async function cfStoreGetIfChanged(
       return { status: "unchanged", etag: obj.httpEtag ?? obj.etag ?? knownEtag };
     }
     const text = await obj.text();
-    return { status: "changed", text, etag: obj.httpEtag ?? obj.etag ?? computeEtag(text) };
+    return { status: "changed", text, etag: obj.httpEtag ?? obj.etag ?? createRevisionToken() };
   }
 
   return { status: "missing" };
@@ -308,7 +308,7 @@ export async function cfStoreListValues(
         const idx = nextIndex++;
         const key = keys[idx];
         const obj = await bucket.get(key);
-        if (!obj) continue;
+        if (!obj || !("text" in obj) || typeof obj.text !== "function") continue;
         const text = await obj.text();
         results[idx] = { key, text };
       }

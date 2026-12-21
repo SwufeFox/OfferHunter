@@ -1573,7 +1573,7 @@ export function OfferHuntWorkspace({
                         onBlur={(e) => onUpdateOffer(selectedOffer.id, { notes: e.target.value })}
                         aria-label="跟进备注"
                         placeholder="跟进备注（如 HR 联系方式、一面时间）…"
-                        className="w-full rounded-full bg-[var(--md-sys-color-surface-container-low)] px-4 py-2.5 text-xs text-[var(--md-sys-color-on-surface)] placeholder:text-[var(--md-sys-color-on-surface-variant)]/65 focus:ring-1.5 focus:ring-[var(--md-sys-color-primary)] focus:outline-none"
+                        className="w-full rounded-full border border-[var(--app-color-input-border)] bg-[var(--md-sys-color-surface-container-low)] px-4 py-2.5 text-xs text-[var(--md-sys-color-on-surface)] placeholder:text-[var(--app-color-text-muted)] focus:border-[var(--app-color-input-border-focus)] focus:ring-1 focus:ring-[var(--app-color-input-border-focus)]"
                       />
                     </div>
                   </TabPanel>
