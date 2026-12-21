@@ -13,7 +13,7 @@
     "cf:agent:deploy": "npm --prefix workers/agent run deploy",
     "cf:agent:typecheck": "npm --prefix workers/agent run typecheck",
     "lint": "next lint",
-    "test": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --import ./tests/ts-alias-loader.mjs --test tests/*.test.ts",
+    "test": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --import ./tests/register-alias.mjs --test tests/*.test.ts",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {

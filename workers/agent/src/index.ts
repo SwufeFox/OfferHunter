@@ -253,16 +253,42 @@ export class OfferHuntAgent extends Agent<Env, OfferHuntAgentState> {
   }
 }
 
+const textEncoder = new TextEncoder();
+
+export async function timingSafeSecretEqual(a: string, b: string): Promise<boolean> {
+  const [digestA, digestB] = await Promise.all([
+    crypto.subtle.digest("SHA-256", textEncoder.encode(a)),
+    crypto.subtle.digest("SHA-256", textEncoder.encode(b)),
+  ]);
+
+  if (typeof crypto.subtle.timingSafeEqual === "function") {
+    return crypto.subtle.timingSafeEqual(digestA, digestB);
+  }
+
+  const bytesA = new Uint8Array(digestA);
+  const bytesB = new Uint8Array(digestB);
+  let diff = 0;
+  for (let i = 0; i < bytesA.length; i += 1) {
+    diff |= bytesA[i] ^ bytesB[i];
+  }
+  return diff === 0;
+}
+
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
-    // Optional shared secret check for server-to-server calls
+    // Enforce shared-secret authentication on every request (including WebSocket upgrades)
+    // and fail closed when OFFERHUNT_AGENT_SECRET is not configured.
+    // If browser WebSocket connections are added later, do NOT exempt `Upgrade: websocket`;
+    // instead authenticate them with a short-lived HMAC-signed token minted by the Next.js
+    // server and bound to a single `workspaceId`.
     const secret = env.OFFERHUNT_AGENT_SECRET?.trim();
-    if (secret) {
-      const provided = request.headers.get("x-offerhunt-agent-secret")?.trim();
-      const isWsUpgrade = request.headers.get("upgrade")?.toLowerCase() === "websocket";
-      if (!isWsUpgrade && provided !== secret) {
-        return new Response("Unauthorized", { status: 401 });
-      }
+    if (!secret) {
+      return new Response("Service Unavailable", { status: 503 });
+    }
+
+    const provided = request.headers.get("x-offerhunt-agent-secret")?.trim();
+    if (!provided || !(await timingSafeSecretEqual(provided, secret))) {
+      return new Response("Unauthorized", { status: 401 });
     }
 
     return (
