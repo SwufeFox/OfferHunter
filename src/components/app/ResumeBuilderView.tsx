@@ -693,7 +693,7 @@ function GeneratingResumeCanvas({
                     ? "font-semibold text-[#1f1f1f]"
                     : done
                       ? "text-[#444746]"
-                      : "text-[#444746]/55"
+                      : "text-[var(--app-color-text-muted)]"
                 }`}
               >
                 {s.title}
@@ -831,7 +831,7 @@ function DesigningOverlay({
               <li
                 key={`${st}-${i}`}
                 className={`flex items-center gap-1.5 truncate ${
-                  i === arr.length - 1 ? "font-medium text-[#1f1f1f]" : "opacity-65"
+                  i === arr.length - 1 ? "font-medium text-[#1f1f1f]" : "text-[var(--app-color-text-muted)]"
                 }`}
               >
                 <span className="size-1.5 shrink-0 rounded-full bg-[#5b4ce6]" />
@@ -1615,7 +1615,7 @@ export function ResumeBuilderView({
                             {rec.targetRole}
                           </span>
                           {hasLocalEdit && (
-                            <span className="shrink-0 rounded-full bg-[var(--md-sys-color-primary)]/15 px-1.5 py-0.5 text-[10px] font-medium text-[var(--md-sys-color-primary)]">
+                            <span className="shrink-0 rounded-full bg-[var(--md-sys-color-primary-container)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--md-sys-color-on-primary-container)]">
                               已编辑
                             </span>
                           )}
@@ -1925,7 +1925,7 @@ export function ResumeBuilderView({
                             disabled={aiEditing}
                             onChange={(e) => setAiEditPrompt(e.target.value)}
                             placeholder="告诉 AI 怎么改这份简历（如：把第一段压缩成 2 条要点、突出系统设计）…"
-                            className="min-w-0 flex-1 bg-transparent py-1 text-sm text-[var(--md-sys-color-on-surface)] placeholder:text-[var(--md-sys-color-on-surface-variant)]/65 disabled:opacity-60"
+                            className="min-w-0 flex-1 bg-transparent py-1 text-sm text-[var(--md-sys-color-on-surface)] placeholder:text-[var(--app-color-text-muted)] disabled:opacity-60"
                           />
                           <button
                             type="submit"
@@ -1967,7 +1967,7 @@ export function ResumeBuilderView({
                         <div className="flex items-center justify-between px-4 pt-3 pb-2">
                           <div className="flex items-center gap-2 text-xs font-medium text-[var(--md-sys-color-on-surface-variant)]">
                             <span>Markdown</span>
-                            <span className="tabular-nums opacity-70">{activeMarkdown.trim().length} 字</span>
+                            <span className="tabular-nums text-[var(--app-color-text-muted)]">{activeMarkdown.trim().length} 字</span>
                             {selected.sourceOfferId && (
                               <span className="rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] font-medium text-emerald-700">
                                 同步至投递页

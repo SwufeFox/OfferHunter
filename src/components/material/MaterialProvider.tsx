@@ -3,6 +3,7 @@
 import { useEffect, type ReactNode } from "react";
 import {
   argbFromHex,
+  hexFromArgb,
   themeFromSourceColor,
   applyTheme,
 } from "@material/material-color-utilities";
@@ -14,6 +15,14 @@ export function applyMaterialDynamicSeed(seedHex = "#1A73E8") {
   try {
     const theme = themeFromSourceColor(argbFromHex(seedHex));
     applyTheme(theme, { target: document.documentElement, dark: false });
+    const rootStyle = document.documentElement.style;
+    const mutedColor = hexFromArgb(theme.palettes.neutralVariant.tone(35));
+    const inputBorderColor = hexFromArgb(theme.palettes.neutralVariant.tone(45));
+    const inputBorderFocusColor = hexFromArgb(theme.palettes.primary.tone(40));
+    rootStyle.setProperty("--app-color-text-muted", mutedColor);
+    rootStyle.setProperty("--app-color-icon-muted", mutedColor);
+    rootStyle.setProperty("--app-color-input-border", inputBorderColor);
+    rootStyle.setProperty("--app-color-input-border-focus", inputBorderFocusColor);
   } catch {
     // ignore invalid hex
   }

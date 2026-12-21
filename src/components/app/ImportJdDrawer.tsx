@@ -100,7 +100,7 @@ export function ImportJdDrawer({
               value={jdUrl}
               onChange={(e) => setJdUrl(e.target.value)}
               placeholder="可选：粘贴公开岗位链接（https://...）"
-              className="min-w-[200px] flex-1 rounded-xl bg-[var(--md-sys-color-surface-container-low)] px-3 py-1.5 text-xs focus:ring-1 focus:ring-[var(--md-sys-color-primary)]"
+              className="min-w-[200px] flex-1 rounded-xl border border-[var(--app-color-input-border)] bg-[var(--md-sys-color-surface-container-low)] px-3 py-1.5 text-xs placeholder:text-[var(--app-color-text-muted)] focus:border-[var(--app-color-input-border-focus)] focus:ring-1 focus:ring-[var(--app-color-input-border-focus)]"
             />
           </div>
 
@@ -110,7 +110,7 @@ export function ImportJdDrawer({
             onChange={(e) => setJdText(e.target.value)}
             onPaste={handlePaste}
             placeholder={`把在 ${platform} 看到的岗位 JD 复制粘贴到这里，或直接 Ctrl+V 粘贴岗位截图…`}
-            className="w-full rounded-xl bg-[var(--md-sys-color-surface-container-low)] px-3.5 py-2.5 text-xs leading-relaxed focus:ring-1 focus:ring-[var(--md-sys-color-primary)]"
+            className="w-full rounded-xl border border-[var(--app-color-input-border)] bg-[var(--md-sys-color-surface-container-low)] px-3.5 py-2.5 text-xs leading-relaxed placeholder:text-[var(--app-color-text-muted)] focus:border-[var(--app-color-input-border-focus)] focus:ring-1 focus:ring-[var(--app-color-input-border-focus)]"
           />
 
           {jdImage && (

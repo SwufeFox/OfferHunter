@@ -432,7 +432,7 @@ export function AccountTierModal({
                   type="button"
                   aria-label="关闭"
                   onClick={onClose}
-                  className="rounded-full p-1.5 text-slate-400 transition-colors hover:bg-slate-100 hover:text-slate-700"
+                  className="rounded-full p-1.5 text-[var(--app-color-icon-muted)] transition-colors hover:bg-slate-100 hover:text-slate-700"
                 >
                   <X className="size-4" />
                 </button>
@@ -547,7 +547,7 @@ export function AccountTierModal({
                           placeholder="昵称（选填）"
                           value={name}
                           onChange={(e) => setName(e.target.value)}
-                          className="rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 text-xs text-slate-900 transition-colors focus:border-indigo-500 focus:bg-white focus-visible:outline-offset-[-2px]"
+                          className="rounded-xl border border-[var(--app-color-input-border)] bg-slate-50 px-3.5 py-2 text-xs text-slate-900 placeholder:text-[var(--app-color-text-muted)] transition-colors focus:border-[var(--app-color-input-border-focus)] focus:bg-white focus:ring-1 focus:ring-[var(--app-color-input-border-focus)] focus-visible:outline-offset-[-2px]"
                         />
                       )}
                       <input
@@ -556,7 +556,7 @@ export function AccountTierModal({
                         placeholder="邮箱地址"
                         value={email}
                         onChange={(e) => setEmail(e.target.value)}
-                        className="rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 text-xs text-slate-900 transition-colors focus:border-indigo-500 focus:bg-white focus-visible:outline-offset-[-2px]"
+                        className="rounded-xl border border-[var(--app-color-input-border)] bg-slate-50 px-3.5 py-2 text-xs text-slate-900 placeholder:text-[var(--app-color-text-muted)] transition-colors focus:border-[var(--app-color-input-border-focus)] focus:bg-white focus:ring-1 focus:ring-[var(--app-color-input-border-focus)] focus-visible:outline-offset-[-2px]"
                       />
                       <input
                         type="password"
@@ -565,7 +565,7 @@ export function AccountTierModal({
                         placeholder="密码（至少 6 位）"
                         value={password}
                         onChange={(e) => setPassword(e.target.value)}
-                        className="rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 text-xs text-slate-900 transition-colors focus:border-indigo-500 focus:bg-white focus-visible:outline-offset-[-2px]"
+                        className="rounded-xl border border-[var(--app-color-input-border)] bg-slate-50 px-3.5 py-2 text-xs text-slate-900 placeholder:text-[var(--app-color-text-muted)] transition-colors focus:border-[var(--app-color-input-border-focus)] focus:bg-white focus:ring-1 focus:ring-[var(--app-color-input-border-focus)] focus-visible:outline-offset-[-2px]"
                       />
                     </div>
                     <div className="mt-3 flex justify-end gap-2">
@@ -626,7 +626,7 @@ export function AccountTierModal({
                           ) : isPro ? (
                             <Zap className="size-4 fill-indigo-600 text-indigo-600" />
                           ) : (
-                            <Sparkles className="size-4 text-slate-400" />
+                            <Sparkles className="size-4 text-[var(--app-color-icon-muted)]" />
                           )}
                           <span
                             className={`text-base font-extrabold tracking-tight ${
@@ -656,7 +656,7 @@ export function AccountTierModal({
                       </div>
                       <p
                         className={`mt-1.5 text-[11px] ${
-                          isUltra ? "text-white/70" : "text-[var(--md-sys-color-on-surface-variant)]"
+                          isUltra ? "text-slate-300" : "text-[var(--md-sys-color-on-surface-variant)]"
                         }`}
                       >
                         {cfg.tagline}
@@ -681,7 +681,7 @@ export function AccountTierModal({
                                   ? "text-amber-300"
                                   : isPro
                                     ? "text-indigo-600"
-                                    : "text-slate-400"
+                                    : "text-[var(--app-color-icon-muted)]"
                               }`}
                             />
                             <span className={isUltra ? "text-white/85" : ""}>{perk}</span>
@@ -721,7 +721,7 @@ export function AccountTierModal({
                       ) : (
                         <div
                           className={`w-full rounded-full py-2 text-center text-xs ${
-                            isUltra ? "bg-white/5 text-white/55" : "bg-slate-50 text-slate-400"
+                            isUltra ? "bg-white/5 text-slate-200" : "bg-slate-50 text-[var(--app-color-text-muted)]"
                           }`}
                         >
                           使用下方兑换码升级
@@ -824,7 +824,7 @@ export function AccountTierModal({
                     value={redeemCode}
                     onChange={(e) => setRedeemCode(e.target.value)}
                     placeholder="输入 Pro / Ultra 升级兑换码…"
-                    className="w-full rounded-xl border border-[var(--md-sys-color-outline-variant)] bg-white py-2 pl-9 pr-3 text-xs focus:border-[var(--md-sys-color-primary)]"
+                    className="w-full rounded-xl border border-[var(--app-color-input-border)] bg-white py-2 pl-9 pr-3 text-xs placeholder:text-[var(--app-color-text-muted)] focus:border-[var(--app-color-input-border-focus)] focus:ring-1 focus:ring-[var(--app-color-input-border-focus)]"
                   />
                 </div>
                 <button

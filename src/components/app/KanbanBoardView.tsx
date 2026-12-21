@@ -281,7 +281,7 @@ export function KanbanBoardView({
                   key={selected.id}
                   onBlur={(e) => onUpdateOffer(selected.id, { notes: e.target.value })}
                   placeholder="备注（HR 微信、一面时间…）"
-                  className="min-w-[160px] flex-1 rounded-full bg-[var(--md-sys-color-surface-container-low)] px-3.5 py-1 text-[11px] text-[var(--md-sys-color-on-surface)] placeholder:text-[var(--md-sys-color-on-surface-variant)]/70 focus:bg-[var(--md-sys-color-surface-container-lowest)]"
+                  className="min-w-[160px] flex-1 rounded-full border border-[var(--app-color-input-border)] bg-[var(--md-sys-color-surface-container-low)] px-3.5 py-1 text-[11px] text-[var(--md-sys-color-on-surface)] placeholder:text-[var(--app-color-text-muted)] focus:border-[var(--app-color-input-border-focus)] focus:bg-[var(--md-sys-color-surface-container-lowest)] focus:ring-1 focus:ring-[var(--app-color-input-border-focus)]"
                 />
               </div>
 
