@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import { MessageSquare, ShieldCheck, ThumbsDown, ThumbsUp, X } from "lucide-react";
+import { AccessibleDialog } from "@/components/ui/AccessibleDialog";
 import { submitFeedback } from "@/lib/telemetry/client";
 
 interface FeedbackAndPrivacyBarProps {
@@ -57,19 +58,21 @@ export function FeedbackAndPrivacyBar({ currentView }: FeedbackAndPrivacyBarProp
         </div>
       </footer>
 
-      {openFeedback && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-label="内测反馈"
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/35 p-4"
-          onClick={(e) => {
-            if (e.target === e.currentTarget) setOpenFeedback(false);
-          }}
-        >
-          <div className="w-full max-w-md rounded-[24px] bg-white p-6 shadow-xl">
+      <AccessibleDialog
+        open={openFeedback}
+        onClose={() => setOpenFeedback(false)}
+        role="dialog"
+        hasDescription
+        busy={submitting}
+        backdropClassName="fixed inset-0 z-50 flex items-center justify-center bg-black/35 p-4"
+        panelClassName="w-full max-w-md rounded-[24px] bg-white p-6 shadow-xl"
+      >
+        {({ titleId, descriptionId }) => (
+          <>
             <div className="flex items-center justify-between">
-              <h2 className="text-base font-semibold">内测体验反馈</h2>
+              <h2 id={titleId} className="text-base font-semibold">
+                内测体验反馈
+              </h2>
               <button
                 type="button"
                 aria-label="关闭"
@@ -79,7 +82,10 @@ export function FeedbackAndPrivacyBar({ currentView }: FeedbackAndPrivacyBarProp
                 <X className="size-4" />
               </button>
             </div>
-            <p className="mt-1 text-xs text-[var(--md-sys-color-on-surface-variant)]">
+            <p
+              id={descriptionId}
+              className="mt-1 text-xs text-[var(--md-sys-color-on-surface-variant)]"
+            >
               匿名提交，不附带简历内容
             </p>
 
@@ -145,9 +151,9 @@ export function FeedbackAndPrivacyBar({ currentView }: FeedbackAndPrivacyBarProp
                 </div>
               </form>
             )}
-          </div>
-        </div>
-      )}
+          </>
+        )}
+      </AccessibleDialog>
     </>
   );
 }

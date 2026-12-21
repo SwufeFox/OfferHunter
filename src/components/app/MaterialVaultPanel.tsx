@@ -17,13 +17,19 @@ import {
   X,
 } from "lucide-react";
 import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
+import { resolveMaterialImageUrl } from "@/lib/avatar-placeholder";
 import { buildMaterialsFormData } from "@/lib/client/extract-material";
-import type { MaterialFormat, MaterialItem, OfferHuntDatabase } from "@/lib/storage/db";
+import type { ClientMaterialItem, MaterialFormat } from "@/lib/storage/db";
+import {
+  applyStoreMutation,
+  type StoreMutationResult,
+  type StoreUpdater,
+} from "@/lib/store-mutations";
 
 interface MaterialVaultPanelProps {
-  materials: MaterialItem[];
+  materials: ClientMaterialItem[];
   avatarUrl?: string;
-  onStoreUpdated: (nextStore: OfferHuntDatabase) => void;
+  onStoreUpdated: StoreUpdater;
 }
 
 function renderFormatIcon(format: MaterialFormat) {
@@ -46,9 +52,9 @@ function renderFormatIcon(format: MaterialFormat) {
   }
 }
 
-function formatMeta(item: MaterialItem): string {
+function formatMeta(item: ClientMaterialItem): string {
   if (item.format === "note") {
-    return `${item.extractedText.length} 字`;
+    return `${item.extractedTextLength ?? item.extractedText?.length ?? 0} 字`;
   }
   if (item.sizeBytes < 1024) {
     return `${item.sizeBytes} B`;
@@ -98,14 +104,17 @@ export function MaterialVaultPanel({
         return;
       }
       const res = await fetch("/api/materials", { method: "POST", body: prepared.formData });
-      const data = await res.json();
+      const data = (await res.json()) as StoreMutationResult & {
+        error?: string;
+        warnings?: string[];
+      };
       if (!res.ok) {
         setError(data.error || "导入失败，请稍后重试");
       } else {
-        onStoreUpdated(data as OfferHuntDatabase);
+        onStoreUpdated((prev) => applyStoreMutation(prev, data));
         const warnings = [
           ...prepared.clientErrors,
-          ...(Array.isArray(data.warnings) ? (data.warnings as string[]) : []),
+          ...(Array.isArray(data.warnings) ? data.warnings : []),
         ];
         if (warnings.length > 0) {
           setError(warnings.join("；"));
@@ -129,9 +138,9 @@ export function MaterialVaultPanel({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ action: "add_note", name: noteTitle, text: noteText }),
       });
-      const data = await res.json();
+      const data = (await res.json()) as StoreMutationResult & { error?: string };
       if (res.ok) {
-        onStoreUpdated(data as OfferHuntDatabase);
+        onStoreUpdated((prev) => applyStoreMutation(prev, data));
         setNoteTitle("");
         setNoteText("");
         setAddingNote(false);
@@ -151,7 +160,10 @@ export function MaterialVaultPanel({
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ action: "toggle", id, enabled }),
     });
-    if (res.ok) onStoreUpdated((await res.json()) as OfferHuntDatabase);
+    if (res.ok) {
+      const result = (await res.json()) as StoreMutationResult;
+      onStoreUpdated((prev) => applyStoreMutation(prev, result));
+    }
   }
 
   async function confirmDeleteMaterial(id: string) {
@@ -160,17 +172,27 @@ export function MaterialVaultPanel({
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ action: "delete", id }),
     });
-    if (res.ok) onStoreUpdated((await res.json()) as OfferHuntDatabase);
+    if (res.ok) {
+      const result = (await res.json()) as StoreMutationResult;
+      onStoreUpdated((prev) => applyStoreMutation(prev, result));
+    }
     setPendingDeleteId(null);
   }
 
-  async function setAsAvatar(nextUrl: string | null) {
+  async function setAsAvatar(nextUrl: string | null, materialId?: string) {
     const res = await fetch("/api/store", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ action: "set_avatar", avatarUrl: nextUrl }),
+      body: JSON.stringify(
+        nextUrl && materialId
+          ? { action: "set_avatar", materialId }
+          : { action: "set_avatar", avatarUrl: nextUrl },
+      ),
     });
-    if (res.ok) onStoreUpdated((await res.json()) as OfferHuntDatabase);
+    if (res.ok) {
+      const result = (await res.json()) as StoreMutationResult;
+      onStoreUpdated((prev) => applyStoreMutation(prev, result, { avatarUrl: nextUrl }));
+    }
   }
 
   function deleteMaterial(id: string) {
@@ -329,7 +351,13 @@ export function MaterialVaultPanel({
             <span>{enabledCount} 份</span>
           </div>
           <ul className="space-y-2">
-            {materials.map((m) => (
+            {materials.map((m) => {
+              const resolvedImageUrl =
+                m.format === "image" ? resolveMaterialImageUrl(m.dataUrl, avatarUrl) : undefined;
+              const isCurrentAvatar = Boolean(
+                avatarUrl && resolvedImageUrl && avatarUrl === resolvedImageUrl,
+              );
+              return (
               <li
                 key={m.id}
                 className={`group flex items-center justify-between gap-2.5 rounded-[16px] px-3 py-2 transition ${
@@ -345,9 +373,9 @@ export function MaterialVaultPanel({
                     onChange={() => toggleMaterial(m.id, !m.enabled)}
                     className="h-4 w-4 shrink-0 cursor-pointer rounded accent-[var(--md-sys-color-primary)]"
                   />
-                  {m.format === "image" && m.dataUrl ? (
+                  {resolvedImageUrl ? (
                     <img
-                      src={m.dataUrl}
+                      src={resolvedImageUrl}
                       alt={m.name}
                       className="h-8 w-8 shrink-0 rounded-lg border border-[var(--md-sys-color-outline-variant)] object-cover"
                     />
@@ -380,23 +408,23 @@ export function MaterialVaultPanel({
                   </div>
                 </label>
 
-                {m.format === "image" && m.dataUrl && (
+                {resolvedImageUrl && (
                   <button
                     type="button"
-                    aria-pressed={avatarUrl === m.dataUrl}
+                    aria-pressed={isCurrentAvatar}
                     aria-label={
-                      avatarUrl === m.dataUrl
+                      isCurrentAvatar
                         ? `取消将 ${m.name} 设为简历头像`
                         : `将 ${m.name} 设为头像`
                     }
-                    onClick={() => void setAsAvatar(avatarUrl === m.dataUrl ? null : m.dataUrl!)}
+                    onClick={() => void setAsAvatar(isCurrentAvatar ? null : resolvedImageUrl, m.id)}
                     className={`shrink-0 rounded-full px-2.5 py-1 text-[11px] font-medium transition-colors ${
-                      avatarUrl === m.dataUrl
+                      isCurrentAvatar
                         ? "bg-[var(--md-sys-color-primary)] text-white"
                         : "bg-white text-[var(--md-sys-color-primary)] ring-1 ring-[var(--md-sys-color-outline-variant)] hover:bg-[var(--md-sys-color-primary-container)]/50"
                     }`}
                   >
-                    {avatarUrl === m.dataUrl ? "简历头像" : "设为头像"}
+                    {isCurrentAvatar ? "简历头像" : "设为头像"}
                   </button>
                 )}
 
@@ -408,7 +436,8 @@ export function MaterialVaultPanel({
                   <Trash2 className="size-4 text-[var(--md-sys-color-on-surface-variant)]" />
                 </md-icon-button>
               </li>
-            ))}
+              );
+            })}
           </ul>
         </div>
       ) : (
