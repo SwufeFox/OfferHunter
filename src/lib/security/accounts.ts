@@ -1,6 +1,7 @@
-import { createHash, createHmac, randomBytes, scryptSync, timingSafeEqual } from "node:crypto";
+import { createHash, createHmac, randomBytes, scrypt, timingSafeEqual } from "node:crypto";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { promisify } from "node:util";
 import { cfStoreGet, cfStorePut } from "@/lib/storage/cf-store";
 import { usesR2Storage } from "@/lib/storage/db";
 import {
@@ -61,8 +62,15 @@ function emailKey(email: string): string {
   return createHash("sha256").update(`oh-email:${normalizeEmail(email)}`).digest("hex").slice(0, 32);
 }
 
-function hashPassword(password: string, salt: string): string {
-  return scryptSync(password, salt, 32).toString("hex");
+const scryptAsync = promisify(scrypt) as (
+  password: string,
+  salt: string,
+  keylen: number,
+) => Promise<Buffer>;
+
+async function hashPassword(password: string, salt: string): Promise<string> {
+  const derived = await scryptAsync(password, salt, 32);
+  return derived.toString("hex");
 }
 
 function signToken(payload: string): string {
@@ -159,7 +167,7 @@ export async function registerAccount(input: {
     id: randomBytes(12).toString("hex"),
     email,
     name: (input.name ?? "").trim().slice(0, 32) || email.split("@")[0] || "求职者",
-    passwordHash: hashPassword(input.password, salt),
+    passwordHash: await hashPassword(input.password, salt),
     passwordSalt: salt,
     tier: input.initialTier ?? getDefaultTier(),
     workspaceId: input.currentWorkspaceId,
@@ -179,7 +187,7 @@ export async function loginAccount(input: {
   if (!account) {
     return { ok: false, error: "邮箱或密码不正确。" };
   }
-  const computed = hashPassword(input.password, account.passwordSalt);
+  const computed = await hashPassword(input.password, account.passwordSalt);
   if (!safeEqual(computed, account.passwordHash)) {
     return { ok: false, error: "邮箱或密码不正确。" };
   }
