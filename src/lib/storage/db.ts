@@ -1,4 +1,3 @@
-import { createHash } from "node:crypto";
 import { mkdir, readFile, rename, stat, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -11,6 +10,11 @@ import {
   getCloudRequestContext,
   usesCloudStorage,
 } from "@/lib/storage/cf-store";
+import {
+  createCowDraft,
+  finalizeCowDraft,
+  wasDraftPropertyModified,
+} from "@/lib/storage/cow-draft";
 import type { EvidenceSnapshot } from "@/lib/resume-evidence";
 import type { BatchApplyPlaybook, CritiqueRedFlag, DiscoveredOfferPackage } from "@/lib/types";
 
@@ -212,13 +216,27 @@ export function usesR2Storage(): boolean {
   );
 }
 
+interface StoreBranchJson {
+  profile: string;
+  materials: string;
+  dialog: string;
+  generatedResumes: string;
+  offers: string;
+  latestPlaybook: string;
+}
+
 export interface StoreSnapshot {
   fingerprint: string;
   db: OfferHuntDatabase;
-  body: Buffer;
+  raw: string;
+  readonly body: Buffer;
   etag: string;
-  leanBody: Buffer;
+  readonly leanBody: Buffer;
   leanEtag: string;
+}
+
+interface InternalStoreSnapshot extends StoreSnapshot {
+  branchJson?: StoreBranchJson;
 }
 
 interface WorkspaceCacheEntry {
@@ -394,11 +412,19 @@ function acquireStoreLock(workspaceId: string, type: "read" | "write"): Promise<
 }
 
 function freezeStore<T>(value: T): T {
+  if (process.env.NODE_ENV === "production") return value;
   if (value && typeof value === "object" && !Object.isFrozen(value)) {
     Object.freeze(value);
     for (const child of Object.values(value)) freezeStore(child);
   }
   return value;
+}
+
+function formatWeakEtag(fingerprint: string): string {
+  const trimmed = fingerprint.trim();
+  if (trimmed.startsWith('W/"') && trimmed.endsWith('"')) return trimmed;
+  const unquoted = trimmed.replace(/^"+|"+$/g, "").replace(/"/g, "");
+  return `W/"${unquoted || "empty"}"`;
 }
 
 async function storeFingerprint(workspaceId: string): Promise<string> {
@@ -411,17 +437,74 @@ async function storeFingerprint(workspaceId: string): Promise<string> {
   }
 }
 
-function createSnapshot(db: OfferHuntDatabase, raw: string, fingerprint: string): StoreSnapshot {
+function serializeStore(
+  db: OfferHuntDatabase,
+  prevDb?: OfferHuntDatabase,
+  prevBranches?: StoreBranchJson,
+): { raw: string; branchJson?: StoreBranchJson } {
+  const keys = Object.keys(db);
+  if (keys.length !== 6) {
+    return { raw: JSON.stringify(db) };
+  }
+  const profile =
+    prevDb && prevBranches && db.profile === prevDb.profile
+      ? prevBranches.profile
+      : JSON.stringify(db.profile);
+  const materials =
+    prevDb && prevBranches && db.materials === prevDb.materials
+      ? prevBranches.materials
+      : JSON.stringify(db.materials);
+  const dialog =
+    prevDb && prevBranches && db.dialog === prevDb.dialog
+      ? prevBranches.dialog
+      : JSON.stringify(db.dialog);
+  const generatedResumes =
+    prevDb && prevBranches && db.generatedResumes === prevDb.generatedResumes
+      ? prevBranches.generatedResumes
+      : JSON.stringify(db.generatedResumes);
+  const offers =
+    prevDb && prevBranches && db.offers === prevDb.offers
+      ? prevBranches.offers
+      : JSON.stringify(db.offers);
+  const latestPlaybook =
+    prevDb && prevBranches && db.latestPlaybook === prevDb.latestPlaybook
+      ? prevBranches.latestPlaybook
+      : JSON.stringify(db.latestPlaybook);
+
+  const branchJson: StoreBranchJson = {
+    profile,
+    materials,
+    dialog,
+    generatedResumes,
+    offers,
+    latestPlaybook,
+  };
+  const raw = `{"profile":${profile},"materials":${materials},"dialog":${dialog},"generatedResumes":${generatedResumes},"offers":${offers},"latestPlaybook":${latestPlaybook}}`;
+  return { raw, branchJson };
+}
+
+function createSnapshot(
+  db: OfferHuntDatabase,
+  raw: string,
+  fingerprint: string,
+  branchJson?: StoreBranchJson,
+): InternalStoreSnapshot {
   const frozen = freezeStore(db);
-  const body = Buffer.from(raw, "utf-8");
-  const leanBody = Buffer.from(JSON.stringify(projectLeanStore(frozen)), "utf-8");
-  const snapshot: StoreSnapshot = {
+  let cachedBody: Buffer | null = null;
+  let cachedLeanBody: Buffer | null = null;
+  const snapshot: InternalStoreSnapshot = {
     fingerprint,
     db: frozen,
-    body,
-    etag: `W/"${createHash("sha1").update(body).digest("base64url")}"`,
-    leanBody,
-    leanEtag: `W/"${createHash("sha1").update(leanBody).digest("base64url")}"`,
+    raw,
+    etag: formatWeakEtag(fingerprint),
+    leanEtag: formatWeakEtag(`lean:${fingerprint}`),
+    branchJson,
+    get body(): Buffer {
+      return (cachedBody ??= Buffer.from(raw, "utf-8"));
+    },
+    get leanBody(): Buffer {
+      return (cachedLeanBody ??= Buffer.from(JSON.stringify(projectLeanStore(frozen)), "utf-8"));
+    },
   };
   getStoreCache().snapshotsByDb.set(frozen, snapshot);
   return snapshot;
@@ -483,30 +566,41 @@ export function sanitizeProfile(p: UserProfile): UserProfile {
   };
 }
 
-export function normalizeStore(db: OfferHuntDatabase): OfferHuntDatabase {
-  const profile: UserProfile = sanitizeProfile(db.profile);
-  const { completeness, missingSlots } = computeProfileCompleteness(profile);
-  profile.completeness = completeness;
-  profile.missingSlots = missingSlots;
-
-  const avatarUrl = profile.avatarUrl;
-  const materials = db.materials.map((item) => {
-    if (avatarUrl && item.dataUrl && item.dataUrl === avatarUrl) {
+function normalizeMaterials(materials: MaterialItem[], avatarUrl?: string): MaterialItem[] {
+  if (!avatarUrl || materials.length === 0) return materials;
+  let changed = false;
+  const next = materials.map((item) => {
+    if (item.dataUrl && item.dataUrl === avatarUrl) {
+      changed = true;
       return { ...item, dataUrl: AVATAR_PLACEHOLDER };
     }
     return item;
   });
+  return changed ? next : materials;
+}
 
-  const generatedResumes = db.generatedResumes.map((resume) => {
+function normalizeGeneratedResumes(
+  generatedResumes: GeneratedResumeRecord[],
+): GeneratedResumeRecord[] {
+  if (generatedResumes.length === 0) return generatedResumes;
+  let changed = false;
+  const next = generatedResumes.map((resume) => {
     const strippedHtml = stripInlinedAvatarHtml(resume.html);
     if (strippedHtml === resume.html) return resume;
+    changed = true;
     return { ...resume, html: strippedHtml };
   });
+  return changed ? next : generatedResumes;
+}
 
-  const offers = db.offers.map((offer) => {
+function normalizeOffers(offers: StoredOfferRecord[]): StoredOfferRecord[] {
+  if (offers.length === 0) return offers;
+  let changed = false;
+  const next = offers.map((offer) => {
     if (!offer.tailoredResume?.html) return offer;
     const strippedHtml = stripInlinedAvatarHtml(offer.tailoredResume.html);
     if (strippedHtml === offer.tailoredResume.html) return offer;
+    changed = true;
     return {
       ...offer,
       tailoredResume: {
@@ -515,35 +609,38 @@ export function normalizeStore(db: OfferHuntDatabase): OfferHuntDatabase {
       },
     };
   });
+  return changed ? next : offers;
+}
+
+export function normalizeStore(input: Partial<OfferHuntDatabase>): OfferHuntDatabase {
+  if (!input || typeof input !== "object" || Array.isArray(input)) {
+    throw new Error("档案文件格式无效");
+  }
+  const empty = createEmptyDatabase();
+  const profile: UserProfile = sanitizeProfile({
+    ...empty.profile,
+    ...(input.profile ?? {}),
+  });
+  const { completeness, missingSlots } = computeProfileCompleteness(profile);
+  profile.completeness = completeness;
+  profile.missingSlots = missingSlots;
+
+  const rawMaterials = Array.isArray(input.materials) ? input.materials : [];
+  const rawGeneratedResumes = Array.isArray(input.generatedResumes) ? input.generatedResumes : [];
+  const rawOffers = Array.isArray(input.offers) ? input.offers : [];
 
   return {
-    ...db,
     profile,
-    materials,
-    generatedResumes,
-    offers,
+    materials: normalizeMaterials(rawMaterials, profile.avatarUrl),
+    dialog: Array.isArray(input.dialog) ? input.dialog : [],
+    generatedResumes: normalizeGeneratedResumes(rawGeneratedResumes),
+    offers: normalizeOffers(rawOffers),
+    latestPlaybook: input.latestPlaybook ?? null,
   };
 }
 
 function parseStore(raw: string): OfferHuntDatabase {
-  const parsed = JSON.parse(raw) as Partial<OfferHuntDatabase>;
-  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-    throw new Error("档案文件格式无效");
-  }
-  const empty = createEmptyDatabase();
-  const profile: UserProfile = {
-    ...empty.profile,
-    ...(parsed.profile ?? {}),
-  };
-
-  return normalizeStore({
-    profile,
-    materials: Array.isArray(parsed.materials) ? parsed.materials : [],
-    dialog: Array.isArray(parsed.dialog) ? parsed.dialog : [],
-    generatedResumes: Array.isArray(parsed.generatedResumes) ? parsed.generatedResumes : [],
-    offers: Array.isArray(parsed.offers) ? parsed.offers : [],
-    latestPlaybook: parsed.latestPlaybook ?? null,
-  });
+  return normalizeStore(JSON.parse(raw) as Partial<OfferHuntDatabase>);
 }
 
 async function loadSnapshotFromDisk(
@@ -564,7 +661,8 @@ async function loadSnapshotFromDisk(
         fingerprint = "missing";
       }
     }
-    return createSnapshot(db, JSON.stringify(db), fingerprint);
+    const serialized = serializeStore(db);
+    return createSnapshot(db, serialized.raw, fingerprint, serialized.branchJson);
   }
   try {
     db =
@@ -576,7 +674,8 @@ async function loadSnapshotFromDisk(
     fingerprint = "missing";
     db = createEmptyDatabase();
   }
-  return createSnapshot(db, JSON.stringify(db), fingerprint);
+  const serialized = serializeStore(db);
+  return createSnapshot(db, serialized.raw, fingerprint, serialized.branchJson);
 }
 
 // Callers hold the store read/write lock. Stat throttling only delays external
@@ -689,10 +788,10 @@ export async function writeStore(workspaceId: string, db: OfferHuntDatabase): Pr
   const release = await acquireStoreLock(id, "write");
   try {
     const normalized = normalizeStore(db);
-    const raw = JSON.stringify(normalized);
+    const { raw, branchJson } = serializeStore(normalized);
     const fingerprint = await persistRaw(id, raw);
     if (fingerprint === null) throw new Error("档案正在被其他请求更新，请重试。");
-    publishSnapshot(id, createSnapshot(parseStore(raw), raw, fingerprint));
+    publishSnapshot(id, createSnapshot(normalized, raw, fingerprint, branchJson));
   } finally {
     release();
   }
@@ -709,14 +808,59 @@ export async function updateStore(
       const cachedForWrite =
         attempt === 0 && usesR2Storage() ? getWorkspaceCache(id).snapshot : null;
       const current = cachedForWrite ?? (await loadLatestSnapshot(id, attempt > 0));
-      const draft = structuredClone(current.db) as OfferHuntDatabase;
-      const mutated = mutator(draft) ?? draft;
-      const next = normalizeStore(mutated);
-      next.profile.updatedAt = Date.now();
-      const raw = JSON.stringify(next);
+      const draft = createCowDraft(current.db);
+      const returned = mutator(draft);
+      const profileModified =
+        returned !== undefined && returned !== draft
+          ? returned.profile !== current.db.profile || wasDraftPropertyModified(draft, "profile")
+          : wasDraftPropertyModified(draft, "profile");
+      let next = finalizeCowDraft(returned ?? draft);
+      const now = Date.now();
+      if (profileModified) {
+        const sanitizedProfile = sanitizeProfile(next.profile);
+        const { completeness, missingSlots } = computeProfileCompleteness(sanitizedProfile);
+        sanitizedProfile.completeness = completeness;
+        sanitizedProfile.missingSlots = missingSlots;
+        sanitizedProfile.updatedAt = now;
+        if (next === current.db) {
+          next = { ...next, profile: sanitizedProfile };
+        } else {
+          next.profile = sanitizedProfile;
+        }
+      } else {
+        const nextProfile = { ...next.profile, updatedAt: now };
+        if (next === current.db) {
+          next = { ...next, profile: nextProfile };
+        } else {
+          next.profile = nextProfile;
+        }
+      }
+      if (
+        next.materials !== current.db.materials ||
+        next.profile.avatarUrl !== current.db.profile.avatarUrl
+      ) {
+        const normalizedMaterials = normalizeMaterials(next.materials, next.profile.avatarUrl);
+        if (normalizedMaterials !== next.materials) {
+          next.materials = normalizedMaterials;
+        }
+      }
+      if (next.generatedResumes !== current.db.generatedResumes) {
+        const normalizedResumes = normalizeGeneratedResumes(next.generatedResumes);
+        if (normalizedResumes !== next.generatedResumes) {
+          next.generatedResumes = normalizedResumes;
+        }
+      }
+      if (next.offers !== current.db.offers) {
+        const normalizedOffers = normalizeOffers(next.offers);
+        if (normalizedOffers !== next.offers) {
+          next.offers = normalizedOffers;
+        }
+      }
+      const currentInternal = current as InternalStoreSnapshot;
+      const { raw, branchJson } = serializeStore(next, current.db, currentInternal.branchJson);
       const fingerprint = await persistRaw(id, raw, current.fingerprint);
       if (fingerprint === null) continue;
-      const snapshot = createSnapshot(next, raw, fingerprint);
+      const snapshot = createSnapshot(next, raw, fingerprint, branchJson);
       publishSnapshot(id, snapshot);
       return snapshot.db;
     }
@@ -738,7 +882,8 @@ export async function deleteStore(workspaceId: string): Promise<OfferHuntDatabas
       });
     }
     const empty = createEmptyDatabase();
-    const snapshot = createSnapshot(empty, JSON.stringify(empty), "missing");
+    const { raw, branchJson } = serializeStore(empty);
+    const snapshot = createSnapshot(empty, raw, "missing", branchJson);
     publishSnapshot(id, snapshot);
     return snapshot.db;
   } finally {
