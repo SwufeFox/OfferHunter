@@ -3,7 +3,9 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import {
+  ArrowDown,
   ArrowLeft,
+  ArrowUp,
   Check,
   ChevronDown,
   ChevronRight,
@@ -35,6 +37,7 @@ import type { OfferHuntReport, ProgressStepEvent, RunSummary } from "@/lib/types
 
 type CompanyScale = "all" | "startup" | "bigtech";
 type DetailTab = "resume" | "boss" | "email" | "playbook";
+type OfferControlKind = "card" | "up" | "down" | "stage";
 
 const SCALE_OPTIONS: readonly StepSliderOption<CompanyScale>[] = [
   { id: "startup", label: "小而美", emoji: "🌱", hint: "初创 / 独立团队，节奏快、直接聊老板" },
@@ -198,6 +201,7 @@ export function OfferHuntWorkspace({
   const [draggingOfferId, setDraggingOfferId] = useState<string | null>(null);
   const [dragOverOfferId, setDragOverOfferId] = useState<string | null>(null);
   const [dragOverStage, setDragOverStage] = useState<OfferStage | null>(null);
+  const [reorderAnnouncement, setReorderAnnouncement] = useState("");
   const [companyScale, setCompanyScale] = useState<CompanyScale>("all");
   const [detailTab, setDetailTab] = useState<DetailTab>("resume");
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
@@ -208,6 +212,41 @@ export function OfferHuntWorkspace({
   const autoTriggeredRef = useRef(false);
   const abortRef = useRef<AbortController | null>(null);
   const iframeRef = useRef<HTMLIFrameElement>(null);
+  const offerControlRefs = useRef<Map<string, HTMLElement>>(new Map());
+  const pendingFocusRef = useRef<{
+    offerId: string;
+    preferred: OfferControlKind;
+    fallbacks: OfferControlKind[];
+  } | null>(null);
+
+  const registerOfferControlRef = useCallback(
+    (offerId: string, kind: OfferControlKind) => (el: HTMLElement | null) => {
+      const key = `${offerId}:${kind}`;
+      if (el) {
+        offerControlRefs.current.set(key, el);
+      } else {
+        offerControlRefs.current.delete(key);
+      }
+    },
+    [],
+  );
+
+  useEffect(() => {
+    const pending = pendingFocusRef.current;
+    if (!pending) return;
+    const candidates: OfferControlKind[] = [pending.preferred, ...pending.fallbacks];
+    for (const kind of candidates) {
+      const el = offerControlRefs.current.get(`${pending.offerId}:${kind}`);
+      if (!el || !el.isConnected) continue;
+      if ((el instanceof HTMLButtonElement || el instanceof HTMLSelectElement) && el.disabled) {
+        continue;
+      }
+      el.focus();
+      pendingFocusRef.current = null;
+      return;
+    }
+    pendingFocusRef.current = null;
+  }, [store.offers]);
 
   const hasData = Boolean(
     store.profile.name ||
@@ -414,6 +453,13 @@ export function OfferHuntWorkspace({
     const orderedIds = nextStageList.map((o) => o.id);
     const rankMap = new Map(orderedIds.map((id, idx) => [id, idx]));
     const stageChanged = dragged.stage !== targetStage;
+    const targetPosition = nextStageList.findIndex((o) => o.id === draggedId) + 1;
+    const targetStageLabel = STAGES.find((s) => s.id === targetStage)?.label ?? targetStage;
+    setReorderAnnouncement(
+      stageChanged
+        ? `已将「${dragged.company}」移至「${targetStageLabel}」阶段，第 ${targetPosition} 位（共 ${nextStageList.length} 项）`
+        : `已将「${dragged.company}」移至「${targetStageLabel}」第 ${targetPosition} 位（共 ${nextStageList.length} 项）`,
+    );
 
     // Optimistic update for snappy drag-and-drop
     const nextOffers = store.offers.map((o) => {
@@ -621,11 +667,17 @@ export function OfferHuntWorkspace({
                 "saved",
               ];
 
-              const renderOfferCard = (offer: StoredOfferRecord) => {
+              const renderOfferCard = (
+                offer: StoredOfferRecord,
+                idx: number,
+                groupOffers: StoredOfferRecord[],
+              ) => {
                 const active = offer.id === selectedOffer?.id;
                 const isDragging = draggingOfferId === offer.id;
                 const isDragOver = dragOverOfferId === offer.id && draggingOfferId !== offer.id;
                 const timeLabel = formatShortTime(offer.updatedAt || offer.savedAt);
+                const isFirst = idx === 0;
+                const isLast = idx === groupOffers.length - 1;
                 return (
                   <div
                     key={offer.id}
@@ -665,66 +717,161 @@ export function OfferHuntWorkspace({
                     {isDragOver && (
                       <div className="mb-1 h-0.5 rounded-full bg-[var(--md-sys-color-primary)]" />
                     )}
-                    <button
-                      aria-pressed={active}
-                      type="button"
-                      onClick={() => {
-                        setSelectedOfferId(offer.id);
-                        setMobileDetailOpen(true);
-                        applyMaterialDynamicSeed(offer.aestheticDna.primaryColor);
-                      }}
-                      className={`group relative block w-full overflow-hidden rounded-2xl px-3 py-2.5 text-left transition-colors lg:rounded-xl lg:px-3 lg:py-2.5 ${
+                    <div
+                      className={`rounded-2xl transition-colors lg:rounded-xl ${
                         active
                           ? "bg-white ring-1 ring-[var(--md-sys-color-outline-variant)]/80 lg:bg-[var(--md-sys-color-primary-container)]/55 lg:ring-1.5 lg:ring-[var(--md-sys-color-primary)]"
                           : "bg-white hover:bg-[var(--md-sys-color-surface-container-low)] lg:bg-[var(--md-sys-color-surface-container-lowest)]"
                       }`}
                     >
-                      <md-ripple />
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="flex min-w-0 items-center gap-2">
-                          <GripVertical
-                            aria-hidden
-                            className="hidden size-3.5 shrink-0 cursor-grab text-[var(--md-sys-color-on-surface-variant)]/35 transition-opacity group-hover:text-[var(--md-sys-color-on-surface-variant)]/80 lg:block"
-                          />
-                          <span
-                            className="h-2.5 w-2.5 shrink-0 rounded-full"
-                            style={{ backgroundColor: offer.aestheticDna.primaryColor }}
-                          />
-                          <span className="truncate text-[14px] font-semibold text-[var(--md-sys-color-on-surface)] lg:text-[13px]">
-                            {offer.company}
+                      <button
+                        ref={registerOfferControlRef(offer.id, "card")}
+                        aria-pressed={active}
+                        type="button"
+                        onClick={() => {
+                          setSelectedOfferId(offer.id);
+                          setMobileDetailOpen(true);
+                          applyMaterialDynamicSeed(offer.aestheticDna.primaryColor);
+                        }}
+                        className="group relative block w-full overflow-hidden rounded-t-2xl px-3 pt-2.5 pb-2 text-left focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--md-sys-color-primary)] lg:rounded-t-xl"
+                      >
+                        <md-ripple />
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="flex min-w-0 items-center gap-2">
+                            <GripVertical
+                              aria-hidden
+                              className="hidden size-3.5 shrink-0 cursor-grab text-[var(--md-sys-color-on-surface-variant)]/35 transition-opacity group-hover:text-[var(--md-sys-color-on-surface-variant)]/80 lg:block"
+                            />
+                            <span
+                              className="h-2.5 w-2.5 shrink-0 rounded-full"
+                              style={{ backgroundColor: offer.aestheticDna.primaryColor }}
+                            />
+                            <span className="truncate text-[14px] font-semibold text-[var(--md-sys-color-on-surface)] lg:text-[13px]">
+                              {offer.company}
+                            </span>
                           </span>
-                        </span>
-                        <span className="flex shrink-0 items-center gap-1.5">
-                          {offer.packageReady === false && tailoringIds.includes(offer.id) ? (
-                            <span className="text-[11px] font-medium text-[var(--md-sys-color-primary)]">
-                              生成中…
-                            </span>
-                          ) : (
-                            <span className="text-[11px] tabular-nums text-[var(--md-sys-color-on-surface-variant)]">
-                              {timeLabel}
-                            </span>
-                          )}
-                          <ChevronRight
-                            aria-hidden
-                            className="size-4 text-[var(--md-sys-color-on-surface-variant)]/60 lg:hidden"
-                          />
-                        </span>
+                          <span className="flex shrink-0 items-center gap-1.5">
+                            {offer.packageReady === false && tailoringIds.includes(offer.id) ? (
+                              <span className="text-[11px] font-medium text-[var(--md-sys-color-primary)]">
+                                生成中…
+                              </span>
+                            ) : (
+                              <span className="text-[11px] tabular-nums text-[var(--md-sys-color-on-surface-variant)]">
+                                {timeLabel}
+                              </span>
+                            )}
+                            <ChevronRight
+                              aria-hidden
+                              className="size-4 text-[var(--md-sys-color-on-surface-variant)]/60 lg:hidden"
+                            />
+                          </span>
+                        </div>
+                        <div className="mt-1 flex items-center justify-between gap-2 pl-4.5 lg:pl-7">
+                          <span className="truncate text-xs text-[var(--md-sys-color-on-surface-variant)] lg:text-[11px]">
+                            {offer.role}
+                          </span>
+                          <span className="shrink-0 text-[11px] text-[var(--md-sys-color-on-surface-variant)]">
+                            {offer.location || sourceLabel(offer)}
+                          </span>
+                        </div>
+                      </button>
+                      <div
+                        className="flex items-center justify-between gap-1.5 border-t border-[var(--md-sys-color-outline-variant)]/40 px-2.5 py-1.5"
+                        onClick={(e) => e.stopPropagation()}
+                      >
+                        <select
+                          ref={registerOfferControlRef(offer.id, "stage")}
+                          aria-label={`切换「${offer.company}」所在阶段`}
+                          value={offer.stage}
+                          onClick={(e) => e.stopPropagation()}
+                          onChange={(e) => {
+                            e.stopPropagation();
+                            const nextStage = e.target.value as OfferStage;
+                            if (nextStage === offer.stage) return;
+                            pendingFocusRef.current = {
+                              offerId: offer.id,
+                              preferred: "stage",
+                              fallbacks: ["card"],
+                            };
+                            void commitStageReorder(nextStage, offer.id, null);
+                          }}
+                          className="min-h-6 h-7 min-w-0 flex-1 rounded-lg border border-[var(--md-sys-color-outline-variant)]/70 bg-[var(--md-sys-color-surface-container-low)]/75 px-2 text-[11px] font-medium text-[var(--md-sys-color-on-surface-variant)] transition-colors hover:bg-[var(--md-sys-color-surface-container-low)] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--md-sys-color-primary)]"
+                        >
+                          {stageDisplayOrder.map((stId) => {
+                            const stageMeta = STAGES.find((s) => s.id === stId)!;
+                            return (
+                              <option key={stId} value={stId}>
+                                {stageMeta.label}
+                              </option>
+                            );
+                          })}
+                        </select>
+                        <div className="flex shrink-0 items-center gap-1">
+                          <button
+                            ref={registerOfferControlRef(offer.id, "up")}
+                            type="button"
+                            disabled={isFirst}
+                            aria-label={`上移「${offer.company}」`}
+                            title="上移"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              if (isFirst) return;
+                              pendingFocusRef.current = {
+                                offerId: offer.id,
+                                preferred: "up",
+                                fallbacks: ["down", "card"],
+                              };
+                              void commitStageReorder(
+                                offer.stage,
+                                offer.id,
+                                groupOffers[idx - 1].id,
+                              );
+                            }}
+                            className="inline-flex h-7 w-7 min-h-6 min-w-6 items-center justify-center rounded-lg border border-[var(--md-sys-color-outline-variant)]/70 bg-[var(--md-sys-color-surface-container-low)]/75 text-[var(--md-sys-color-on-surface-variant)] transition-colors hover:bg-[var(--md-sys-color-surface-container)] hover:text-[var(--md-sys-color-on-surface)] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--md-sys-color-primary)] disabled:cursor-not-allowed disabled:opacity-35"
+                          >
+                            <ArrowUp aria-hidden className="size-3.5" />
+                          </button>
+                          <button
+                            ref={registerOfferControlRef(offer.id, "down")}
+                            type="button"
+                            disabled={isLast}
+                            aria-label={`下移「${offer.company}」`}
+                            title="下移"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              if (isLast) return;
+                              pendingFocusRef.current = {
+                                offerId: offer.id,
+                                preferred: "down",
+                                fallbacks: ["up", "card"],
+                              };
+                              void commitStageReorder(
+                                offer.stage,
+                                offer.id,
+                                groupOffers[idx + 2]?.id ?? null,
+                              );
+                            }}
+                            className="inline-flex h-7 w-7 min-h-6 min-w-6 items-center justify-center rounded-lg border border-[var(--md-sys-color-outline-variant)]/70 bg-[var(--md-sys-color-surface-container-low)]/75 text-[var(--md-sys-color-on-surface-variant)] transition-colors hover:bg-[var(--md-sys-color-surface-container)] hover:text-[var(--md-sys-color-on-surface)] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--md-sys-color-primary)] disabled:cursor-not-allowed disabled:opacity-35"
+                          >
+                            <ArrowDown aria-hidden className="size-3.5" />
+                          </button>
+                        </div>
                       </div>
-                      <div className="mt-1 flex items-center justify-between gap-2 pl-4.5 lg:pl-7">
-                        <span className="truncate text-xs text-[var(--md-sys-color-on-surface-variant)] lg:text-[11px]">
-                          {offer.role}
-                        </span>
-                        <span className="shrink-0 text-[11px] text-[var(--md-sys-color-on-surface-variant)]">
-                          {offer.location || sourceLabel(offer)}
-                        </span>
-                      </div>
-                    </button>
+                    </div>
                   </div>
                 );
               };
 
               return (
                 <div className="space-y-2.5">
+                  <div
+                    role="status"
+                    aria-live="polite"
+                    aria-atomic="true"
+                    className="sr-only"
+                  >
+                    {reorderAnnouncement}
+                  </div>
                   {stageDisplayOrder.map((stageId) => {
                     const meta = STAGES.find((s) => s.id === stageId)!;
                     const groupOffers = sortOffersByOrderAndTime(
@@ -769,11 +916,13 @@ export function OfferHuntWorkspace({
                             <span className="tabular-nums opacity-70">({groupOffers.length})</span>
                           </span>
                           {groupOffers.length > 1 && (
-                            <span className="hidden text-[10px] opacity-55 lg:inline">可拖动排序</span>
+                            <span className="text-[10px] opacity-55">支持按钮或拖动排序</span>
                           )}
                         </summary>
                         <div className="mt-1.5 space-y-2 lg:space-y-1.5">
-                          {groupOffers.map(renderOfferCard)}
+                          {groupOffers.map((offer, idx) =>
+                            renderOfferCard(offer, idx, groupOffers),
+                          )}
                           {groupOffers.length === 0 && isStageTarget && (
                             <div className="rounded-xl border border-dashed border-[var(--md-sys-color-primary)]/50 py-3 text-center text-[11px] text-[var(--md-sys-color-primary)]">
                               拖到这里移入「{meta.label}」
