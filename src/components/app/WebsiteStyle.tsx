@@ -3,7 +3,12 @@
 import { useId, useState } from "react";
 import { ChevronDown, PanelsTopLeft } from "lucide-react";
 import { FormField } from "@/components/ui/FormField";
-import type { OfferHuntDatabase, StoredOfferRecord } from "@/lib/storage/db";
+import type { StoredOfferRecord } from "@/lib/storage/db";
+import {
+  applyStoreMutation,
+  type StoreMutationResult,
+  type StoreUpdater,
+} from "@/lib/store-mutations";
 import { applyMaterialDynamicSeed } from "@/components/material/MaterialProvider";
 
 export function WebsiteStyle({
@@ -13,7 +18,7 @@ export function WebsiteStyle({
 }: {
   offer: StoredOfferRecord;
   websiteCaptureSupported?: boolean;
-  onStoreUpdated: (store: OfferHuntDatabase) => void;
+  onStoreUpdated: StoreUpdater;
 }) {
   const dna = offer.aestheticDna;
   const design = dna.website;
@@ -119,15 +124,15 @@ export function WebsiteStyle({
                 headers: { "Content-Type": "application/json" },
                 body: JSON.stringify({ id: offer.id, url: url.trim() }),
               });
-              const data = await res.json();
+              const data = (await res.json()) as StoreMutationResult & { error?: string };
               if (!res.ok) {
-                setError(data.error);
+                setError(data.error || "官网风格提取失败。");
                 return;
               }
-              onStoreUpdated(data);
-              const current = (data as OfferHuntDatabase).offers.find((item) => item.id === offer.id);
-              if (current && form.isConnected)
-                applyMaterialDynamicSeed(current.aestheticDna.primaryColor);
+              onStoreUpdated((prev) => applyStoreMutation(prev, data));
+              if (data.patch.action === "upsert_offer" && form.isConnected) {
+                applyMaterialDynamicSeed(data.patch.offer.aestheticDna.primaryColor);
+              }
               setApplied(true);
             } catch {
               setError("官网分析请求中断，请稍后重试。");
