@@ -69,6 +69,7 @@ function normalizeCompanyName(name: string): string {
 
 async function inspectWebsiteWithTimeout(
   url: string,
+  signal?: AbortSignal,
   timeoutMs = WEBSITE_STYLING_TIMEOUT_MS,
 ): Promise<{ dna: ReturnType<typeof neutralAesthetic>; customCss: string | null }> {
   const fallback = () => ({
@@ -78,7 +79,7 @@ async function inspectWebsiteWithTimeout(
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     return await Promise.race([
-      inspectEmployerWebsiteWithCss(url, { generateCss: true }).catch(fallback),
+      inspectEmployerWebsiteWithCss(url, { generateCss: true, signal }).catch(fallback),
       new Promise<{ dna: ReturnType<typeof neutralAesthetic>; customCss: string | null }>(
         (resolve) => {
           timer = setTimeout(() => resolve(fallback()), timeoutMs);
@@ -252,7 +253,7 @@ export async function POST(req: Request) {
   }
 
   const visualResult = candidateCompanyUrl
-    ? await inspectWebsiteWithTimeout(candidateCompanyUrl)
+    ? await inspectWebsiteWithTimeout(candidateCompanyUrl, req.signal)
     : {
         dna: neutralAesthetic(jdUrl || "", "未识别到公司官网，可手动输入官网 URL 读取视觉风格"),
         customCss: null as string | null,

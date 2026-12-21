@@ -38,7 +38,7 @@ export async function POST(req: Request) {
   let dna;
   let customCss: string | null = null;
   try {
-    const inspected = await inspectEmployerWebsiteWithCss(url, { generateCss: true });
+    const inspected = await inspectEmployerWebsiteWithCss(url, { generateCss: true, signal: req.signal });
     dna = inspected.dna;
     customCss = inspected.customCss;
   } catch (error) {

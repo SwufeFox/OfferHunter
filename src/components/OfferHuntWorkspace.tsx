@@ -438,9 +438,22 @@ export function OfferHuntWorkspace({
 
   async function handleTailorAllParallel() {
     if (!isUltra) return;
-    const unready = store.offers.filter((o) => o.packageReady === false);
+    const unready = store.offers.filter(
+      (o) => o.packageReady === false && !tailoringIds.includes(o.id),
+    );
     if (unready.length === 0) return;
-    await Promise.all(unready.map((o) => handleTailorOffer(o.id)));
+    const maxConcurrency = 2;
+    const queue = [...unready];
+    const workerCount = Math.min(maxConcurrency, queue.length);
+    await Promise.all(
+      Array.from({ length: workerCount }, async () => {
+        while (queue.length > 0) {
+          const next = queue.shift();
+          if (!next) break;
+          await handleTailorOffer(next.id);
+        }
+      }),
+    );
   }
 
   const offers: StoredOfferRecord[] = store.offers;

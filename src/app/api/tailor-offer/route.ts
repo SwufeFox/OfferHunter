@@ -114,26 +114,38 @@ export async function POST(req: Request) {
 
       const visual =
         resolvedUrl && !target!.aestheticDna.liveInspected
-          ? await Promise.race([
-              inspectEmployerWebsiteWithCss(resolvedUrl, { generateCss: true }).catch(() => ({
-                dna: neutralAesthetic(resolvedUrl, "使用标准清爽排版"),
-                customCss: null as string | null,
-              })),
-              new Promise<{ dna: ReturnType<typeof neutralAesthetic>; customCss: string | null }>((resolve) =>
-                setTimeout(
-                  () =>
-                    resolve({
-                      dna: neutralAesthetic(resolvedUrl, "使用标准清爽排版"),
-                      customCss: null,
-                    }),
-                  10_000,
-                ),
-              ),
-            ])
+          ? await (async () => {
+              const visualController = new AbortController();
+              const onReqAbort = () => visualController.abort(req.signal.reason);
+              if (req.signal.aborted) {
+                visualController.abort(req.signal.reason);
+              } else {
+                req.signal.addEventListener("abort", onReqAbort, { once: true });
+              }
+              const timeoutId = setTimeout(
+                () => visualController.abort(new Error("Website inspection timed out")),
+                10_000,
+              );
+              try {
+                return await inspectEmployerWebsiteWithCss(resolvedUrl, {
+                  generateCss: true,
+                  signal: visualController.signal,
+                });
+              } catch {
+                return {
+                  dna: neutralAesthetic(resolvedUrl, "使用标准清爽排版"),
+                  customCss: null as string | null,
+                };
+              } finally {
+                clearTimeout(timeoutId);
+                req.signal.removeEventListener("abort", onReqAbort);
+              }
+            })()
           : target!.aestheticDna.website?.thumbnail
             ? await generateWebsiteMatchedCss({
                 dna: target!.aestheticDna,
                 imageDataUrls: [target!.aestheticDna.website.thumbnail],
+                signal: req.signal,
               })
                 .then((customCss) => ({ dna: target!.aestheticDna, customCss }))
                 .catch(() => ({ dna: target!.aestheticDna, customCss: null as string | null }))
