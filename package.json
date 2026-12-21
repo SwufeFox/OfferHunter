@@ -13,10 +13,10 @@
     "cf:agent:deploy": "npm --prefix workers/agent run deploy",
     "cf:agent:typecheck": "npm --prefix workers/agent run typecheck",
     "lint": "next lint",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "audit:bundle": "node scripts/bundle-audit.mjs"
   },
   "dependencies": {
-    "@appica/ui-react": "^1.6.0",
     "@earendil-works/pi-agent-core": "^1.8.0",
     "@earendil-works/pi-ai": "^1.8.0",
     "@material/material-color-utilities": "^0.4.0",
