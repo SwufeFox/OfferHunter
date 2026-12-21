@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { MaterialVaultPanel } from "@/components/app/MaterialVaultPanel";
 import { TactileStepSlider, type StepSliderOption } from "@/components/ui/TactileStepSlider";
 import {
@@ -372,6 +372,8 @@ export function ProfileMentorView({
   const quickFileRef = useRef<HTMLInputElement>(null);
   const conversation = useRef<HTMLDivElement>(null);
   const abortRef = useRef<AbortController | null>(null);
+  const toneTriggerRef = useRef<HTMLButtonElement>(null);
+  const tonePopoverId = useId();
 
   const { profile, materials, dialog } = store;
   const enabledMatCount = materials.filter((m) => m.enabled).length;
@@ -385,8 +387,20 @@ export function ProfileMentorView({
         setTonePopoverOpen(false);
       }
     }
+    function handleKeyDown(e: KeyboardEvent) {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        setTonePopoverOpen(false);
+        toneTriggerRef.current?.focus();
+      }
+    }
     window.addEventListener("mousedown", handleOutsideClick);
-    return () => window.removeEventListener("mousedown", handleOutsideClick);
+    window.addEventListener("keydown", handleKeyDown);
+    return () => {
+      window.removeEventListener("mousedown", handleOutsideClick);
+      window.removeEventListener("keydown", handleKeyDown);
+    };
   }, [tonePopoverOpen]);
 
   useEffect(() => {
@@ -1163,22 +1177,12 @@ export function ProfileMentorView({
                   </button>
                 )}
                 <div ref={tonePopoverRef} className="relative ml-auto">
-                  {tonePopoverOpen && (
-                    <div className="absolute bottom-full right-0 z-30 mb-2.5 w-[min(17.5rem,calc(100vw-2rem))] rounded-2xl border border-[var(--md-sys-color-outline-variant)]/80 bg-white p-4 shadow-xl sm:w-64 sm:p-3.5">
-                      <TactileStepSlider
-                        label="面试官风格"
-                        options={MENTOR_TONES}
-                        value={tone}
-                        disabled={busy}
-                        onChange={setTone}
-                        compact
-                      />
-                    </div>
-                  )}
                   <button
+                    ref={toneTriggerRef}
                     type="button"
                     disabled={busy}
                     aria-expanded={tonePopoverOpen}
+                    aria-controls={tonePopoverId}
                     onClick={() => setTonePopoverOpen((v) => !v)}
                     className="inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-1.5 text-xs font-medium text-[var(--md-sys-color-on-surface-variant)] transition-colors hover:bg-[var(--md-sys-color-surface-container-low)] hover:text-[var(--md-sys-color-on-surface)] disabled:opacity-50 sm:px-2.5"
                   >
@@ -1192,6 +1196,21 @@ export function ProfileMentorView({
                       className={`transition-transform ${tonePopoverOpen ? "rotate-180" : ""}`}
                     />
                   </button>
+                  {tonePopoverOpen && (
+                    <div
+                      id={tonePopoverId}
+                      className="absolute bottom-full right-0 z-30 mb-2.5 w-[min(17.5rem,calc(100vw-2rem))] rounded-2xl border border-[var(--md-sys-color-outline-variant)]/80 bg-white p-4 shadow-xl sm:w-64 sm:p-3.5"
+                    >
+                      <TactileStepSlider
+                        label="面试官风格"
+                        options={MENTOR_TONES}
+                        value={tone}
+                        disabled={busy}
+                        onChange={setTone}
+                        compact
+                      />
+                    </div>
+                  )}
                 </div>
                 <button
                   type="submit"

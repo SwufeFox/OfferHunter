@@ -208,6 +208,26 @@ export function OfferHuntWorkspace({
   const autoTriggeredRef = useRef(false);
   const abortRef = useRef<AbortController | null>(null);
   const iframeRef = useRef<HTMLIFrameElement>(null);
+  const mobileBackButtonRef = useRef<HTMLButtonElement | null>(null);
+  const offerCardRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
+  const prevMobileDetailOpenRef = useRef(mobileDetailOpen);
+
+  useEffect(() => {
+    if (prevMobileDetailOpenRef.current === mobileDetailOpen) return;
+    prevMobileDetailOpenRef.current = mobileDetailOpen;
+
+    if (mobileDetailOpen) {
+      const backBtn = mobileBackButtonRef.current;
+      if (backBtn && backBtn.offsetParent !== null) {
+        backBtn.focus();
+      }
+    } else if (selectedOfferId) {
+      const cardBtn = offerCardRefs.current.get(selectedOfferId);
+      if (cardBtn && cardBtn.offsetParent !== null) {
+        cardBtn.focus();
+      }
+    }
+  }, [mobileDetailOpen, selectedOfferId]);
 
   const hasData = Boolean(
     store.profile.name ||
@@ -666,6 +686,13 @@ export function OfferHuntWorkspace({
                       <div className="mb-1 h-0.5 rounded-full bg-[var(--md-sys-color-primary)]" />
                     )}
                     <button
+                      ref={(el) => {
+                        if (el) {
+                          offerCardRefs.current.set(offer.id, el);
+                        } else {
+                          offerCardRefs.current.delete(offer.id);
+                        }
+                      }}
                       aria-pressed={active}
                       type="button"
                       onClick={() => {
@@ -796,6 +823,7 @@ export function OfferHuntWorkspace({
             >
               <div className="mb-3 flex items-center gap-2 border-b border-[var(--md-sys-color-outline-variant)]/50 pb-2.5 lg:hidden">
                 <button
+                  ref={mobileBackButtonRef}
                   type="button"
                   onClick={() => setMobileDetailOpen(false)}
                   className="-ml-1 inline-flex items-center gap-1 rounded-full px-2.5 py-1.5 text-xs font-medium text-[var(--md-sys-color-on-surface)] active:bg-[var(--md-sys-color-surface-container)]"
