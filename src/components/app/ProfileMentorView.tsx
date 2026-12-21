@@ -334,6 +334,8 @@ export function ProfileMentorView({
   const touchStartRef = useRef<{ x: number; y: number; t: number; ignored: boolean } | null>(null);
   const openingQuestionTrackedRef = useRef(false);
   const conversationStartedRef = useRef(false);
+  const prevMaterialsCountRef = useRef(store.materials.length);
+  const pendingAutoAnalyzeRef = useRef(false);
   const [instantStarter, setInstantStarter] = useState<QuickStartPrompt | null>(null);
   const [answeringQuestion, setAnsweringQuestion] = useState<string | null>(null);
   const [activeRelatedOffer, setActiveRelatedOffer] = useState<{
@@ -473,7 +475,11 @@ export function ProfileMentorView({
         setError(warnings.join("；"));
       }
       setLeftTab("materials");
-      setShowReview(false);
+      if (materials.length === 0) {
+        setShowReview(true);
+      } else {
+        setShowReview(false);
+      }
     } catch {
       setError("上传失败，请检查网络后重试。");
     } finally {
@@ -593,6 +599,22 @@ export function ProfileMentorView({
       setRunning(false);
     }
   }
+
+  const runMentorRef = useRef(runMentor);
+  runMentorRef.current = runMentor;
+
+  useEffect(() => {
+    const prevCount = prevMaterialsCountRef.current;
+    prevMaterialsCountRef.current = materials.length;
+    if (prevCount === 0 && materials.length > 0) {
+      pendingAutoAnalyzeRef.current = true;
+    }
+    if (pendingAutoAnalyzeRef.current && enabledMatCount > 0 && !uploading && !running) {
+      pendingAutoAnalyzeRef.current = false;
+      setShowReview(true);
+      void runMentorRef.current({ customMessage: "" });
+    }
+  }, [materials.length, enabledMatCount, uploading, running]);
 
   const recentChat = dialog.slice(-8);
   const isFirstVisitOnboarding =
