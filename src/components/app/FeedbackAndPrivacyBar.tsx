@@ -122,7 +122,7 @@ export function FeedbackAndPrivacyBar({ currentView }: FeedbackAndPrivacyBarProp
                   placeholder="欢迎吐槽具体问题、卡顿环节，或希望增加的功能（选填，最多 500 字）"
                   value={comment}
                   onChange={(e) => setComment(e.target.value)}
-                  className="w-full resize-none rounded-xl border border-[var(--md-sys-color-outline-variant)] p-3 text-sm outline-none focus:border-[var(--md-sys-color-primary)]"
+                  className="w-full resize-none rounded-xl border border-[var(--app-color-input-border)] p-3 text-sm placeholder:text-[var(--app-color-text-muted)] outline-none focus:border-[var(--app-color-input-border-focus)] focus:ring-1 focus:ring-[var(--app-color-input-border-focus)]"
                 />
 
                 <div className="flex justify-end gap-2">

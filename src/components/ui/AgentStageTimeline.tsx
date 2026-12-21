@@ -113,7 +113,7 @@ export function AgentStageTimeline({
                     ? "font-medium text-[var(--md-sys-color-primary)]"
                     : isDone
                       ? "text-[var(--md-sys-color-on-surface)]"
-                      : "text-[var(--md-sys-color-on-surface-variant)]/60"
+                      : "text-[var(--app-color-text-muted)]"
                 }`}
               >
                 {isDone && <Check className="size-3 shrink-0 text-[var(--md-sys-color-primary)]" />}

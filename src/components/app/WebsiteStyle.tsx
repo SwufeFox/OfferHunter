@@ -146,7 +146,7 @@ export function WebsiteStyle({
               setUrl(e.target.value);
               setApplied(false);
             }}
-            className="min-w-0 flex-1 basis-56 rounded-xl bg-white px-3 py-2.5"
+            className="min-w-0 flex-1 basis-56 rounded-xl border border-[var(--app-color-input-border)] bg-white px-3 py-2.5 placeholder:text-[var(--app-color-text-muted)] outline-none focus:border-[var(--app-color-input-border-focus)] focus:ring-1 focus:ring-[var(--app-color-input-border-focus)]"
           />
           <button
             type="submit"

@@ -29,6 +29,12 @@
   --md-sys-color-error: #b3261e;
   --md-sys-color-error-container: #fce8e6;
 
+  /* WCAG 2.2 AA semantic contrast tokens (4.5:1+ text/icons, 3:1+ input boundaries on light surfaces) */
+  --app-color-text-muted: #50525a;
+  --app-color-icon-muted: #50525a;
+  --app-color-input-border: #686a73;
+  --app-color-input-border-focus: #0b57d0;
+
   /* Official @material/web typography & component tokens */
   --md-ref-typeface-brand: var(--font-m3-brand), "PingFang SC", "Noto Sans SC", system-ui, sans-serif;
   --md-ref-typeface-plain: var(--font-m3-brand), "PingFang SC", "Noto Sans SC", system-ui, sans-serif;

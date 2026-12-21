@@ -706,7 +706,7 @@ export function OfferHuntWorkspace({
                           )}
                           <ChevronRight
                             aria-hidden
-                            className="size-4 text-[var(--md-sys-color-on-surface-variant)]/60 lg:hidden"
+                            className="size-4 text-[var(--app-color-icon-muted)] lg:hidden"
                           />
                         </span>
                       </div>
@@ -766,10 +766,10 @@ export function OfferHuntWorkspace({
                             />
                             <span aria-hidden>{meta.emoji}</span>
                             <span>{meta.label}</span>
-                            <span className="tabular-nums opacity-70">({groupOffers.length})</span>
+                            <span className="tabular-nums text-[var(--app-color-text-muted)]">({groupOffers.length})</span>
                           </span>
                           {groupOffers.length > 1 && (
-                            <span className="hidden text-[10px] opacity-55 lg:inline">可拖动排序</span>
+                            <span className="hidden text-[10px] text-[var(--app-color-text-muted)] lg:inline">可拖动排序</span>
                           )}
                         </summary>
                         <div className="mt-1.5 space-y-2 lg:space-y-1.5">
@@ -1315,7 +1315,7 @@ export function OfferHuntWorkspace({
                     onBlur={(e) => onUpdateOffer(selectedOffer.id, { notes: e.target.value })}
                     aria-label="跟进备注"
                     placeholder="跟进备注（如 HR 联系方式、一面时间）…"
-                    className="w-full rounded-full bg-[var(--md-sys-color-surface-container-low)] px-4 py-2.5 text-xs text-[var(--md-sys-color-on-surface)] placeholder:text-[var(--md-sys-color-on-surface-variant)]/65 focus:ring-1.5 focus:ring-[var(--md-sys-color-primary)] focus:outline-none"
+                    className="w-full rounded-full border border-[var(--app-color-input-border)] bg-[var(--md-sys-color-surface-container-low)] px-4 py-2.5 text-xs text-[var(--md-sys-color-on-surface)] placeholder:text-[var(--app-color-text-muted)] focus:border-[var(--app-color-input-border-focus)] focus:ring-1 focus:ring-[var(--app-color-input-border-focus)] focus:outline-none"
                   />
                 </div>
               ) : detailTab === "email" ? (

@@ -112,7 +112,7 @@ export function InviteGateModal({ onUnlocked }: { onUnlocked: () => void }) {
                 value={code}
                 onChange={(e) => setCode(e.target.value)}
                 disabled={submitting}
-                className="w-full rounded-xl border border-[var(--md-sys-color-outline-variant)] bg-[var(--md-sys-color-surface-container-lowest)] px-4 py-3 text-sm outline-none focus:border-[var(--md-sys-color-primary)]"
+                className="w-full rounded-xl border border-[var(--app-color-input-border)] bg-[var(--md-sys-color-surface-container-lowest)] px-4 py-3 text-sm placeholder:text-[var(--app-color-text-muted)] outline-none focus:border-[var(--app-color-input-border-focus)] focus:ring-1 focus:ring-[var(--app-color-input-border-focus)]"
               />
               {error && (
                 <p role="alert" className="text-xs text-[var(--md-sys-color-error)]">
@@ -139,7 +139,7 @@ export function InviteGateModal({ onUnlocked }: { onUnlocked: () => void }) {
           className="flex flex-col justify-center gap-3 border-t border-[var(--md-sys-color-outline-variant)]/50 bg-[#f6f7fb] p-6 md:col-span-5 md:border-l md:border-t-0"
         >
           <div className="rounded-2xl border border-zinc-200/80 bg-white px-4 py-3 text-xs text-zinc-600 shadow-2xs">
-            <div className="text-[11px] font-medium text-zinc-400">你的口述</div>
+            <div className="text-[11px] font-medium text-[var(--app-color-text-muted)]">你的口述</div>
             <p className="mt-1 leading-relaxed text-zinc-800">
               “只做过一个课程 AI 问答项目，不太知道怎么写进简历……”
             </p>
