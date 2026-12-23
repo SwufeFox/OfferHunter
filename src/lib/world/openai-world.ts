@@ -13,6 +13,7 @@ import type {
   ToolResult,
   World,
 } from "@/lib/agent-loop-dsl/dsl";
+import { combineAbortSignal, getLlmTurnTimeoutMs } from "@/lib/abort-signal";
 import { textOf } from "@/lib/agent-loop-dsl/dsl";
 import { buildLlmHeaders, type BasePrefixMessage } from "@/lib/llm-session";
 import { recordBetaTokenUsage, type LlmUsagePayload } from "@/lib/security/beta-budget";
@@ -40,6 +41,8 @@ export interface OpenAIWorldOptions {
   basePrefix?: BasePrefixMessage[];
   /** Stable per-workspace session ID for OpenCode Go routing & KV-cache stickiness. */
   sessionId?: string;
+  /** Optional per-turn server-side LLM timeout in milliseconds. */
+  turnTimeoutMs?: number;
 }
 
 interface OpenAIChatMessage {
@@ -159,11 +162,13 @@ export function createOpenAIWorld(opts: OpenAIWorldOptions): World {
         }));
       }
 
+      signal?.throwIfAborted();
+      const timeoutMs = opts.turnTimeoutMs ?? getLlmTurnTimeoutMs();
       const res = await fetch(endpoint, {
         method: "POST",
         headers: buildLlmHeaders(opts.apiKey, opts.sessionId),
         body: JSON.stringify(body),
-        signal,
+        signal: combineAbortSignal(timeoutMs, signal),
       });
 
       const elapsed = Date.now() - started;
@@ -256,6 +261,7 @@ export function createOpenAIWorld(opts: OpenAIWorldOptions): World {
         };
       }
       try {
+        signal?.throwIfAborted();
         const result = await registered.execute(call.arguments ?? {}, ctx, signal);
         const tr: ToolResult = {
           role: "toolResult",
@@ -269,6 +275,7 @@ export function createOpenAIWorld(opts: OpenAIWorldOptions): World {
         };
         return tr;
       } catch (err) {
+        if (signal?.aborted) throw err;
         const msg = err instanceof Error ? err.message : String(err);
         return {
           role: "toolResult",

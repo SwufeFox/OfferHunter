@@ -1,3 +1,4 @@
+import { createRouteAbortController, isTimeoutError } from "@/lib/abort-signal";
 import { guard, type Event } from "@/lib/agent-loop-dsl/dsl";
 import {
   buildCandidateBasePrefix,
@@ -11,6 +12,7 @@ import {
   type OfferHuntState,
 } from "@/lib/programs/offer-hunter";
 import { guardApiRequest } from "@/lib/security/access";
+import { acquireRunSlot, buildRunSlotBusyResponse } from "@/lib/security/rate-limit";
 import { readStore, updateStore } from "@/lib/storage/db";
 import { indexResumeSources, materialLimits } from "@/lib/resume-evidence";
 import { recordTelemetryEvent } from "@/lib/telemetry/events";
@@ -145,9 +147,19 @@ export async function POST(req: Request) {
     return new Response(JSON.stringify({ error: "服务端未配置模型密钥" }), { status: 500 });
   }
 
+  const releaseRunSlot = acquireRunSlot(wid);
+  if (!releaseRunSlot) {
+    return buildRunSlotBusyResponse(access.workspaceCookie);
+  }
+
+  const routeAbort = createRouteAbortController(req.signal);
   const encoder = new TextEncoder();
 
   const stream = new ReadableStream({
+    cancel() {
+      routeAbort.abort();
+      releaseRunSlot();
+    },
     async start(controller) {
       const send = (event: string, data: unknown) => {
         try {
@@ -200,6 +212,7 @@ export async function POST(req: Request) {
               baseUrl,
               model: modelId,
               pickLimit: 4,
+              signal: routeAbort.signal,
               onStep(badge, label, detail) {
                 send("trace", {
                   id: `cg-${badge}-${Date.now()}`,
@@ -216,6 +229,7 @@ export async function POST(req: Request) {
           }
 
           // Fallback when DEEPSEEK_API_KEY is unset or returned no usable postings
+          if (routeAbort.signal.aborted) return;
           if (picked.length === 0) {
             const primaryRes = await searchInternetOffers({
               query: searchQuery,
@@ -285,6 +299,7 @@ export async function POST(req: Request) {
             };
           });
 
+          if (routeAbort.signal.aborted) return;
           const updatedDb = await updateStore(wid, (draft) => {
             const freshOffers = discovered
               .filter((offer) => {
@@ -410,7 +425,13 @@ export async function POST(req: Request) {
           .filter(Boolean)
           .join("\n\n");
 
-        const result = await offerHunterProgram(taskPrompt, { io, window: contextWindow });
+        const result = await offerHunterProgram(taskPrompt, {
+          io,
+          window: contextWindow,
+          signal: routeAbort.signal,
+        });
+
+        if (routeAbort.signal.aborted) return;
 
         if (!state.report) {
           throw new Error("未完整输出定制方案，请重试。");
@@ -496,14 +517,22 @@ export async function POST(req: Request) {
           },
         });
       } catch (err) {
-        const message = err instanceof Error ? err.message : String(err);
-        void recordTelemetryEvent({
-          workspaceId: wid,
-          event: "hunt_error",
-          meta: { companyScale, durationMs: Date.now() - startedAt, message: message.slice(0, 100) },
-        });
-        send("error", { message });
+        if (!routeAbort.signal.aborted && !req.signal.aborted) {
+          const message = isTimeoutError(err)
+            ? "模型响应超时，请稍后重试。"
+            : err instanceof Error
+              ? err.message
+              : String(err);
+          void recordTelemetryEvent({
+            workspaceId: wid,
+            event: "hunt_error",
+            meta: { companyScale, durationMs: Date.now() - startedAt, message: message.slice(0, 100) },
+          });
+          send("error", { message });
+        }
       } finally {
+        routeAbort.cleanup();
+        releaseRunSlot();
         try {
           controller.close();
         } catch {

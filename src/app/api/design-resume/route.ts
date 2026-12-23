@@ -1,6 +1,14 @@
 import { NextResponse } from "next/server";
+import {
+  combineAbortSignal,
+  createRouteAbortController,
+  getLlmStreamTimeoutMs,
+  getLlmTurnTimeoutMs,
+  isTimeoutError,
+} from "@/lib/abort-signal";
 import { buildLlmHeaders } from "@/lib/llm-session";
 import { guardApiRequest, isWebsiteCaptureSupported } from "@/lib/security/access";
+import { acquireRunSlot, buildRunSlotBusyResponse } from "@/lib/security/rate-limit";
 import { recordBetaTokenUsage, type LlmUsagePayload } from "@/lib/security/beta-budget";
 import { hydrateAvatarHtml } from "@/lib/avatar-placeholder";
 import { buildResumeDocumentHtml, sanitizeResumeCss } from "@/lib/resume-html";
@@ -181,8 +189,18 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: "服务端未配置模型密钥。" }, { status: 500 });
   }
 
+  const releaseRunSlot = acquireRunSlot(wid);
+  if (!releaseRunSlot) {
+    return buildRunSlotBusyResponse(access.workspaceCookie);
+  }
+
+  const routeAbort = createRouteAbortController(req.signal);
   const encoder = new TextEncoder();
   const stream = new ReadableStream({
+    cancel() {
+      routeAbort.abort();
+      releaseRunSlot();
+    },
     async start(controller) {
       const send = (event: string, data: unknown) => {
         try {
@@ -198,9 +216,9 @@ export async function POST(req: Request) {
         if (refUrl && isWebsiteCaptureSupported()) {
           send("trace", { stage: `正在读取参考官网 ${new URL(refUrl).hostname}…` });
           try {
-            captured = await captureWebsite(refUrl, req.signal);
+            captured = await captureWebsite(refUrl, routeAbort.signal);
           } catch (err) {
-            if (req.signal.aborted) throw err;
+            if (routeAbort.signal.aborted) throw err;
             captured = null;
           }
         }
@@ -244,7 +262,7 @@ export async function POST(req: Request) {
 
         const upstream = await fetch(`${baseUrl}/chat/completions`, {
           method: "POST",
-          signal: req.signal,
+          signal: combineAbortSignal(getLlmStreamTimeoutMs(), routeAbort.signal),
           headers: buildLlmHeaders(apiKey, wid),
           body: JSON.stringify({
             model: captured ? visionModel : textModel,
@@ -319,7 +337,7 @@ export async function POST(req: Request) {
 
         // Visual Self-Inspection & Auto-Repair Loop: render the actual A4 HTML,
         // inspect DOM layout + screenshot with Vision model, and auto-fix any broken layout.
-        if (isWebsiteCaptureSupported() && !req.signal.aborted) {
+        if (isWebsiteCaptureSupported() && !routeAbort.signal.aborted) {
           send("trace", { stage: "正在渲染 A4 成品并视觉质检…" });
           const candidateHtml = hydrateAvatarHtml(
             buildResumeDocumentHtml(targetResume.markdown, {
@@ -329,8 +347,8 @@ export async function POST(req: Request) {
             }),
             db.profile.avatarUrl,
           );
-          const check = await renderResumeForVisualCheck(candidateHtml, req.signal);
-          if (check && !req.signal.aborted) {
+          const check = await renderResumeForVisualCheck(candidateHtml, routeAbort.signal);
+          if (check && !routeAbort.signal.aborted) {
             const diagLines = [
               `页面渲染高度：${check.diagnostics.pageHeightPx}px（标准 A4 单页约 1123px）`,
               check.diagnostics.horizontalOverflow ? "⚠️ 检测到水平溢出滚动条" : "水平宽度正常",
@@ -342,7 +360,7 @@ export async function POST(req: Request) {
             try {
               const reviewRes = await fetch(`${baseUrl}/chat/completions`, {
                 method: "POST",
-                signal: req.signal,
+                signal: combineAbortSignal(getLlmTurnTimeoutMs(), routeAbort.signal),
                 headers: buildLlmHeaders(apiKey, wid),
                 body: JSON.stringify({
                   model: visionModel,
@@ -396,11 +414,14 @@ export async function POST(req: Request) {
                   }
                 }
               }
-            } catch {
+            } catch (err) {
+              if (routeAbort.signal.aborted) throw err;
               // Keep initial cleanCss if visual review times out
             }
           }
         }
+
+        if (routeAbort.signal.aborted) return;
 
         const updated = await updateStore(wid, (draft) => {
           const rec = draft.generatedResumes.find((r) => r.id === resumeId);
@@ -461,8 +482,12 @@ export async function POST(req: Request) {
           designNote,
         });
       } catch (err) {
-        if (!req.signal.aborted) {
-          const message = err instanceof Error ? err.message : "视觉定制失败，请重试。";
+        if (!routeAbort.signal.aborted && !req.signal.aborted) {
+          const message = isTimeoutError(err)
+            ? "模型响应超时，请稍后重试。"
+            : err instanceof Error
+              ? err.message
+              : "视觉定制失败，请重试。";
           void recordTelemetryEvent({
             workspaceId: wid,
             event: "website_style_failed",
@@ -471,6 +496,8 @@ export async function POST(req: Request) {
           send("error", { message });
         }
       } finally {
+        routeAbort.cleanup();
+        releaseRunSlot();
         try {
           controller.close();
         } catch {

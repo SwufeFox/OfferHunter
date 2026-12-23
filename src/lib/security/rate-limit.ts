@@ -229,9 +229,28 @@ export function acquireRunSlot(workspaceId: string, ttlMs = 190_000): (() => voi
   }
   const expiresAt = now + ttlMs;
   store.activeRuns.set(workspaceId, expiresAt);
+  let released = false;
   return () => {
+    if (released) return;
+    released = true;
     if (store.activeRuns.get(workspaceId) === expiresAt) {
       store.activeRuns.delete(workspaceId);
     }
   };
+}
+
+export function buildRunSlotBusyResponse(workspaceCookie?: string | null): Response {
+  const headers = new Headers({
+    "Content-Type": "application/json; charset=utf-8",
+    "Cache-Control": "private, no-store",
+    "Retry-After": "5",
+  });
+  if (workspaceCookie) headers.append("Set-Cookie", workspaceCookie);
+  return new Response(
+    JSON.stringify({
+      error: "当前工作区已有正在执行的 AI 任务，请等待完成或取消后再试。",
+      code: "RUN_IN_PROGRESS",
+    }),
+    { status: 429, headers },
+  );
 }
