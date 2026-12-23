@@ -12,7 +12,7 @@ import {
 } from "./session";
 import { getAccountById, readAccountCookie, readEffectiveTier } from "./accounts";
 import { recordBetaAiCall } from "./beta-budget";
-import { checkRateLimits } from "./rate-limit";
+import { checkRateLimits, type RateLimitResult } from "./rate-limit";
 import { deriveSigningKey, safeEqual } from "./signing-secret";
 import { getDefaultTier, getTierConfig, type TierConfig, type UserTier } from "./tiers";
 
@@ -167,27 +167,24 @@ export function getAiIpCeilingLimits(tierConfig: TierConfig): {
   };
 }
 
+function isTierIndependentRateLimit(profile: RateLimitProfile | undefined): profile is "store" | "telemetry" {
+  return profile === "store" || profile === "telemetry";
+}
+
 export async function guardApiRequest(
   req: Request,
   options: { rateLimit?: RateLimitProfile; requireAuth?: boolean } = {},
 ): Promise<GuardResult | GuardError> {
   const acctCookie = readAccountCookie(req.headers);
-  const account = acctCookie ? await getAccountById(acctCookie.accountId) : null;
   const guestSession = resolveWorkspaceSession(req.headers);
-  const workspaceId = account?.workspaceId ?? guestSession.workspaceId;
-  const session: WorkspaceSession = account
-    ? { workspaceId: account.workspaceId, isNew: false }
-    : guestSession;
-  const tier: UserTier = account
-    ? account.tier
-    : acctCookie
-      ? getDefaultTier()
-      : await readEffectiveTier(req.headers);
-  const tierConfig = getTierConfig(tier);
   const ip = getClientIp(req.headers);
-  const workspaceCookie = buildWorkspaceCookieHeader(session, req.headers);
 
   if (options.requireAuth !== false && !isRequestAuthenticated(req.headers)) {
+    const account = acctCookie ? await getAccountById(acctCookie.accountId) : null;
+    const session: WorkspaceSession = account
+      ? { workspaceId: account.workspaceId, isNew: false }
+      : guestSession;
+    const workspaceCookie = buildWorkspaceCookieHeader(session, req.headers);
     const headers = new Headers({
       "Content-Type": "application/json; charset=utf-8",
       "Cache-Control": "private, no-store",
@@ -202,36 +199,88 @@ export async function guardApiRequest(
     };
   }
 
-  if (options.rateLimit) {
-    const cfg = getRateLimits(options.rateLimit, tierConfig);
-    const { shortKey, dailyKey } = getRateLimitKeys(options.rateLimit, {
+  let account = null;
+  let precomputedRateLimitResults: RateLimitResult[] | null = null;
+
+  if (acctCookie && isTierIndependentRateLimit(options.rateLimit)) {
+    const fixedCfg = getRateLimits(options.rateLimit, getTierConfig(getDefaultTier()));
+    const { shortKey } = getRateLimitKeys(options.rateLimit, {
       ip,
-      accountId: account?.id ?? null,
+      accountId: acctCookie.accountId,
     });
-    const checks = [{ key: shortKey, limit: cfg.shortLimit, windowMs: cfg.shortWindowMs }];
-    const dailyIndex = cfg.dailyLimit ? checks.length : -1;
-    if (cfg.dailyLimit) {
-      checks.push({ key: dailyKey, limit: cfg.dailyLimit, windowMs: 24 * 60 * 60 * 1000 });
+    const [resolvedAccount, speculativeResults] = await Promise.all([
+      getAccountById(acctCookie.accountId),
+      checkRateLimits([
+        { key: shortKey, limit: fixedCfg.shortLimit, windowMs: fixedCfg.shortWindowMs },
+      ]),
+    ]);
+    account = resolvedAccount;
+    if (account) {
+      precomputedRateLimitResults = speculativeResults;
+    } else {
+      const guestKeys = getRateLimitKeys(options.rateLimit, { ip, accountId: null });
+      precomputedRateLimitResults = await checkRateLimits([
+        {
+          key: guestKeys.shortKey,
+          limit: fixedCfg.shortLimit,
+          windowMs: fixedCfg.shortWindowMs,
+        },
+      ]);
     }
+  } else {
+    account = acctCookie ? await getAccountById(acctCookie.accountId) : null;
+  }
+
+  const workspaceId = account?.workspaceId ?? guestSession.workspaceId;
+  const session: WorkspaceSession = account
+    ? { workspaceId: account.workspaceId, isNew: false }
+    : guestSession;
+  const tier: UserTier = account
+    ? account.tier
+    : acctCookie
+      ? getDefaultTier()
+      : await readEffectiveTier(req.headers);
+  const tierConfig = getTierConfig(tier);
+  const workspaceCookie = buildWorkspaceCookieHeader(session, req.headers);
+
+  if (options.rateLimit) {
+    let results: RateLimitResult[];
+    let dailyIndex = -1;
     let ipShortIndex = -1;
     let ipDailyIndex = -1;
-    if (options.rateLimit === "ai") {
-      const ipCeiling = getAiIpCeilingLimits(tierConfig);
-      ipShortIndex = checks.length;
-      checks.push({
-        key: `ai:ip-ceiling:short:${ip}`,
-        limit: ipCeiling.shortLimit,
-        windowMs: cfg.shortWindowMs,
+
+    if (precomputedRateLimitResults) {
+      results = precomputedRateLimitResults;
+    } else {
+      const cfg = getRateLimits(options.rateLimit, tierConfig);
+      const { shortKey, dailyKey } = getRateLimitKeys(options.rateLimit, {
+        ip,
+        accountId: account?.id ?? null,
       });
-      ipDailyIndex = checks.length;
-      checks.push({
-        key: `ai:ip-ceiling:day:${ip}`,
-        limit: ipCeiling.dailyLimit,
-        windowMs: 24 * 60 * 60 * 1000,
-      });
+      const checks = [{ key: shortKey, limit: cfg.shortLimit, windowMs: cfg.shortWindowMs }];
+      dailyIndex = cfg.dailyLimit ? checks.length : -1;
+      if (cfg.dailyLimit) {
+        checks.push({ key: dailyKey, limit: cfg.dailyLimit, windowMs: 24 * 60 * 60 * 1000 });
+      }
+      if (options.rateLimit === "ai") {
+        const ipCeiling = getAiIpCeilingLimits(tierConfig);
+        ipShortIndex = checks.length;
+        checks.push({
+          key: `ai:ip-ceiling:short:${ip}`,
+          limit: ipCeiling.shortLimit,
+          windowMs: cfg.shortWindowMs,
+        });
+        ipDailyIndex = checks.length;
+        checks.push({
+          key: `ai:ip-ceiling:day:${ip}`,
+          limit: ipCeiling.dailyLimit,
+          windowMs: 24 * 60 * 60 * 1000,
+        });
+      }
+
+      results = await checkRateLimits(checks);
     }
 
-    const results = await checkRateLimits(checks);
     const shortCheck = results[0];
     const dailyCheck = dailyIndex >= 0 ? results[dailyIndex] : undefined;
     const ipShortCheck = ipShortIndex >= 0 ? results[ipShortIndex] : undefined;
