@@ -109,6 +109,16 @@ const STAGE_DISPLAY_ORDER: readonly OfferStage[] = [
   "saved",
 ];
 
+export const HUNT_STOPPED_ANNOUNCEMENT = "已停止岗位搜索";
+
+export function formatHuntCompletionAnnouncement(discoveredCount: number): string {
+  const count = Number.isFinite(discoveredCount) ? Math.max(0, Math.floor(discoveredCount)) : 0;
+  if (count > 0) {
+    return `岗位搜索已完成，共发现 ${count} 个匹配机会`;
+  }
+  return "岗位搜索已完成，未找到匹配岗位";
+}
+
 export function sortOffersByOrderAndTime<T extends StoredOfferRecord>(list: readonly T[]): T[] {
   return [...list].sort((a, b) => {
     const aHasOrder = typeof a.sortOrder === "number";
@@ -457,9 +467,13 @@ export const OfferHuntWorkspace = memo(function OfferHuntWorkspace({
   );
 
   const handleStopHunt = useCallback(() => {
+    const hadActiveController = streams.has("hunt");
     streams.abort("hunt");
+    if (hadActiveController) {
+      announcePolite(HUNT_STOPPED_ANNOUNCEMENT);
+    }
     trackEvent("hunt_aborted");
-  }, [streams]);
+  }, [streams, announcePolite]);
 
   const handleToggleImportJd = useCallback(() => {
     setImportJdOpen((v) => !v);
@@ -490,6 +504,7 @@ export const OfferHuntWorkspace = memo(function OfferHuntWorkspace({
             },
             onResult(data) {
               if (controller.signal.aborted) return;
+              let fallbackCount = 0;
               if (data.patch && typeof data.updatedAt === "number") {
                 const result: StoreMutationResult = {
                   patch: data.patch,
@@ -505,6 +520,7 @@ export const OfferHuntWorkspace = memo(function OfferHuntWorkspace({
                 const sessionOffers = nextSessionId
                   ? nextOffers.filter((o) => o.searchSessionId === nextSessionId)
                   : nextOffers;
+                fallbackCount = sessionOffers.length;
                 const first =
                   sessionOffers.find((o) => !o.isAlternate) ??
                   sessionOffers[0] ??
@@ -515,6 +531,8 @@ export const OfferHuntWorkspace = memo(function OfferHuntWorkspace({
                   applyMaterialDynamicSeed(first.aestheticDna.primaryColor);
                 }
               }
+              const discoveredCount = data.report?.discoveredOffers?.length ?? fallbackCount;
+              announcePolite(formatHuntCompletionAnnouncement(discoveredCount));
             },
             onError(msg) {
               if (controller.signal.aborted) return;
@@ -533,7 +551,7 @@ export const OfferHuntWorkspace = memo(function OfferHuntWorkspace({
         }
       }
     },
-    [hasData, running, onStoreUpdated, streams, store.offers],
+    [hasData, running, onStoreUpdated, streams, store.offers, announcePolite],
   );
 
   const handleSearchSubmit = useCallback(
