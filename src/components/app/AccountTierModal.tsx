@@ -3,6 +3,7 @@
 import { useId, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import { Check, Copy, Crown, KeyRound, LogOut, Sparkles, Users, X, Zap } from "lucide-react";
+import { DeferredMotionConfig } from "@/components/app/DeferredMotionConfig";
 import type { AccountSnapshot } from "@/components/app/TierBadgeButton";
 import {
   TierUpgradeCeremony,
@@ -287,7 +288,7 @@ export function AccountTierModal({
   const tiers: UserTier[] = ["free", "pro", "ultra"];
 
   return (
-    <>
+    <DeferredMotionConfig>
       <AccessibleDialog
         open={open && Boolean(snapshot)}
         onClose={onClose}
@@ -296,18 +297,6 @@ export function AccountTierModal({
         busy={busy}
         backdropClassName="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-3 backdrop-blur-[3px] sm:p-5"
         panelClassName="max-h-[90dvh] w-full max-w-3xl overflow-y-auto rounded-[28px] border border-[var(--md-sys-color-outline-variant)]/80 bg-[var(--md-sys-color-surface)] p-5 shadow-2xl sm:p-7"
-        backdropMotionProps={{
-          initial: { opacity: 0 },
-          animate: { opacity: 1 },
-          exit: { opacity: 0 },
-          transition: { duration: 0.16 },
-        }}
-        panelMotionProps={{
-          initial: { opacity: 0, scale: 0.96, y: 10 },
-          animate: { opacity: 1, scale: 1, y: 0 },
-          exit: { opacity: 0, scale: 0.96, y: 8 },
-          transition: { type: "spring", stiffness: 420, damping: 30 },
-        }}
       >
         {({ titleId, descriptionId }) =>
           snapshot ? (
@@ -854,6 +843,6 @@ export function AccountTierModal({
           setCeremonyTier(null);
         }}
       />
-    </>
+    </DeferredMotionConfig>
   );
 }

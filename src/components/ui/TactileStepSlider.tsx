@@ -1,7 +1,6 @@
 "use client";
 
 import { useRef, useState } from "react";
-import { AnimatePresence, motion } from "framer-motion";
 import { useMotionPreference } from "@/components/app/MotionPreferenceProvider";
 
 export interface StepSliderOption<T extends string> {
@@ -97,20 +96,14 @@ export function TactileStepSlider<T extends string>({
             {label}
           </span>
         )}
-        <AnimatePresence mode="wait" initial={false}>
-          <motion.span
-            key={current.id}
-            initial={{ opacity: 0, y: 3 }}
-            animate={{ opacity: 1, y: 0 }}
-            exit={{ opacity: 0, y: -3 }}
-            transition={{ duration: 0.14 }}
-            className="ml-auto inline-flex items-center gap-1 font-semibold text-[#5b4ce6]"
-            title={current.hint}
-          >
-            {current.emoji && <span aria-hidden>{current.emoji}</span>}
-            <span>{current.label}</span>
-          </motion.span>
-        </AnimatePresence>
+        <span
+          key={current.id}
+          className="slider-label-enter ml-auto inline-flex items-center gap-1 font-semibold text-[#5b4ce6]"
+          title={current.hint}
+        >
+          {current.emoji && <span aria-hidden>{current.emoji}</span>}
+          <span>{current.label}</span>
+        </span>
       </div>
 
       {/* Thick starlight pill track with 44px mobile touch hit zone */}
@@ -174,61 +167,41 @@ export function TactileStepSlider<T extends string>({
             })}
 
           {/* Luminous blue -> indigo -> violet gradient fill */}
-          <motion.div
-            className="relative h-full overflow-hidden rounded-full"
+          <div
+            className="slider-fill-transition relative h-full overflow-hidden rounded-full"
+            data-dragging={dragging ? "true" : undefined}
             style={{
+              width: `${visualPct}%`,
               background: "linear-gradient(90deg, #1d4ed8 0%, #5b6cf9 48%, #a855f7 100%)",
             }}
-            animate={{ width: `${visualPct}%` }}
-            transition={
-              dragging
-                ? { duration: 0.03, ease: "linear" }
-                : { type: "spring", stiffness: 460, damping: 32 }
-            }
           >
             {/* Twinkling stardust particles */}
-            {STARDUST.map((star, i) =>
-              reducedMotion ? (
-                <span
-                  key={i}
-                  aria-hidden
-                  style={{
-                    left: star.left,
-                    top: star.top,
-                    width: star.size,
-                    height: star.size,
-                    opacity: 0.65,
-                  }}
-                  className="pointer-events-none absolute rounded-full bg-white shadow-[0_0_4px_rgba(255,255,255,0.9)]"
-                />
-              ) : (
-                <motion.span
-                  key={i}
-                  aria-hidden
-                  style={{
-                    left: star.left,
-                    top: star.top,
-                    width: star.size,
-                    height: star.size,
-                  }}
-                  animate={{ opacity: [0.3, 1, 0.35], scale: [0.85, 1.25, 0.85] }}
-                  transition={{
-                    duration: 2.2,
-                    delay: star.delay,
-                    repeat: Infinity,
-                    ease: "easeInOut",
-                  }}
-                  className="pointer-events-none absolute rounded-full bg-white shadow-[0_0_4px_rgba(255,255,255,0.9)]"
-                />
-              ),
-            )}
-          </motion.div>
+            {STARDUST.map((star, i) => (
+              <span
+                key={i}
+                aria-hidden
+                style={{
+                  left: star.left,
+                  top: star.top,
+                  width: star.size,
+                  height: star.size,
+                  ...(reducedMotion
+                    ? { opacity: 0.65 }
+                    : { animationDelay: `${star.delay}s` }),
+                }}
+                className={`pointer-events-none absolute rounded-full bg-white shadow-[0_0_4px_rgba(255,255,255,0.9)] ${
+                  reducedMotion ? "" : "slider-stardust-twinkle"
+                }`}
+              />
+            ))}
+          </div>
         </div>
 
         {/* Large crisp white draggable thumb */}
-        <motion.div
-          className="pointer-events-none absolute top-1/2 z-20 -translate-x-1/2 -translate-y-1/2 rounded-full bg-white"
-          animate={{
+        <div
+          className="slider-thumb-transition pointer-events-none absolute top-1/2 z-20 -translate-x-1/2 -translate-y-1/2 rounded-full bg-white"
+          data-dragging={dragging ? "true" : undefined}
+          style={{
             left: `calc(${visualPct}% * 0.90 + 5%)`,
             width: dragging ? (compact ? 25 : 27) : compact ? 22 : 24,
             height: dragging ? (compact ? 25 : 27) : compact ? 22 : 24,
@@ -236,11 +209,6 @@ export function TactileStepSlider<T extends string>({
               ? "0 0 0 6px rgba(124, 58, 237, 0.22), 0 2px 10px rgba(15, 23, 42, 0.28)"
               : "0 1px 6px rgba(15, 23, 42, 0.24)",
           }}
-          transition={
-            dragging
-              ? { duration: 0.03, ease: "linear" }
-              : { type: "spring", stiffness: 480, damping: 30 }
-          }
         />
       </div>
 

@@ -9,7 +9,6 @@ import {
   type RefObject,
 } from "react";
 import { createPortal } from "react-dom";
-import { AnimatePresence, motion, type HTMLMotionProps } from "framer-motion";
 
 // ---------------------------------------------------------------------------
 // Focusable element utilities
@@ -393,27 +392,8 @@ export interface AccessibleDialogProps {
   returnFocusTo?: RefObject<HTMLElement | null>;
   backdropClassName?: string;
   panelClassName?: string;
-  backdropMotionProps?: Omit<HTMLMotionProps<"div">, "className" | "onClick" | "children">;
-  panelMotionProps?: Omit<
-    HTMLMotionProps<"div">,
-    "className" | "role" | "aria-modal" | "aria-labelledby" | "aria-describedby" | "aria-label" | "tabIndex" | "children"
-  >;
   children: ReactNode | ((ids: AccessibleDialogIds) => ReactNode);
 }
-
-const DEFAULT_BACKDROP_MOTION: AccessibleDialogProps["backdropMotionProps"] = {
-  initial: { opacity: 0 },
-  animate: { opacity: 1 },
-  exit: { opacity: 0 },
-  transition: { duration: 0.15 },
-};
-
-const DEFAULT_PANEL_MOTION: AccessibleDialogProps["panelMotionProps"] = {
-  initial: { opacity: 0, scale: 0.96, y: 8 },
-  animate: { opacity: 1, scale: 1, y: 0 },
-  exit: { opacity: 0, scale: 0.96, y: 6 },
-  transition: { type: "spring", stiffness: 420, damping: 30 },
-};
 
 export function AccessibleDialog({
   open,
@@ -426,8 +406,6 @@ export function AccessibleDialog({
   returnFocusTo,
   backdropClassName = "fixed inset-0 z-50 flex items-center justify-center bg-black/35 p-4",
   panelClassName = "w-full max-w-md rounded-[24px] bg-white p-6 shadow-xl",
-  backdropMotionProps = DEFAULT_BACKDROP_MOTION,
-  panelMotionProps = DEFAULT_PANEL_MOTION,
   children,
 }: AccessibleDialogProps) {
   const titleId = useId();
@@ -481,33 +459,29 @@ export function AccessibleDialog({
 
   return createPortal(
     <div ref={portalHostRef} data-accessible-dialog-root="">
-      <AnimatePresence>
-        {open && (
-          <motion.div
-            {...backdropMotionProps}
-            className={backdropClassName}
-            onClick={(e) => {
-              if (e.target === e.currentTarget && !busy) {
-                onCloseRef.current();
-              }
-            }}
+      {open && (
+        <div
+          className={`dialog-backdrop-enter ${backdropClassName}`}
+          onClick={(e) => {
+            if (e.target === e.currentTarget && !busy) {
+              onCloseRef.current();
+            }
+          }}
+        >
+          <div
+            ref={panelRef}
+            role={role}
+            aria-modal="true"
+            aria-label={ariaLabel}
+            aria-labelledby={ariaLabel ? undefined : titleId}
+            aria-describedby={hasDescription ? descriptionId : undefined}
+            tabIndex={-1}
+            className={`dialog-panel-enter ${panelClassName}`}
           >
-            <motion.div
-              ref={panelRef}
-              role={role}
-              aria-modal="true"
-              aria-label={ariaLabel}
-              aria-labelledby={ariaLabel ? undefined : titleId}
-              aria-describedby={hasDescription ? descriptionId : undefined}
-              tabIndex={-1}
-              {...panelMotionProps}
-              className={panelClassName}
-            >
-              {content}
-            </motion.div>
-          </motion.div>
-        )}
-      </AnimatePresence>
+            {content}
+          </div>
+        </div>
+      )}
     </div>,
     document.body,
   );

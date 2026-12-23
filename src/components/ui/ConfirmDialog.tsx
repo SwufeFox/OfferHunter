@@ -39,18 +39,6 @@ export function ConfirmDialog({
       initialFocusRef={cancelButtonRef}
       backdropClassName="fixed inset-0 z-50 flex items-center justify-center bg-black/35 p-4 backdrop-blur-[2px]"
       panelClassName="w-full max-w-sm rounded-[24px] border border-[var(--md-sys-color-outline-variant)]/70 bg-white p-6 shadow-xl"
-      backdropMotionProps={{
-        initial: { opacity: 0 },
-        animate: { opacity: 1 },
-        exit: { opacity: 0 },
-        transition: { duration: 0.15 },
-      }}
-      panelMotionProps={{
-        initial: { opacity: 0, scale: 0.95, y: 8 },
-        animate: { opacity: 1, scale: 1, y: 0 },
-        exit: { opacity: 0, scale: 0.96, y: 6 },
-        transition: { type: "spring", stiffness: 420, damping: 30 },
-      }}
     >
       {({ titleId, descriptionId }) => (
         <>

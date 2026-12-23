@@ -1,8 +1,7 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { type CSSProperties, useCallback, useEffect, useRef, useState } from "react";
 import dynamic from "next/dynamic";
-import { AnimatePresence, motion } from "framer-motion";
 import { FeedbackAndPrivacyBar } from "@/components/app/FeedbackAndPrivacyBar";
 import { ProfileMentorView, type MentorExternalTopic } from "@/components/app/ProfileMentorView";
 import { TierBadgeButton, type AccountSnapshot } from "@/components/app/TierBadgeButton";
@@ -355,15 +354,12 @@ export default function OfferHuntApp() {
                 title="点一下抽求职好运签"
                 className="group -ml-1 flex items-center gap-1.5 rounded-xl px-1 py-1 transition-colors hover:bg-zinc-900/[0.04] sm:-ml-1.5 sm:gap-2 sm:px-1.5"
               >
-                <motion.span
-                  animate={{ rotate: sparkSpin }}
-                  whileHover={{ scale: 1.06 }}
-                  whileTap={{ scale: 0.94 }}
-                  transition={{ type: "spring", stiffness: 420, damping: 24 }}
-                  className="inline-flex shrink-0 rounded-[9px] shadow-[0_2px_8px_rgba(9,9,11,0.16)]"
+                <span
+                  style={{ "--spark-rotate": `${sparkSpin}deg` } as CSSProperties}
+                  className="logo-spark-spin inline-flex shrink-0 rounded-[9px] shadow-[0_2px_8px_rgba(9,9,11,0.16)]"
                 >
                   <GeminiSpark className="size-6 sm:size-[30px]" />
-                </motion.span>
+                </span>
                 <span className="flex items-baseline gap-1.5" translate="no">
                   <span className="text-[15px] tracking-[-0.04em] text-zinc-950 sm:text-[18px]">
                     <span className="font-bold">Offer</span>
@@ -374,20 +370,14 @@ export default function OfferHuntApp() {
                   </span>
                 </span>
               </button>
-              <AnimatePresence mode="popLayout">
-                {luckyCharm && (
-                  <motion.span
-                    key={luckyCharm.id}
-                    initial={{ opacity: 0, y: 6, scale: 0.92 }}
-                    animate={{ opacity: 1, y: 0, scale: 1 }}
-                    exit={{ opacity: 0, y: -8, scale: 0.92 }}
-                    transition={{ type: "spring", stiffness: 460, damping: 28 }}
-                    className="pointer-events-none absolute left-full top-1/2 ml-2 hidden -translate-y-1/2 whitespace-nowrap rounded-full bg-[var(--md-sys-color-primary-container)] px-2.5 py-0.5 text-xs font-medium text-[var(--md-sys-color-on-primary-container)] shadow-xs sm:inline-block"
-                  >
-                    {luckyCharm.text}
-                  </motion.span>
-                )}
-              </AnimatePresence>
+              {luckyCharm && (
+                <span
+                  key={luckyCharm.id}
+                  className="lucky-charm-toast pointer-events-none absolute left-full top-1/2 ml-2 hidden -translate-y-1/2 whitespace-nowrap rounded-full bg-[var(--md-sys-color-primary-container)] px-2.5 py-0.5 text-xs font-medium text-[var(--md-sys-color-on-primary-container)] shadow-xs sm:inline-block"
+                >
+                  {luckyCharm.text}
+                </span>
+              )}
             </div>
             <div className="flex shrink-0 items-center gap-1.5 sm:gap-3">
               <nav aria-label="求职工作台" className="hidden gap-1 sm:flex">
@@ -410,11 +400,7 @@ export default function OfferHuntApp() {
                       }`}
                     >
                       {isActive && (
-                        <motion.span
-                          layoutId="offerhunt-nav-pill"
-                          transition={{ type: "spring", stiffness: 420, damping: 32 }}
-                          className="absolute inset-0 rounded-full bg-[var(--md-sys-color-primary-container)]"
-                        />
+                        <span className="nav-pill-active absolute inset-0 rounded-full bg-[var(--md-sys-color-primary-container)]" />
                       )}
                       <span className="relative z-10 flex items-center gap-2">
                         <Icon active={isActive} hovered={isHovered} className="hidden size-[18px] sm:inline-block" />
@@ -439,23 +425,17 @@ export default function OfferHuntApp() {
           <h1 className="sr-only">{VIEW_HEADINGS[view]}</h1>
           {(() => {
             const activeIndex = views.findIndex((v) => v.id === view);
-            const tabMotion = (idx: number) => {
+            const tabPanelProps = (idx: number) => {
               const isCurrent = idx === activeIndex;
               const offsetX = isCurrent ? 0 : idx < activeIndex ? -26 : 26;
               return {
-                animate: {
+                style: {
                   opacity: isCurrent ? 1 : 0,
-                  x: offsetX,
-                  scale: isCurrent ? 1 : 0.992,
-                },
-                transition: {
-                  type: "spring" as const,
-                  stiffness: 380,
-                  damping: 36,
-                  mass: 0.82,
-                  opacity: { duration: 0.2, ease: "easeOut" as const },
-                },
-                className: `absolute inset-0 h-full overflow-y-auto overscroll-contain px-3 [scrollbar-gutter:stable] sm:px-6 ${
+                  transform: isCurrent
+                    ? "translate3d(0, 0, 0) scale(1)"
+                    : `translate3d(${offsetX}px, 0, 0) scale(0.992)`,
+                } satisfies CSSProperties,
+                className: `tab-panel-transition absolute inset-0 h-full overflow-y-auto overscroll-contain px-3 [scrollbar-gutter:stable] sm:px-6 ${
                   isCurrent ? "z-10 pointer-events-auto" : "z-0 pointer-events-none select-none"
                 }`,
                 "aria-hidden": !isCurrent,
@@ -465,9 +445,9 @@ export default function OfferHuntApp() {
 
             return (
               <>
-                <motion.div
-                  {...tabMotion(0)}
-                  className={`absolute inset-0 h-full overflow-hidden px-0 pb-0 sm:px-6 sm:pb-4 ${
+                <div
+                  {...tabPanelProps(0)}
+                  className={`tab-panel-transition absolute inset-0 h-full overflow-hidden px-0 pb-0 sm:px-6 sm:pb-4 ${
                     activeIndex === 0
                       ? "z-10 pointer-events-auto"
                       : "z-0 pointer-events-none select-none"
@@ -486,9 +466,9 @@ export default function OfferHuntApp() {
                       }}
                     />
                   </div>
-                </motion.div>
+                </div>
 
-                <motion.div {...tabMotion(1)} className={`${tabMotion(1).className} pb-6`}>
+                <div {...tabPanelProps(1)} className={`${tabPanelProps(1).className} pb-6`}>
                   {mountedViews.builder && (
                     <div className="mx-auto max-w-7xl">
                       <ResumeBuilderView
@@ -500,9 +480,9 @@ export default function OfferHuntApp() {
                       />
                     </div>
                   )}
-                </motion.div>
+                </div>
 
-                <motion.div {...tabMotion(2)} className={`${tabMotion(2).className} pb-6`}>
+                <div {...tabPanelProps(2)} className={`${tabPanelProps(2).className} pb-6`}>
                   {mountedViews.radar && (
                     <div className="mx-auto max-w-7xl">
                       <OfferHuntWorkspace
@@ -527,7 +507,7 @@ export default function OfferHuntApp() {
                       />
                     </div>
                   )}
-                </motion.div>
+                </div>
               </>
             );
           })()}
@@ -550,11 +530,7 @@ export default function OfferHuntApp() {
               >
                 <span className="relative flex h-8 w-16 items-center justify-center">
                   {isActive && (
-                    <motion.span
-                      layoutId="offerhunt-mobile-nav-pill"
-                      transition={{ type: "spring", stiffness: 440, damping: 34 }}
-                      className="absolute inset-0 rounded-full bg-[var(--md-sys-color-primary-container)]"
-                    />
+                    <span className="nav-pill-active absolute inset-0 rounded-full bg-[var(--md-sys-color-primary-container)]" />
                   )}
                   <Icon
                     active={isActive}
