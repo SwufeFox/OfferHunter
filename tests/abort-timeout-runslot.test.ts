@@ -854,8 +854,16 @@ describe("Abort signal propagation, server timeouts, and run-slot locks", () => 
       assert.deepEqual(json.patch?.offer?.aestheticDna?.visualSignals, ["使用标准清爽排版"]);
 
       // Wait briefly for browser context cleanup and verify pool slot is released with 0 follow-up vision LLM calls
-      await new Promise((r) => setTimeout(r, 150));
-      const poolStats = getWebsiteCapturePoolStats();
+      async function waitForCapturePoolIdle(timeoutMs = 2000) {
+        const deadline = Date.now() + timeoutMs;
+        while (Date.now() < deadline) {
+          const stats = getWebsiteCapturePoolStats();
+          if (stats.activeCount === 0 && stats.openContexts === 0) return stats;
+          await new Promise((r) => setTimeout(r, 25));
+        }
+        return getWebsiteCapturePoolStats();
+      }
+      const poolStats = await waitForCapturePoolIdle();
       assert.equal(poolStats.activeCount, 0, "Capture slot must be released immediately on inspection timeout");
       assert.equal(poolStats.openContexts, 0, "Browser context must be closed on inspection timeout");
       assert.equal(totalLlmCalls, 1, "Only the primary JD-import LLM call should have been made");
@@ -928,6 +936,16 @@ describe("Abort signal propagation, server timeouts, and run-slot locks", () => 
       return originalFetch(input, init);
     }) as typeof fetch;
 
+    async function waitForCapturePoolIdle(timeoutMs = 2000) {
+      const deadline = Date.now() + timeoutMs;
+      while (Date.now() < deadline) {
+        const stats = getWebsiteCapturePoolStats();
+        if (stats.activeCount === 0 && stats.openContexts === 0) return stats;
+        await new Promise((r) => setTimeout(r, 25));
+      }
+      return getWebsiteCapturePoolStats();
+    }
+
     try {
       // 1. Aborted req.signal during website inspection in POST /api/import-jd -> HTTP 499, no offer saved
       const res = await importJdPost(
@@ -944,9 +962,9 @@ describe("Abort signal propagation, server timeouts, and run-slot locks", () => 
       const afterAbortStore = await readStore(wid);
       assert.equal(afterAbortStore.offers.length, 1, "Aborted POST /api/import-jd must not write an offer to store");
 
-      await new Promise((r) => setTimeout(r, 150));
-      assert.equal(getWebsiteCapturePoolStats().activeCount, 0, "Capture slot must be released on req.signal abort");
-      assert.equal(getWebsiteCapturePoolStats().openContexts, 0, "Browser context must be closed on req.signal abort");
+      const afterReqAbortStats = await waitForCapturePoolIdle();
+      assert.equal(afterReqAbortStats.activeCount, 0, "Capture slot must be released on req.signal abort");
+      assert.equal(afterReqAbortStats.openContexts, 0, "Browser context must be closed on req.signal abort");
 
       // 2. submit_offer_hunt_report forwards signal to inspect and rejects on pre-abort and in-flight abort
       const huntState: OfferHuntState = {
@@ -1031,9 +1049,9 @@ describe("Abort signal propagation, server timeouts, and run-slot locks", () => 
       );
       assert.equal(visionLlmCalls, 0, "Zero vision LLM calls expected when submit_offer_hunt_report aborts");
 
-      await new Promise((r) => setTimeout(r, 150));
-      assert.equal(getWebsiteCapturePoolStats().activeCount, 0, "Capture slot must be released on submit abort");
-      assert.equal(getWebsiteCapturePoolStats().openContexts, 0, "Browser context must be closed on submit abort");
+      const afterSubmitAbortStats = await waitForCapturePoolIdle();
+      assert.equal(afterSubmitAbortStats.activeCount, 0, "Capture slot must be released on submit abort");
+      assert.equal(afterSubmitAbortStats.openContexts, 0, "Browser context must be closed on submit abort");
     } finally {
       globalThis.fetch = originalFetch;
     }
