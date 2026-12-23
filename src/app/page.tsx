@@ -10,7 +10,12 @@ import { applyMaterialDynamicSeed } from "@/components/material/MaterialProvider
 import { BriefcaseIcon, ProfileBookIcon, ResumeDocIcon } from "@/components/ui/DynamicNavIcons";
 import { GeminiSpark } from "@/components/ui/GeminiSpark";
 import { useAnnounce } from "@/components/ui/LiveAnnouncer";
-import type { ClientOfferHuntDatabase } from "@/lib/storage/db";
+import type {
+  BootstrapStoreSlice,
+  ClientOfferHuntDatabase,
+  OffersStoreSlice,
+  ResumesStoreSlice,
+} from "@/lib/storage/db";
 import { applyStoreMutation, type StoreMutationResult, type StoreUpdater } from "@/lib/store-mutations";
 import { trackEvent } from "@/lib/telemetry/client";
 
@@ -22,15 +27,19 @@ function ViewLoadingFallback({ label }: { label: string }) {
   );
 }
 
-const ResumeBuilderView = dynamic(
-  () => import("@/components/app/ResumeBuilderView").then((m) => m.ResumeBuilderView),
-  { loading: () => <ViewLoadingFallback label="正在加载简历工作台" /> },
-);
+const loadResumeBuilderView = () =>
+  import("@/components/app/ResumeBuilderView").then((m) => m.ResumeBuilderView);
 
-const OfferHuntWorkspace = dynamic(
-  () => import("@/components/OfferHuntWorkspace").then((m) => m.OfferHuntWorkspace),
-  { loading: () => <ViewLoadingFallback label="正在加载投递工作台" /> },
-);
+const loadOfferHuntWorkspace = () =>
+  import("@/components/OfferHuntWorkspace").then((m) => m.OfferHuntWorkspace);
+
+const ResumeBuilderView = dynamic(loadResumeBuilderView, {
+  loading: () => <ViewLoadingFallback label="正在加载简历工作台" />,
+});
+
+const OfferHuntWorkspace = dynamic(loadOfferHuntWorkspace, {
+  loading: () => <ViewLoadingFallback label="正在加载投递工作台" />,
+});
 
 const AccountTierModal = dynamic(
   () => import("@/components/app/AccountTierModal").then((m) => m.AccountTierModal),
@@ -106,6 +115,20 @@ export default function OfferHuntApp() {
   const announcePolite = useAnnounce("polite");
   const charmTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [store, setStore] = useState<ClientOfferHuntDatabase | null>(null);
+  type ScopeStatus = "idle" | "loading" | "loaded" | "error";
+  type LazyScope = "resumes" | "offers";
+  const [scopeStatus, setScopeStatus] = useState<{
+    bootstrap: ScopeStatus;
+    resumes: ScopeStatus;
+    offers: ScopeStatus;
+  }>({
+    bootstrap: "idle",
+    resumes: "idle",
+    offers: "idle",
+  });
+  const scopeStatusRef = useRef(scopeStatus);
+  scopeStatusRef.current = scopeStatus;
+  const inFlightScopesRef = useRef<Partial<Record<LazyScope, Promise<void>>>>({});
   const updateStoreState: StoreUpdater = useCallback((next) => {
     setStore((current) => {
       if (typeof next === "function") return current ? next(current) : current;
@@ -130,11 +153,13 @@ export default function OfferHuntApp() {
 
   const bootstrap = useCallback(async () => {
     setLoadFailed(false);
+    setScopeStatus({ bootstrap: "loading", resumes: "idle", offers: "idle" });
+    inFlightScopesRef.current = {};
     try {
-      // Parallelize auth, store, and account fetch to cut initial load from 3 RTTs to 1 RTT
+      // Parallelize auth, scoped bootstrap store, and account fetch to cut initial load from 3 RTTs to 1 RTT
       const [authRes, storeRes, acctRes] = await Promise.all([
         fetch("/api/auth"),
-        fetch("/api/store"),
+        fetch("/api/store?scope=bootstrap"),
         fetch("/api/account").catch(() => null),
       ]);
 
@@ -159,7 +184,17 @@ export default function OfferHuntApp() {
         return;
       }
       if (!storeRes.ok) throw new Error();
-      setStore(await storeRes.json());
+      const slice = (await storeRes.json()) as BootstrapStoreSlice;
+      setStore({
+        profile: slice.profile,
+        materials: slice.materials,
+        dialog: slice.dialog,
+        generatedResumes: [],
+        offers: [],
+        latestPlaybook: null,
+        counts: slice.counts,
+      });
+      setScopeStatus({ bootstrap: "loaded", resumes: "idle", offers: "idle" });
       let acctData: AccountSnapshot | null = null;
       if (acctRes?.ok) {
         acctData = (await acctRes.json()) as AccountSnapshot;
@@ -224,8 +259,74 @@ export default function OfferHuntApp() {
       }
       trackEvent("app_loaded");
     } catch {
+      setScopeStatus((prev) => ({ ...prev, bootstrap: "error" }));
       setLoadFailed(true);
     }
+  }, []);
+
+  const ensureScopeLoaded = useCallback(async (scope: LazyScope, selectedId?: string) => {
+    const currentStatus = scopeStatusRef.current[scope];
+    if (currentStatus === "loaded") return;
+    const existing = inFlightScopesRef.current[scope];
+    if (existing) return existing;
+
+    setScopeStatus((prev) => ({ ...prev, [scope]: "loading" }));
+    const query = selectedId
+      ? `/api/store?scope=${scope}&selectedId=${encodeURIComponent(selectedId)}`
+      : `/api/store?scope=${scope}`;
+
+    let task!: Promise<void>;
+    task = (async () => {
+      try {
+        const res = await fetch(query);
+        if (res.status === 401) {
+          setAuthRequired(true);
+          return;
+        }
+        if (!res.ok) throw new Error(`Failed to load scope ${scope}`);
+        if (scope === "resumes") {
+          const data = (await res.json()) as ResumesStoreSlice;
+          setStore((current) =>
+            current
+              ? {
+                  ...current,
+                  generatedResumes: data.generatedResumes,
+                  counts: data.counts ?? {
+                    offers: current.counts?.offers ?? current.offers.length,
+                    generatedResumes: data.generatedResumes.length,
+                  },
+                }
+              : current,
+          );
+        } else {
+          const data = (await res.json()) as OffersStoreSlice;
+          setStore((current) =>
+            current
+              ? {
+                  ...current,
+                  offers: data.offers,
+                  latestPlaybook: data.latestPlaybook ?? null,
+                  counts: data.counts ?? {
+                    offers: data.offers.length,
+                    generatedResumes:
+                      current.counts?.generatedResumes ?? current.generatedResumes.length,
+                  },
+                }
+              : current,
+          );
+        }
+        setScopeStatus((prev) => ({ ...prev, [scope]: "loaded" }));
+      } catch {
+        setScopeStatus((prev) => ({ ...prev, [scope]: "error" }));
+      } finally {
+        if (inFlightScopesRef.current[scope] === task) {
+          delete inFlightScopesRef.current[scope];
+        }
+      }
+    })();
+
+    inFlightScopesRef.current[scope] = task;
+    return task;
   }, []);
 
   useEffect(() => {
@@ -275,15 +376,24 @@ export default function OfferHuntApp() {
     });
     if (res.ok) {
       setStore((await res.json()) as ClientOfferHuntDatabase);
+      inFlightScopesRef.current = {};
+      setScopeStatus({ bootstrap: "loaded", resumes: "loaded", offers: "loaded" });
       applyMaterialDynamicSeed();
       setView("mentor");
     }
   }
 
-  function navigate(next: AppView) {
+  function navigate(next: AppView, opts?: { selectedResumeId?: string; selectedOfferId?: string }) {
     if (view === "radar") applyMaterialDynamicSeed();
     if (next !== view) {
       trackEvent("view_changed", { from: view, to: next });
+    }
+    if (next === "builder") {
+      void loadResumeBuilderView();
+      void ensureScopeLoaded("resumes", opts?.selectedResumeId ?? builderResumeId ?? undefined);
+    } else if (next === "radar") {
+      void loadOfferHuntWorkspace();
+      void ensureScopeLoaded("offers", opts?.selectedOfferId ?? focusOfferRequest?.id ?? undefined);
     }
     setMountedViews((prev) => (prev[next] ? prev : { ...prev, [next]: true }));
     setView(next);
@@ -326,6 +436,8 @@ export default function OfferHuntApp() {
       </main>
     );
   }
+
+  const offerCount = store.counts?.offers ?? store.offers.length;
 
   return (
     <div className="fixed inset-0 flex flex-col overflow-hidden bg-[var(--md-sys-color-surface)]">
@@ -419,8 +531,8 @@ export default function OfferHuntApp() {
                       <span className="relative z-10 flex items-center gap-2">
                         <Icon active={isActive} hovered={isHovered} className="hidden size-[18px] sm:inline-block" />
                         {item.label}
-                        {item.id === "radar" && store.offers.length > 0 && (
-                          <span className="hidden text-xs tabular-nums sm:inline">{store.offers.length}</span>
+                        {item.id === "radar" && offerCount > 0 && (
+                          <span className="hidden text-xs tabular-nums sm:inline">{offerCount}</span>
                         )}
                       </span>
                     </button>
@@ -482,7 +594,7 @@ export default function OfferHuntApp() {
                       onExternalTopicConsumed={() => setMentorTopic(null)}
                       onReturnToOffer={(offerId, autoRetailor) => {
                         setFocusOfferRequest({ id: offerId, autoRetailor, ts: Date.now() });
-                        navigate("radar");
+                        navigate("radar", { selectedOfferId: offerId });
                       }}
                     />
                   </div>
@@ -491,13 +603,24 @@ export default function OfferHuntApp() {
                 <motion.div {...tabMotion(1)} className={`${tabMotion(1).className} pb-6`}>
                   {mountedViews.builder && (
                     <div className="mx-auto max-w-7xl">
-                      <ResumeBuilderView
-                        store={store}
-                        onStoreUpdated={updateStoreState}
-                        onGoToProfile={() => navigate("mentor")}
-                        focusResumeId={builderResumeId}
-                        onFocusResumeConsumed={() => setBuilderResumeId(null)}
-                      />
+                      {scopeStatus.resumes === "loaded" ? (
+                        <ResumeBuilderView
+                          store={store}
+                          onStoreUpdated={updateStoreState}
+                          onGoToProfile={() => navigate("mentor")}
+                          focusResumeId={builderResumeId}
+                          onFocusResumeConsumed={() => setBuilderResumeId(null)}
+                        />
+                      ) : scopeStatus.resumes === "error" ? (
+                        <div role="status" className="flex min-h-[40dvh] flex-wrap items-center justify-center gap-3 py-12 text-sm">
+                          简历数据加载失败。
+                          <md-outlined-button onClick={() => void ensureScopeLoaded("resumes", builderResumeId ?? undefined)}>
+                            重新加载
+                          </md-outlined-button>
+                        </div>
+                      ) : (
+                        <ViewLoadingFallback label="正在加载简历工作台" />
+                      )}
                     </div>
                   )}
                 </motion.div>
@@ -505,26 +628,37 @@ export default function OfferHuntApp() {
                 <motion.div {...tabMotion(2)} className={`${tabMotion(2).className} pb-6`}>
                   {mountedViews.radar && (
                     <div className="mx-auto max-w-7xl">
-                      <OfferHuntWorkspace
-                        active={view === "radar"}
-                        store={store}
-                        onStoreUpdated={updateStoreState}
-                        userTier={accountSnapshot?.tier ?? "pro"}
-                        websiteCaptureSupported={websiteCaptureSupported}
-                        onOpenAccountModal={(src) => void openAccountModal(src ?? "radar")}
-                        onDiscussGap={(topic, relatedOffer) => {
-                          setMentorTopic({ id: Date.now(), text: topic, relatedOffer });
-                          navigate("mentor");
-                        }}
-                        onOpenInResumeBuilder={(resumeId) => {
-                          setBuilderResumeId(resumeId);
-                          navigate("builder");
-                        }}
-                        focusOfferRequest={focusOfferRequest}
-                        onFocusOfferConsumed={() => setFocusOfferRequest(null)}
-                        onUpdateOffer={(id, patch) => mutateStore({ action: "update_offer", id, ...patch })}
-                        onDeleteOffer={(id) => mutateStore({ action: "delete_offer", id })}
-                      />
+                      {scopeStatus.offers === "loaded" ? (
+                        <OfferHuntWorkspace
+                          active={view === "radar"}
+                          store={store}
+                          onStoreUpdated={updateStoreState}
+                          userTier={accountSnapshot?.tier ?? "pro"}
+                          websiteCaptureSupported={websiteCaptureSupported}
+                          onOpenAccountModal={(src) => void openAccountModal(src ?? "radar")}
+                          onDiscussGap={(topic, relatedOffer) => {
+                            setMentorTopic({ id: Date.now(), text: topic, relatedOffer });
+                            navigate("mentor");
+                          }}
+                          onOpenInResumeBuilder={(resumeId) => {
+                            setBuilderResumeId(resumeId);
+                            navigate("builder", { selectedResumeId: resumeId });
+                          }}
+                          focusOfferRequest={focusOfferRequest}
+                          onFocusOfferConsumed={() => setFocusOfferRequest(null)}
+                          onUpdateOffer={(id, patch) => mutateStore({ action: "update_offer", id, ...patch })}
+                          onDeleteOffer={(id) => mutateStore({ action: "delete_offer", id })}
+                        />
+                      ) : scopeStatus.offers === "error" ? (
+                        <div role="status" className="flex min-h-[40dvh] flex-wrap items-center justify-center gap-3 py-12 text-sm">
+                          投递数据加载失败。
+                          <md-outlined-button onClick={() => void ensureScopeLoaded("offers", focusOfferRequest?.id)}>
+                            重新加载
+                          </md-outlined-button>
+                        </div>
+                      ) : (
+                        <ViewLoadingFallback label="正在加载投递工作台" />
+                      )}
                     </div>
                   )}
                 </motion.div>
@@ -565,9 +699,9 @@ export default function OfferHuntApp() {
                         : "text-[var(--md-sys-color-on-surface-variant)]"
                     }`}
                   />
-                  {item.id === "radar" && store.offers.length > 0 && (
+                  {item.id === "radar" && offerCount > 0 && (
                     <span className="absolute right-2.5 top-0.5 z-20 inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-[var(--md-sys-color-primary)] px-1 text-[10px] font-semibold tabular-nums text-white">
-                      {store.offers.length}
+                      {offerCount}
                     </span>
                   )}
                 </span>

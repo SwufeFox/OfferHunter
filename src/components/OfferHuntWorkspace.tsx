@@ -468,7 +468,7 @@ export function OfferHuntWorkspace({
     );
   }
 
-  const offers: StoredOfferRecord[] = store.offers;
+  const offers = store.offers;
   const selectedOffer = offers.find((o) => o.id === selectedOfferId) ?? offers[0] ?? null;
   const avatarPreviewUrl = useAvatarPreviewUrl(store.profile.avatarUrl);
   const selectedOfferPreviewHtml = useMemo(
@@ -478,6 +478,25 @@ export function OfferHuntWorkspace({
         : "",
     [selectedOffer, avatarPreviewUrl],
   );
+
+  useEffect(() => {
+    if (!selectedOffer || selectedOffer.detailLoaded !== false) return;
+    let cancelled = false;
+    fetch(`/api/store?offerId=${encodeURIComponent(selectedOffer.id)}`)
+      .then((res) => (res.ok ? res.json() : Promise.reject(new Error("offer detail fetch failed"))))
+      .then((data: { offer?: (typeof offers)[number] }) => {
+        if (cancelled || !data.offer) return;
+        const fullOffer = data.offer;
+        onStoreUpdated((prev) => ({
+          ...prev,
+          offers: prev.offers.map((o) => (o.id === fullOffer.id ? fullOffer : o)),
+        }));
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedOffer?.id, selectedOffer?.detailLoaded, onStoreUpdated]);
 
   useEffect(() => {
     if (!focusOfferRequest?.id) return;

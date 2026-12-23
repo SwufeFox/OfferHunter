@@ -139,56 +139,237 @@ export interface OfferHuntDatabase {
   latestPlaybook: BatchApplyPlaybook | null;
 }
 
-export interface ClientMaterialItem extends Omit<MaterialItem, "extractedText"> {
+export interface StoreCounts {
+  offers: number;
+  generatedResumes: number;
+}
+
+export type StoreScope = "full" | "bootstrap" | "resumes" | "offers";
+
+export interface ClientMaterialItem extends Omit<MaterialItem, "extractedText" | "dataUrl"> {
   extractedText?: string;
   extractedTextLength: number;
+  hasImage: boolean;
+  imageUrl?: string;
+  isAvatar?: boolean;
+  /** Legacy compatibility only; omitted by server projections in favor of `imageUrl`. */
+  dataUrl?: string;
 }
 
 export interface ClientGeneratedResumeRecord extends Omit<GeneratedResumeRecord, "latex"> {
   latex?: string;
+  /** False when heavy document fields (`html`, `markdown`, `customCss`) were deferred. */
+  detailLoaded?: boolean;
+}
+
+export interface ClientOfferRecord extends StoredOfferRecord {
+  /** False when heavy `tailoredResume.html` and `tailoredResume.markdown` were deferred. */
+  detailLoaded?: boolean;
 }
 
 export interface ClientOfferHuntDatabase
-  extends Omit<OfferHuntDatabase, "materials" | "generatedResumes"> {
+  extends Omit<OfferHuntDatabase, "materials" | "generatedResumes" | "offers"> {
   materials: ClientMaterialItem[];
   generatedResumes: ClientGeneratedResumeRecord[];
+  offers: ClientOfferRecord[];
+  counts?: StoreCounts;
 }
 
-export function projectClientMaterial(item: MaterialItem): ClientMaterialItem {
-  const { extractedText, ...rest } = item;
+export interface BootstrapStoreSlice {
+  scope: "bootstrap";
+  profile: UserProfile;
+  materials: ClientMaterialItem[];
+  dialog: MentorMessage[];
+  counts: StoreCounts;
+}
+
+export interface ResumesStoreSlice {
+  scope: "resumes";
+  generatedResumes: ClientGeneratedResumeRecord[];
+  counts: StoreCounts;
+}
+
+export interface OffersStoreSlice {
+  scope: "offers";
+  offers: ClientOfferRecord[];
+  latestPlaybook: BatchApplyPlaybook | null;
+  counts: StoreCounts;
+}
+
+function shortMediaVersion(value: string): string {
+  return createHash("sha1").update(value).digest("base64url").slice(0, 12);
+}
+
+export function buildAvatarMediaUrl(avatarUrl?: string | null): string | undefined {
+  if (!avatarUrl) return undefined;
+  if (avatarUrl.startsWith("/api/store?media=")) return avatarUrl;
+  if (!avatarUrl.startsWith("data:image/")) return undefined;
+  return `/api/store?media=avatar&v=${shortMediaVersion(avatarUrl)}`;
+}
+
+export function buildMaterialMediaUrl(id: string, version?: number | string): string {
+  const base = `/api/store?media=material&id=${encodeURIComponent(id)}`;
+  return version !== undefined && version !== "" ? `${base}&v=${encodeURIComponent(String(version))}` : base;
+}
+
+export function buildOfferThumbnailMediaUrl(id: string, version?: number | string): string {
+  const base = `/api/store?media=offer-thumbnail&id=${encodeURIComponent(id)}`;
+  return version !== undefined && version !== "" ? `${base}&v=${encodeURIComponent(String(version))}` : base;
+}
+
+export function projectClientProfile(profile: UserProfile): UserProfile {
+  if (!profile.avatarUrl || !profile.avatarUrl.startsWith("data:image/")) {
+    return profile;
+  }
   return {
-    ...rest,
-    extractedTextLength: typeof extractedText === "string" ? extractedText.length : 0,
+    ...profile,
+    avatarUrl: buildAvatarMediaUrl(profile.avatarUrl),
   };
 }
 
-export function projectClientResume(resume: GeneratedResumeRecord): ClientGeneratedResumeRecord {
-  const { latex, ...rest } = resume;
-  void latex;
+export function projectClientMaterial(item: MaterialItem): ClientMaterialItem {
+  const { extractedText, dataUrl, ...rest } = item;
+  const hasImage = Boolean(dataUrl);
+  const isAvatar = dataUrl === AVATAR_PLACEHOLDER;
   return {
     ...rest,
+    extractedTextLength: typeof extractedText === "string" ? extractedText.length : 0,
+    hasImage,
+    ...(hasImage ? { imageUrl: buildMaterialMediaUrl(item.id, item.addedAt) } : {}),
+    ...(isAvatar ? { isAvatar: true } : {}),
+  };
+}
+
+export function projectClientResume(
+  resume: GeneratedResumeRecord,
+  options: { includeBody?: boolean } = {},
+): ClientGeneratedResumeRecord {
+  const { includeBody = true } = options;
+  const { latex, customCss, ...rest } = resume;
+  void latex;
+  if (!includeBody) {
+    return {
+      ...rest,
+      html: "",
+      markdown: "",
+      detailLoaded: false,
+    };
+  }
+  return {
+    ...rest,
+    ...(customCss !== undefined ? { customCss } : {}),
     html: stripInlinedAvatarHtml(rest.html),
+    detailLoaded: true,
+  };
+}
+
+export function projectClientOffer(
+  offer: StoredOfferRecord,
+  options: { includeBody?: boolean } = {},
+): ClientOfferRecord {
+  const { includeBody = true } = options;
+  const website = offer.aestheticDna.website;
+  const nextWebsite =
+    website && website.thumbnail && website.thumbnail.startsWith("data:image/")
+      ? {
+          ...website,
+          thumbnail: buildOfferThumbnailMediaUrl(offer.id, website.capturedAt || offer.updatedAt),
+        }
+      : website;
+  const aestheticDna =
+    nextWebsite === website
+      ? offer.aestheticDna
+      : { ...offer.aestheticDna, website: nextWebsite };
+
+  const hasTailoredBody = Boolean(offer.tailoredResume.html || offer.tailoredResume.markdown);
+  if (!includeBody && hasTailoredBody) {
+    return {
+      ...offer,
+      aestheticDna,
+      tailoredResume: {
+        ...offer.tailoredResume,
+        html: "",
+        markdown: "",
+      },
+      detailLoaded: false,
+    };
+  }
+
+  const strippedHtml = stripInlinedAvatarHtml(offer.tailoredResume.html);
+  const tailoredResume =
+    strippedHtml === offer.tailoredResume.html
+      ? offer.tailoredResume
+      : { ...offer.tailoredResume, html: strippedHtml };
+
+  return {
+    ...offer,
+    aestheticDna,
+    tailoredResume,
+    detailLoaded: true,
+  };
+}
+
+export function projectStoreCounts(db: OfferHuntDatabase): StoreCounts {
+  return {
+    offers: db.offers.length,
+    generatedResumes: db.generatedResumes.length,
+  };
+}
+
+export function projectBootstrapStore(db: OfferHuntDatabase): BootstrapStoreSlice {
+  return {
+    scope: "bootstrap",
+    profile: projectClientProfile(db.profile),
+    materials: db.materials.map(projectClientMaterial),
+    dialog: db.dialog,
+    counts: projectStoreCounts(db),
+  };
+}
+
+export function projectResumesStore(
+  db: OfferHuntDatabase,
+  selectedId?: string,
+): ResumesStoreSlice {
+  const activeId =
+    selectedId && db.generatedResumes.some((r) => r.id === selectedId)
+      ? selectedId
+      : db.generatedResumes[0]?.id;
+  return {
+    scope: "resumes",
+    generatedResumes: db.generatedResumes.map((r) =>
+      projectClientResume(r, { includeBody: r.id === activeId }),
+    ),
+    counts: projectStoreCounts(db),
+  };
+}
+
+export function projectOffersStore(
+  db: OfferHuntDatabase,
+  selectedId?: string,
+): OffersStoreSlice {
+  const activeId =
+    selectedId && db.offers.some((o) => o.id === selectedId)
+      ? selectedId
+      : db.offers[0]?.id;
+  return {
+    scope: "offers",
+    offers: db.offers.map((o) =>
+      projectClientOffer(o, { includeBody: o.id === activeId }),
+    ),
+    latestPlaybook: db.latestPlaybook,
+    counts: projectStoreCounts(db),
   };
 }
 
 export function projectLeanStore(db: OfferHuntDatabase): ClientOfferHuntDatabase {
   return {
-    profile: db.profile,
+    profile: projectClientProfile(db.profile),
     materials: db.materials.map(projectClientMaterial),
     dialog: db.dialog,
-    generatedResumes: db.generatedResumes.map(projectClientResume),
-    offers: db.offers.map((offer) => {
-      const strippedHtml = stripInlinedAvatarHtml(offer.tailoredResume.html);
-      if (strippedHtml === offer.tailoredResume.html) return offer;
-      return {
-        ...offer,
-        tailoredResume: {
-          ...offer.tailoredResume,
-          html: strippedHtml,
-        },
-      };
-    }),
+    generatedResumes: db.generatedResumes.map((r) => projectClientResume(r, { includeBody: true })),
+    offers: db.offers.map((o) => projectClientOffer(o, { includeBody: true })),
     latestPlaybook: db.latestPlaybook,
+    counts: projectStoreCounts(db),
   };
 }
 
@@ -313,6 +494,8 @@ export interface StoreSnapshot {
   etag: string;
   readonly leanBody: Buffer;
   leanEtag: string;
+  getScopeBody(scope: StoreScope, selectedId?: string): Buffer;
+  getScopeEtag(scope: StoreScope, selectedId?: string): string;
 }
 
 interface InternalStoreSnapshot extends StoreSnapshot {
@@ -910,11 +1093,13 @@ function createSnapshot(
   let cachedRaw: string | null = meta.raw ?? null;
   let cachedBody: Buffer | null = null;
   let cachedLeanBody: Buffer | null = null;
+  const cachedScopeBodies = new Map<string, Buffer>();
+  const leanEtag = formatWeakEtag(`lean:${fingerprint}`);
   const snapshot: InternalStoreSnapshot = {
     fingerprint,
     db: frozen,
     etag: formatWeakEtag(fingerprint),
-    leanEtag: formatWeakEtag(`lean:${fingerprint}`),
+    leanEtag,
     storageFormat: meta.storageFormat,
     updatedAt: meta.updatedAt,
     partitioned: meta.partitioned,
@@ -926,6 +1111,32 @@ function createSnapshot(
     },
     get leanBody(): Buffer {
       return (cachedLeanBody ??= Buffer.from(JSON.stringify(projectLeanStore(frozen)), "utf-8"));
+    },
+    getScopeEtag(scope: StoreScope, selectedId?: string): string {
+      if (scope === "full") return leanEtag;
+      const key = selectedId ? `${scope}:${selectedId}:${fingerprint}` : `${scope}:${fingerprint}`;
+      return formatWeakEtag(key);
+    },
+    getScopeBody(scope: StoreScope, selectedId?: string): Buffer {
+      if (scope === "full") {
+        return (cachedLeanBody ??= Buffer.from(JSON.stringify(projectLeanStore(frozen)), "utf-8"));
+      }
+      const cacheKey = selectedId ? `${scope}:${selectedId}` : scope;
+      const existing = cachedScopeBodies.get(cacheKey);
+      if (existing) return existing;
+      let payload: unknown;
+      if (scope === "bootstrap") {
+        payload = projectBootstrapStore(frozen);
+      } else if (scope === "resumes") {
+        payload = projectResumesStore(frozen, selectedId);
+      } else {
+        payload = projectOffersStore(frozen, selectedId);
+      }
+      const buf = Buffer.from(JSON.stringify(payload), "utf-8");
+      if (!selectedId) {
+        cachedScopeBodies.set(cacheKey, buf);
+      }
+      return buf;
     },
   };
   getStoreCache().snapshotsByDb.set(frozen, snapshot);

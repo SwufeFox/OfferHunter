@@ -1,4 +1,3 @@
-import { createHash } from "node:crypto";
 import { NextResponse } from "next/server";
 import {
   AVATAR_PLACEHOLDER,
@@ -9,15 +8,24 @@ import { buildResumeDocumentHtml } from "@/lib/resume-html";
 import { createSampleDatabase } from "@/lib/sample-profile";
 import { guardApiRequest } from "@/lib/security/access";
 import {
+  buildAvatarMediaUrl,
   deleteStore,
   getStoreSnapshot,
+  projectClientOffer,
+  projectClientProfile,
   projectClientResume,
   updateStore,
   writeStore,
   type GeneratedResumeRecord,
   type OfferStage,
+  type StoreScope,
 } from "@/lib/storage/db";
-import { matchesIfNoneMatch, patchResponse, storeResponse } from "@/lib/storage/store-http";
+import {
+  jsonEtagResponse,
+  mediaResponse,
+  patchResponse,
+  storeResponse,
+} from "@/lib/storage/store-http";
 import { recordTelemetryEvent } from "@/lib/telemetry/events";
 
 export const runtime = "nodejs";
@@ -29,6 +37,7 @@ const MAX_OFFER_NOTES_CHARS = 20_000;
 const MAX_TARGET_ROLES_COUNT = 20;
 const MAX_TARGET_ROLE_CHARS = 80;
 const VALID_OFFER_STAGES = new Set<OfferStage>(["saved", "greeted", "applied", "interview", "offer"]);
+const VALID_SCOPES = new Set<StoreScope>(["full", "bootstrap", "resumes", "offers"]);
 
 function isValidOfferStage(value: unknown): value is OfferStage {
   return typeof value === "string" && VALID_OFFER_STAGES.has(value as OfferStage);
@@ -81,10 +90,42 @@ export async function GET(request: Request) {
 
   try {
     const url = new URL(request.url);
+    const media = url.searchParams.get("media")?.trim();
+    const id = url.searchParams.get("id")?.trim();
+
+    if (media) {
+      const snapshot = await getStoreSnapshot(guard.workspaceId);
+      if (media === "avatar") {
+        return mediaResponse(snapshot.db.profile.avatarUrl, {
+          request,
+          workspaceCookie: guard.workspaceCookie,
+        });
+      }
+      if (media === "material" && id) {
+        const material = snapshot.db.materials.find((m) => m.id === id);
+        const resolved = resolveMaterialImageUrl(material?.dataUrl, snapshot.db.profile.avatarUrl);
+        return mediaResponse(resolved, {
+          request,
+          workspaceCookie: guard.workspaceCookie,
+        });
+      }
+      if (media === "offer-thumbnail" && id) {
+        const offer = snapshot.db.offers.find((o) => o.id === id);
+        return mediaResponse(offer?.aestheticDna.website?.thumbnail, {
+          request,
+          workspaceCookie: guard.workspaceCookie,
+        });
+      }
+      return NextResponse.json(
+        { error: "未找到对应的媒体资源。" },
+        { status: 404, headers: { "Cache-Control": "private, no-store", Vary: "Cookie" } },
+      );
+    }
+
     const resumeId = url.searchParams.get("resumeId")?.trim();
     const field = url.searchParams.get("field")?.trim();
 
-    if (resumeId && field === "latex") {
+    if (resumeId) {
       const snapshot = await getStoreSnapshot(guard.workspaceId);
       const resume = snapshot.db.generatedResumes.find((r) => r.id === resumeId);
       if (!resume) {
@@ -93,26 +134,50 @@ export async function GET(request: Request) {
           { status: 404, headers: { "Cache-Control": "private, no-store", Vary: "Cookie" } },
         );
       }
-      const payload = JSON.stringify({ id: resume.id, latex: resume.latex ?? "" });
-      const bodyBuf = Buffer.from(payload, "utf-8");
-      const etag = `W/"${createHash("sha1").update(bodyBuf).digest("base64url")}"`;
-      const headers = new Headers({
-        "Cache-Control": "private, no-cache, must-revalidate",
-        Vary: "Cookie",
-        ETag: etag,
-      });
-      if (guard.workspaceCookie) headers.append("Set-Cookie", guard.workspaceCookie);
-      if (matchesIfNoneMatch(request.headers.get("if-none-match"), etag)) {
-        return new Response(null, { status: 304, headers });
+      if (field === "latex") {
+        return jsonEtagResponse(
+          { id: resume.id, latex: resume.latex ?? "" },
+          { request, workspaceCookie: guard.workspaceCookie },
+        );
       }
-      headers.set("Content-Type", "application/json; charset=utf-8");
-      return new Response(bodyBuf, { status: 200, headers });
+      return jsonEtagResponse(
+        { resume: projectClientResume(resume, { includeBody: true }) },
+        { request, workspaceCookie: guard.workspaceCookie },
+      );
     }
+
+    const offerId = url.searchParams.get("offerId")?.trim();
+    if (offerId) {
+      const snapshot = await getStoreSnapshot(guard.workspaceId);
+      const offer = snapshot.db.offers.find((o) => o.id === offerId);
+      if (!offer) {
+        return NextResponse.json(
+          { error: "未找到对应的岗位记录。" },
+          { status: 404, headers: { "Cache-Control": "private, no-store", Vary: "Cookie" } },
+        );
+      }
+      return jsonEtagResponse(
+        { offer: projectClientOffer(offer, { includeBody: true }) },
+        { request, workspaceCookie: guard.workspaceCookie },
+      );
+    }
+
+    const rawScope = url.searchParams.get("scope")?.trim();
+    if (rawScope && !VALID_SCOPES.has(rawScope as StoreScope)) {
+      return NextResponse.json(
+        { error: "不支持的数据视图范围。" },
+        { status: 400, headers: { "Cache-Control": "private, no-store", Vary: "Cookie" } },
+      );
+    }
+    const scope = (rawScope as StoreScope | undefined) ?? "full";
+    const selectedId = url.searchParams.get("selectedId")?.trim() || undefined;
 
     return await storeResponse({
       workspaceId: guard.workspaceId,
       session: guard.session,
       request,
+      scope,
+      selectedId,
     });
   } catch {
     return NextResponse.json(
@@ -277,11 +342,13 @@ export async function POST(req: Request) {
       const err: { status: 400 | 413; error: string } = validationError;
       return NextResponse.json({ error: err.error }, { status: err.status });
     }
+    const clientAvatarUrl = buildAvatarMediaUrl(db.profile.avatarUrl);
     return patchResponse(
       {
         action: "set_avatar",
         cleared,
         ...(matchedMaterialId ? { materialId: matchedMaterialId } : {}),
+        ...(clientAvatarUrl ? { avatarUrl: clientAvatarUrl } : {}),
       },
       db.profile.updatedAt,
       guard.workspaceCookie,
@@ -320,7 +387,7 @@ export async function POST(req: Request) {
       if (validatedTargetRoles !== undefined) draft.profile.targetRoles = validatedTargetRoles;
     });
     return patchResponse(
-      { action: "profile", profile: db.profile },
+      { action: "profile", profile: projectClientProfile(db.profile) },
       db.profile.updatedAt,
       guard.workspaceCookie,
     );

@@ -67,6 +67,7 @@ export function WebsiteStyle({
                   src={design.thumbnail}
                   width="560"
                   height="350"
+                  loading="lazy"
                   alt={`${offer.company}官网首屏截图`}
                   className="mb-2 w-full rounded-lg border border-black/10"
                 />

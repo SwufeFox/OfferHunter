@@ -15,7 +15,7 @@ import {
 import { resolveMaterialImageUrl } from "@/lib/avatar-placeholder";
 import { guardApiRequest } from "@/lib/security/access";
 import { acquireRunSlot, buildRunSlotBusyResponse } from "@/lib/security/rate-limit";
-import { readStore, updateStore } from "@/lib/storage/db";
+import { projectClientProfile, readStore, updateStore } from "@/lib/storage/db";
 import { recordTelemetryEvent } from "@/lib/telemetry/events";
 import type { ProgressStepEvent, RunSummary } from "@/lib/types";
 import { createOpenAIWorld } from "@/lib/world/openai-world";
@@ -573,7 +573,7 @@ export async function POST(req: Request) {
         send("result", {
           patch: {
             action: "mentor_turn",
-            profile: updatedDb.profile,
+            profile: projectClientProfile(updatedDb.profile),
             dialog: updatedDb.dialog,
           },
           updatedAt: updatedDb.profile.updatedAt,

@@ -381,9 +381,12 @@ export function MaterialVaultPanel({
           <ul className="space-y-2">
             {materials.map((m) => {
               const resolvedImageUrl =
-                m.format === "image" ? resolveMaterialImageUrl(m.dataUrl, avatarUrl) : undefined;
+                m.format === "image"
+                  ? (m.imageUrl ?? resolveMaterialImageUrl(m.dataUrl, avatarUrl))
+                  : undefined;
               const isCurrentAvatar = Boolean(
-                avatarUrl && resolvedImageUrl && avatarUrl === resolvedImageUrl,
+                avatarUrl &&
+                  (m.isAvatar || (resolvedImageUrl && avatarUrl === resolvedImageUrl)),
               );
               return (
               <li
@@ -405,6 +408,7 @@ export function MaterialVaultPanel({
                     <img
                       src={resolvedImageUrl}
                       alt={m.name}
+                      loading="lazy"
                       className="h-8 w-8 shrink-0 rounded-lg border border-[var(--md-sys-color-outline-variant)] object-cover"
                     />
                   ) : (

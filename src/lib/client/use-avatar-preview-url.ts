@@ -49,7 +49,7 @@ export function useAvatarPreviewUrl(dataUrl?: string | null): string | undefined
   }, [dataUrl]);
 
   if (!dataUrl) return undefined;
-  if (dataUrl.startsWith("blob:")) return dataUrl;
+  if (dataUrl.startsWith("blob:") || dataUrl.startsWith("/api/store?media=")) return dataUrl;
   if (!isSafeRasterAvatarDataUrl(dataUrl)) return undefined;
   if (blobState && blobState.source === dataUrl) return blobState.url;
   return dataUrl;

@@ -11,7 +11,7 @@ import { indexResumeSources, materialLimits } from "@/lib/resume-evidence";
 import { guardApiRequest } from "@/lib/security/access";
 import { acquireRunSlot, buildRunSlotBusyResponse } from "@/lib/security/rate-limit";
 import { recordBetaTokenUsage, type LlmUsagePayload } from "@/lib/security/beta-budget";
-import { projectClientResume, readStore, updateStore } from "@/lib/storage/db";
+import { projectClientOffer, projectClientResume, readStore, updateStore } from "@/lib/storage/db";
 import { patchResponse } from "@/lib/storage/store-http";
 import {
   applyCustomCssToOfferHtml,
@@ -331,7 +331,7 @@ export async function POST(req: Request) {
             send("result", {
               patch: {
                 action: "tailor_offer",
-                offer: updatedOffer,
+                offer: projectClientOffer(updatedOffer, { includeBody: true }),
                 ...(linkedResume ? { linkedResume: projectClientResume(linkedResume) } : {}),
               },
               updatedAt: updated.profile.updatedAt,
@@ -377,7 +377,7 @@ export async function POST(req: Request) {
     return patchResponse(
       {
         action: "tailor_offer",
-        offer: updatedOffer,
+        offer: projectClientOffer(updatedOffer, { includeBody: true }),
         ...(linkedResume ? { linkedResume: projectClientResume(linkedResume) } : {}),
       },
       updated.profile.updatedAt,

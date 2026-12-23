@@ -1131,8 +1131,8 @@ export function ResumeBuilderView({
   }
 
   const fallbackMaterialAvatar = store.materials
-    .filter((m) => m.enabled && m.format === "image" && m.dataUrl)
-    .map((m) => resolveMaterialImageUrl(m.dataUrl, store.profile.avatarUrl))
+    .filter((m) => m.enabled && m.format === "image" && (m.imageUrl || m.dataUrl))
+    .map((m) => m.imageUrl ?? resolveMaterialImageUrl(m.dataUrl, store.profile.avatarUrl))
     .find(Boolean);
   const effectiveAvatarUrl = showAvatar
     ? (store.profile.avatarUrl ?? fallbackMaterialAvatar)
@@ -1142,6 +1142,27 @@ export function ResumeBuilderView({
 
   const selected: ClientGeneratedResumeRecord | null =
     store.generatedResumes.find((r) => r.id === selectedId) ?? store.generatedResumes[0] ?? null;
+
+  useEffect(() => {
+    if (!selected || selected.detailLoaded !== false) return;
+    let cancelled = false;
+    fetch(`/api/store?resumeId=${encodeURIComponent(selected.id)}`)
+      .then((res) => (res.ok ? res.json() : Promise.reject(new Error("resume detail fetch failed"))))
+      .then((data: { resume?: ClientGeneratedResumeRecord }) => {
+        if (cancelled || !data.resume) return;
+        const fullResume = data.resume;
+        onStoreUpdated((prev) => ({
+          ...prev,
+          generatedResumes: prev.generatedResumes.map((r) =>
+            r.id === fullResume.id ? fullResume : r,
+          ),
+        }));
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [selected?.id, selected?.detailLoaded, onStoreUpdated]);
 
   useEffect(() => {
     if (viewMode !== "latex" || !selected) return;
