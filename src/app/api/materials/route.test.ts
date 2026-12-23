@@ -37,7 +37,8 @@ registerHooks({
 });
 
 const { POST } = (await import("./route.ts")) as typeof import("./route");
-const { updateStore } = (await import("@/lib/storage/db")) as typeof import("@/lib/storage/db");
+const { readStore, updateStore } = (await import("@/lib/storage/db")) as typeof import("@/lib/storage/db");
+const { signWorkspaceToken } = (await import("@/lib/security/session")) as typeof import("@/lib/security/session");
 
 const PNG_HEADER = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]);
 
@@ -351,6 +352,202 @@ describe("POST /api/materials bounded concurrency", () => {
       assert.ok(!ocrCalledFor.includes("09-truncated-image.png"));
     } finally {
       globalThis.fetch = originalFetch;
+      if (prevApiKey === undefined) delete process.env.OPENAI_API_KEY;
+      else process.env.OPENAI_API_KEY = prevApiKey;
+      if (prevTier === undefined) delete process.env.OFFERHUNT_DEFAULT_TIER;
+      else process.env.OFFERHUNT_DEFAULT_TIER = prevTier;
+    }
+  });
+});
+
+const JPEG_HEADER = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10]);
+const GIF87A_HEADER = new Uint8Array([0x47, 0x49, 0x46, 0x38, 0x37, 0x61, 0x01, 0x00]);
+const GIF89A_HEADER = new Uint8Array([0x47, 0x49, 0x46, 0x38, 0x39, 0x61, 0x01, 0x00]);
+const WEBP_HEADER = new Uint8Array([
+  0x52, 0x49, 0x46, 0x46, // RIFF
+  0x10, 0x00, 0x00, 0x00, // chunk size
+  0x57, 0x45, 0x42, 0x50, // WEBP
+  0x56, 0x50, 0x38, 0x20, // VP8
+]);
+
+function makeRasterFile(name: string, header: Uint8Array, type: string, extraBytes = 16): File {
+  const bytes = new Uint8Array(header.length + extraBytes);
+  bytes.set(header, 0);
+  bytes.fill(0x2a, header.length);
+  return new File([bytes], name, { type });
+}
+
+describe("POST /api/materials raster MIME and magic-byte validation", () => {
+  const createdWorkspaces: string[] = [];
+
+  after(async () => {
+    for (const wid of createdWorkspaces) {
+      await rm(path.join(REPO_ROOT, ".offerhunt-data", "workspaces", wid), {
+        recursive: true,
+        force: true,
+      });
+    }
+  });
+
+  it("rejects marker.png with Content-Type image/svg+xml and SVG bytes and persists no material", async () => {
+    const prevApiKey = process.env.OPENAI_API_KEY;
+    delete process.env.OPENAI_API_KEY;
+
+    try {
+      const wid = makeWorkspaceId("testsvgmime");
+      createdWorkspaces.push(wid);
+
+      const inertSvg = '<svg xmlns="http://www.w3.org/2000/svg"><text>INERT_SVG_MARKER</text></svg>';
+      const formData = new FormData();
+      formData.append("files", new File([inertSvg], "marker.png", { type: "image/svg+xml" }));
+
+      const res = await POST(
+        new Request("http://127.0.0.1/api/materials", {
+          method: "POST",
+          headers: {
+            cookie: `oh_wid=${signWorkspaceToken(wid)}`,
+            "x-forwarded-for": "10.10.1.1",
+          },
+          body: formData,
+        }),
+      );
+
+      assert.equal(res.status, 400);
+      const store = await readStore(wid);
+      assert.equal(store.materials.length, 0);
+    } finally {
+      if (prevApiKey === undefined) delete process.env.OPENAI_API_KEY;
+      else process.env.OPENAI_API_KEY = prevApiKey;
+    }
+  });
+
+  it("rejects SVG or non-raster bytes even with allowed/empty/octet-stream MIME types", async () => {
+    const prevApiKey = process.env.OPENAI_API_KEY;
+    delete process.env.OPENAI_API_KEY;
+
+    try {
+      const inertSvg = '<svg xmlns="http://www.w3.org/2000/svg"><text>INERT_SVG_MARKER</text></svg>';
+      const cases = [
+        { name: "spoofed-png.png", type: "image/png", data: inertSvg },
+        { name: "spoofed-empty.png", type: "", data: inertSvg },
+        { name: "spoofed-octet.jpg", type: "application/octet-stream", data: inertSvg },
+        { name: "truncated-jpeg.jpg", type: "image/jpeg", data: new Uint8Array([0xff, 0xd8]) },
+        {
+          name: "non-webp-riff.webp",
+          type: "image/webp",
+          data: new Uint8Array([0x52, 0x49, 0x46, 0x46, 0x04, 0x00, 0x00, 0x00, 0x57, 0x41, 0x56, 0x45]),
+        },
+      ];
+
+      for (const [idx, tc] of cases.entries()) {
+        const wid = makeWorkspaceId(`testspoof${idx}`);
+        createdWorkspaces.push(wid);
+
+        const formData = new FormData();
+        formData.append("files", new File([tc.data], tc.name, { type: tc.type }));
+
+        const res = await POST(
+          new Request("http://127.0.0.1/api/materials", {
+            method: "POST",
+            headers: {
+              cookie: `oh_wid=${signWorkspaceToken(wid)}`,
+              "x-forwarded-for": `10.10.1.${idx + 2}`,
+            },
+            body: formData,
+          }),
+        );
+
+        assert.equal(res.status, 400, `expected 400 for ${tc.name} (${tc.type})`);
+        const store = await readStore(wid);
+        assert.equal(store.materials.length, 0, `expected no persisted materials for ${tc.name}`);
+      }
+    } finally {
+      if (prevApiKey === undefined) delete process.env.OPENAI_API_KEY;
+      else process.env.OPENAI_API_KEY = prevApiKey;
+    }
+  });
+
+  it("accepts valid PNG, JPEG, WebP, and GIF bytes and persists sniffed MIME types", async () => {
+    const prevApiKey = process.env.OPENAI_API_KEY;
+    const prevTier = process.env.OFFERHUNT_DEFAULT_TIER;
+    delete process.env.OPENAI_API_KEY;
+    process.env.OFFERHUNT_DEFAULT_TIER = "pro";
+
+    try {
+      const wid = makeWorkspaceId("testvalidimg");
+      createdWorkspaces.push(wid);
+
+      const formData = new FormData();
+      formData.append("files", makeRasterFile("sample.png", PNG_HEADER, "image/png"));
+      formData.append("files", makeRasterFile("sample.jpg", JPEG_HEADER, "image/jpeg"));
+      formData.append("files", makeRasterFile("sample.webp", WEBP_HEADER, "image/webp"));
+      formData.append("files", makeRasterFile("sample-87a.gif", GIF87A_HEADER, "image/gif"));
+      formData.append("files", makeRasterFile("sample-89a.gif", GIF89A_HEADER, "image/gif"));
+
+      const res = await POST(
+        new Request("http://127.0.0.1/api/materials", {
+          method: "POST",
+          headers: {
+            cookie: `oh_wid=${signWorkspaceToken(wid)}`,
+            "x-forwarded-for": "10.10.1.20",
+          },
+          body: formData,
+        }),
+      );
+
+      assert.equal(res.status, 200);
+      const store = await readStore(wid);
+      assert.equal(store.materials.length, 5);
+
+      const byName = new Map(store.materials.map((m) => [m.name, m.dataUrl ?? ""]));
+      assert.ok(byName.get("sample.png")?.startsWith("data:image/png;base64,"));
+      assert.ok(byName.get("sample.jpg")?.startsWith("data:image/jpeg;base64,"));
+      assert.ok(byName.get("sample.webp")?.startsWith("data:image/webp;base64,"));
+      assert.ok(byName.get("sample-87a.gif")?.startsWith("data:image/gif;base64,"));
+      assert.ok(byName.get("sample-89a.gif")?.startsWith("data:image/gif;base64,"));
+    } finally {
+      if (prevApiKey === undefined) delete process.env.OPENAI_API_KEY;
+      else process.env.OPENAI_API_KEY = prevApiKey;
+      if (prevTier === undefined) delete process.env.OFFERHUNT_DEFAULT_TIER;
+      else process.env.OFFERHUNT_DEFAULT_TIER = prevTier;
+    }
+  });
+
+  it("derives stored data URL MIME from magic bytes for empty, octet-stream, or mismatched allowed MIME types", async () => {
+    const prevApiKey = process.env.OPENAI_API_KEY;
+    const prevTier = process.env.OFFERHUNT_DEFAULT_TIER;
+    delete process.env.OPENAI_API_KEY;
+    process.env.OFFERHUNT_DEFAULT_TIER = "pro";
+
+    try {
+      const wid = makeWorkspaceId("testsniffmime");
+      createdWorkspaces.push(wid);
+
+      const formData = new FormData();
+      formData.append("files", makeRasterFile("empty-type.png", PNG_HEADER, ""));
+      formData.append("files", makeRasterFile("octet-jpeg.jpg", JPEG_HEADER, "application/octet-stream"));
+      formData.append("files", makeRasterFile("actually-jpeg.png", JPEG_HEADER, "image/png"));
+
+      const res = await POST(
+        new Request("http://127.0.0.1/api/materials", {
+          method: "POST",
+          headers: {
+            cookie: `oh_wid=${signWorkspaceToken(wid)}`,
+            "x-forwarded-for": "10.10.1.21",
+          },
+          body: formData,
+        }),
+      );
+
+      assert.equal(res.status, 200);
+      const store = await readStore(wid);
+      assert.equal(store.materials.length, 3);
+
+      const byName = new Map(store.materials.map((m) => [m.name, m.dataUrl ?? ""]));
+      assert.ok(byName.get("empty-type.png")?.startsWith("data:image/png;base64,"));
+      assert.ok(byName.get("octet-jpeg.jpg")?.startsWith("data:image/jpeg;base64,"));
+      assert.ok(byName.get("actually-jpeg.png")?.startsWith("data:image/jpeg;base64,"));
+    } finally {
       if (prevApiKey === undefined) delete process.env.OPENAI_API_KEY;
       else process.env.OPENAI_API_KEY = prevApiKey;
       if (prevTier === undefined) delete process.env.OFFERHUNT_DEFAULT_TIER;
