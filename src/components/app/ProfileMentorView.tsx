@@ -2,6 +2,7 @@
 
 import { memo, type RefObject, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { MaterialVaultPanel } from "@/components/app/MaterialVaultPanel";
+import { useMaterialElements } from "@/components/material/MaterialProvider";
 import { ElapsedTimer } from "@/components/ui/ElapsedTimer";
 import { useAnnounce } from "@/components/ui/LiveAnnouncer";
 import { StepStatusIndicator } from "@/components/ui/StepStatusIndicator";
@@ -523,6 +524,8 @@ const MentorChatComposer = memo(function MentorChatComposer({
   );
 });
 
+const PROFILE_MENTOR_MATERIAL_ELEMENTS = ["md-linear-progress"] as const;
+
 export const ProfileMentorView = memo(function ProfileMentorView({
   store,
   onStoreUpdated,
@@ -532,6 +535,7 @@ export const ProfileMentorView = memo(function ProfileMentorView({
   onExternalTopicConsumed,
   onReturnToOffer,
 }: ProfileMentorViewProps) {
+  useMaterialElements(PROFILE_MENTOR_MATERIAL_ELEMENTS);
   const [leftTab, setLeftTab] = useState<"profile" | "materials">("profile");
   const [showReview, setShowReview] = useState(true);
   const [uploading, setUploading] = useState(false);

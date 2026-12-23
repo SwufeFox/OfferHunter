@@ -17,6 +17,7 @@ import {
   X,
 } from "lucide-react";
 import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
+import { useMaterialElements } from "@/components/material/MaterialProvider";
 import { AccessibleInput, AccessibleTextarea, FormField } from "@/components/ui/FormField";
 import { useAnnounce } from "@/components/ui/LiveAnnouncer";
 import { resolveMaterialImageUrl } from "@/lib/avatar-placeholder";
@@ -67,11 +68,22 @@ function formatMeta(item: ClientMaterialItem): string {
   return `${(item.sizeBytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
+const MATERIAL_VAULT_ELEMENTS = [
+  "md-outlined-button",
+  "md-filled-tonal-button",
+  "md-text-button",
+  "md-icon-button",
+  "md-circular-progress",
+  "md-ripple",
+  "md-divider",
+] as const;
+
 export function MaterialVaultPanel({
   materials,
   avatarUrl,
   onStoreUpdated,
 }: MaterialVaultPanelProps) {
+  useMaterialElements(MATERIAL_VAULT_ELEMENTS);
   const inputRef = useRef<HTMLInputElement>(null);
   const uploadDropzoneRef = useRef<HTMLDivElement | null>(null);
   const [uploading, setUploading] = useState(false);
