@@ -683,6 +683,9 @@ export function ProfileMentorView({
       setLeftTab(next);
       setShowReview(false);
     }
+    if (typeof window !== "undefined" && window.matchMedia?.("(max-height: 520px)").matches) {
+      window.scrollTo({ top: 0, behavior: "instant" });
+    }
   }
   function selectMobileTab(idx: number) {
     if (idx <= 0) {
@@ -696,7 +699,7 @@ export function ProfileMentorView({
     }
   }
 
-  const reviewPanelClassName = `${showReview ? "flex" : "hidden"} relative min-h-0 min-w-0 flex-1 flex-col lg:flex lg:h-full`;
+  const reviewPanelClassName = `short-vh-flow ${showReview ? "flex" : "hidden"} relative min-h-0 min-w-0 flex-1 flex-col lg:flex lg:h-full`;
 
   return (
     <Tabs value={mobileTab} onValueChange={handleMobileTabChange}>
@@ -729,7 +732,7 @@ export function ProfileMentorView({
           selectMobileTab(mobileTabIndex - 1);
         }
       }}
-      className={`flex h-full min-h-0 flex-col overflow-hidden bg-white [overflow-wrap:anywhere] sm:rounded-[20px] ${
+      className={`short-vh-flow flex h-full min-h-0 flex-col overflow-hidden bg-white [overflow-wrap:anywhere] sm:rounded-[20px] ${
         isFirstVisitOnboarding ? "" : "lg:grid lg:grid-cols-[minmax(300px,29%)_1fr]"
       }`}
     >
@@ -753,11 +756,11 @@ export function ProfileMentorView({
           <TabPanel
             value={leftTab}
             controlledVisibility
-            className={`${showReview ? "hidden" : "flex"} min-h-0 flex-1 flex-col bg-[var(--md-sys-color-surface-container-low)] lg:flex lg:h-full`}
+            className={`short-vh-flow ${showReview ? "hidden" : "flex"} min-h-0 flex-1 flex-col bg-[var(--md-sys-color-surface-container-low)] lg:flex lg:h-full`}
           >
             <section
               aria-label="个人档案和素材"
-              className="flex min-h-0 flex-1 flex-col"
+              className="short-vh-flow flex min-h-0 flex-1 flex-col"
             >
               <Tabs value={leftTab} onValueChange={setLeftTab}>
                 <TabList
@@ -770,7 +773,7 @@ export function ProfileMentorView({
                     </Tab>
                   ))}
                 </TabList>
-                <div key={leftTab} className="flex-1 overflow-y-auto px-5 py-5 sm:px-7">
+                <div key={leftTab} className="short-vh-flow flex-1 overflow-y-auto px-5 py-5 sm:px-7">
                   <TabPanel value="materials">
                     <MaterialVaultPanel
                       materials={materials}
@@ -964,7 +967,7 @@ export function ProfileMentorView({
             void quickUploadFiles(e.dataTransfer.files);
           }
         }}
-        className="relative flex min-h-0 min-w-0 flex-1 flex-col"
+        className="short-vh-flow relative flex min-h-0 min-w-0 flex-1 flex-col"
       >
         {draggingOver && (
           <div className="pointer-events-none absolute inset-3 z-20 flex flex-col items-center justify-center gap-2 rounded-[22px] border-2 border-dashed border-[var(--md-sys-color-primary)] bg-[var(--md-sys-color-primary-container)]/85 text-[var(--md-sys-color-on-primary-container)] backdrop-blur-[2px]">
@@ -975,8 +978,8 @@ export function ProfileMentorView({
         <header className="sr-only shrink-0 items-center justify-between gap-2 lg:not-sr-only lg:flex lg:min-h-14 lg:px-8 lg:py-2">
           <h2 className="text-base font-semibold">建档对话</h2>
         </header>
-        <div ref={conversation} className="min-h-0 flex-1 overflow-y-auto px-5 sm:px-8">
-          <div className="mx-auto flex min-h-full max-w-[44rem] flex-col gap-5 py-5">
+        <div ref={conversation} className="short-vh-flow min-h-0 flex-1 overflow-y-auto px-5 sm:px-8">
+          <div className="short-vh-flow-inner mx-auto flex min-h-full max-w-[44rem] flex-col gap-5 py-5">
             <div
               role="log"
               aria-live="polite"
@@ -1160,7 +1163,7 @@ export function ProfileMentorView({
             )}
           </div>
         </div>
-        <div className="shrink-0 px-3 pb-2.5 pt-2 sm:px-8 sm:pb-6">
+        <div className="short-vh-composer shrink-0 px-3 pb-2.5 pt-2 sm:px-8 sm:pb-6">
           <div className="gemini-spark-box mx-auto max-w-[44rem]" data-active={busy}>
             <form
               className="rounded-[23px] bg-white px-4 pb-2.5 pt-3"
