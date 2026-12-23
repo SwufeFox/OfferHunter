@@ -508,6 +508,7 @@ interface WorkspaceCacheEntry {
   snapshot: StoreSnapshot | null;
   pending: { promise: Promise<StoreSnapshot> } | null;
   lastCheckedAt: number;
+  cacheGeneration: number;
 }
 
 interface StoreCacheState {
@@ -545,7 +546,7 @@ function getWorkspaceCache(workspaceId: string): WorkspaceCacheEntry {
       const oldestKey = cache.byWorkspace.keys().next().value;
       if (oldestKey) cache.byWorkspace.delete(oldestKey);
     }
-    entry = { snapshot: null, pending: null, lastCheckedAt: 0 };
+    entry = { snapshot: null, pending: null, lastCheckedAt: 0, cacheGeneration: 0 };
     cache.byWorkspace.set(workspaceId, entry);
   }
   return entry;
@@ -1143,8 +1144,21 @@ function createSnapshot(
   return snapshot;
 }
 
-function publishSnapshot(workspaceId: string, snapshot: StoreSnapshot): void {
+function publishSnapshot(
+  workspaceId: string,
+  snapshot: StoreSnapshot,
+  options?: { expectedGeneration?: number; incrementGeneration?: boolean },
+): void {
   const cache = getWorkspaceCache(workspaceId);
+  if (
+    options?.expectedGeneration !== undefined &&
+    cache.cacheGeneration !== options.expectedGeneration
+  ) {
+    return;
+  }
+  if (options?.incrementGeneration) {
+    cache.cacheGeneration += 1;
+  }
   cache.snapshot = snapshot;
   cache.lastCheckedAt = Date.now();
   cache.pending = null;
@@ -1796,8 +1810,10 @@ async function loadSnapshotFromDisk(
   }
 }
 
-// Callers hold the store read/write lock. Stat throttling only delays external
-// file edits; writes made through updateStore publish immediately.
+// Local filesystem callers hold the store read/write lock; cloud callers bypass
+// the in-process lock and guard cache publishing with cacheGeneration.
+// Stat throttling only delays external file edits; writes made through
+// updateStore publish immediately.
 async function loadLatestSnapshot(workspaceId: string, force = false): Promise<StoreSnapshot> {
   const cache = getWorkspaceCache(workspaceId);
   const cached = cache.snapshot;
@@ -1823,12 +1839,19 @@ async function loadLatestSnapshot(workspaceId: string, force = false): Promise<S
     }
   }
 
+  const readGeneration = getWorkspaceCache(workspaceId).cacheGeneration;
   const pending = (async () => {
     const existing = getWorkspaceCache(workspaceId).snapshot as InternalStoreSnapshot | null;
+    const touchLastChecked = () => {
+      const latestCache = getWorkspaceCache(workspaceId);
+      if (latestCache.cacheGeneration === readGeneration && latestCache.snapshot === existing) {
+        latestCache.lastCheckedAt = Date.now();
+      }
+    };
     if (isCloud) {
       if (!existing || force) {
         const snapshot = await loadSnapshotFromDisk(workspaceId, "unknown", existing);
-        publishSnapshot(workspaceId, snapshot);
+        publishSnapshot(workspaceId, snapshot, { expectedGeneration: readGeneration });
         return snapshot;
       }
 
@@ -1838,7 +1861,7 @@ async function loadLatestSnapshot(workspaceId: string, force = false): Promise<S
       if (existing.storageFormat === "partitioned") {
         const result = await cfStoreGetIfChanged(manifestKey, existing.fingerprint);
         if (result.status === "unchanged") {
-          getWorkspaceCache(workspaceId).lastCheckedAt = Date.now();
+          touchLastChecked();
           return existing;
         }
         if (result.status === "changed") {
@@ -1848,7 +1871,7 @@ async function loadLatestSnapshot(workspaceId: string, force = false): Promise<S
             result.etag,
             existing,
           );
-          publishSnapshot(workspaceId, snapshot);
+          publishSnapshot(workspaceId, snapshot, { expectedGeneration: readGeneration });
           return snapshot;
         }
         // Manifest missing: fall back to legacy store.json if present, else empty missing
@@ -1859,7 +1882,7 @@ async function loadLatestSnapshot(workspaceId: string, force = false): Promise<S
             storageFormat: "legacy",
             updatedAt: db.profile.updatedAt,
           });
-          publishSnapshot(workspaceId, snapshot);
+          publishSnapshot(workspaceId, snapshot, { expectedGeneration: readGeneration });
           return snapshot;
         }
         const empty = createEmptyDatabase();
@@ -1867,7 +1890,7 @@ async function loadLatestSnapshot(workspaceId: string, force = false): Promise<S
           storageFormat: "missing",
           updatedAt: empty.profile.updatedAt,
         });
-        publishSnapshot(workspaceId, snapshot);
+        publishSnapshot(workspaceId, snapshot, { expectedGeneration: readGeneration });
         return snapshot;
       }
 
@@ -1880,18 +1903,18 @@ async function loadLatestSnapshot(workspaceId: string, force = false): Promise<S
           manifestObj.etag,
           existing,
         );
-        publishSnapshot(workspaceId, snapshot);
+        publishSnapshot(workspaceId, snapshot, { expectedGeneration: readGeneration });
         return snapshot;
       }
 
       const legacyResult = await cfStoreGetIfChanged(legacyKey, existing.fingerprint);
       if (legacyResult.status === "unchanged") {
-        getWorkspaceCache(workspaceId).lastCheckedAt = Date.now();
+        touchLastChecked();
         return existing;
       }
       if (legacyResult.status === "missing") {
         if (existing.fingerprint === "missing") {
-          getWorkspaceCache(workspaceId).lastCheckedAt = Date.now();
+          touchLastChecked();
           return existing;
         }
         const empty = createEmptyDatabase();
@@ -1899,7 +1922,7 @@ async function loadLatestSnapshot(workspaceId: string, force = false): Promise<S
           storageFormat: "missing",
           updatedAt: empty.profile.updatedAt,
         });
-        publishSnapshot(workspaceId, snapshot);
+        publishSnapshot(workspaceId, snapshot, { expectedGeneration: readGeneration });
         return snapshot;
       }
       const db = parseStore(legacyResult.text);
@@ -1907,17 +1930,17 @@ async function loadLatestSnapshot(workspaceId: string, force = false): Promise<S
         storageFormat: "legacy",
         updatedAt: db.profile.updatedAt,
       });
-      publishSnapshot(workspaceId, snapshot);
+      publishSnapshot(workspaceId, snapshot, { expectedGeneration: readGeneration });
       return snapshot;
     }
 
     const fingerprint = await storeFingerprint(workspaceId);
     if (existing?.fingerprint === fingerprint) {
-      getWorkspaceCache(workspaceId).lastCheckedAt = Date.now();
+      touchLastChecked();
       return existing;
     }
     const snapshot = await loadSnapshotFromDisk(workspaceId, fingerprint, existing);
-    publishSnapshot(workspaceId, snapshot);
+    publishSnapshot(workspaceId, snapshot, { expectedGeneration: readGeneration });
     return snapshot;
   })();
 
@@ -1944,11 +1967,11 @@ async function loadLatestSnapshot(workspaceId: string, force = false): Promise<S
 
 export async function getStoreSnapshot(workspaceId: string): Promise<StoreSnapshot> {
   const id = assertWorkspaceId(workspaceId);
-  const release = await acquireStoreLock(id, "read");
+  const release = usesR2Storage() ? null : await acquireStoreLock(id, "read");
   try {
     return await loadLatestSnapshot(id);
   } finally {
-    release();
+    release?.();
   }
 }
 
@@ -1962,7 +1985,7 @@ export async function readStore(workspaceId: string): Promise<OfferHuntDatabase>
 
 export async function writeStore(workspaceId: string, db: OfferHuntDatabase): Promise<void> {
   const id = assertWorkspaceId(workspaceId);
-  const release = await acquireStoreLock(id, "write");
+  const release = usesR2Storage() ? null : await acquireStoreLock(id, "write");
   try {
     const normalized = normalizeStore(db);
     const now = Date.now();
@@ -1979,9 +2002,10 @@ export async function writeStore(workspaceId: string, db: OfferHuntDatabase): Pr
         updatedAt: now,
         partitioned: delta.partitioned,
       }),
+      { incrementGeneration: true },
     );
   } finally {
-    release();
+    release?.();
   }
 }
 
@@ -1990,7 +2014,7 @@ export async function updateStore(
   mutator: (db: OfferHuntDatabase) => OfferHuntDatabase | void,
 ): Promise<OfferHuntDatabase> {
   const id = assertWorkspaceId(workspaceId);
-  const release = await acquireStoreLock(id, "write");
+  const release = usesR2Storage() ? null : await acquireStoreLock(id, "write");
   try {
     for (let attempt = 0; attempt < 4; attempt++) {
       const cachedForWrite =
@@ -2074,18 +2098,18 @@ export async function updateStore(
         updatedAt: now,
         partitioned: delta.partitioned,
       });
-      publishSnapshot(id, snapshot);
+      publishSnapshot(id, snapshot, { incrementGeneration: true });
       return snapshot.db;
     }
     throw new Error("档案正在被其他请求更新，请重试。");
   } finally {
-    release();
+    release?.();
   }
 }
 
 export async function deleteStore(workspaceId: string): Promise<OfferHuntDatabase> {
   const id = assertWorkspaceId(workspaceId);
-  const release = await acquireStoreLock(id, "write");
+  const release = usesR2Storage() ? null : await acquireStoreLock(id, "write");
   try {
     if (usesR2Storage()) {
       await cfStoreDeletePrefix(getWorkspacePrefix(id));
@@ -2097,9 +2121,9 @@ export async function deleteStore(workspaceId: string): Promise<OfferHuntDatabas
       storageFormat: "missing",
       updatedAt: empty.profile.updatedAt,
     });
-    publishSnapshot(id, snapshot);
+    publishSnapshot(id, snapshot, { incrementGeneration: true });
     return snapshot.db;
   } finally {
-    release();
+    release?.();
   }
 }
