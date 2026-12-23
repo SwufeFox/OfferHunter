@@ -6,6 +6,36 @@ import { AVATAR_PLACEHOLDER, hasAvatarSource } from "@/lib/avatar-placeholder";
  * ensuring the AI can freely craft any layout/typography/palette while never altering facts.
  */
 
+export type ResumeDocumentLanguage = "en" | "zh-CN";
+
+const CJK_CHAR_RE = /[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]/g;
+const LATIN_CHAR_RE = /[A-Za-z]/g;
+const URL_RE = /https?:\/\/[^\s)>]+/gi;
+
+/**
+ * Determines the primary document language ("en" or "zh-CN") from CJK and Latin
+ * character ratios, honoring an explicit override when provided.
+ */
+export function detectDocumentLanguage(
+  text: string,
+  override?: ResumeDocumentLanguage,
+): ResumeDocumentLanguage {
+  if (override === "en" || override === "zh-CN") {
+    return override;
+  }
+
+  const cleaned = text.replace(URL_RE, " ");
+  const cjkCount = (cleaned.match(CJK_CHAR_RE) ?? []).length;
+  const latinCount = (cleaned.match(LATIN_CHAR_RE) ?? []).length;
+
+  if (latinCount === 0) {
+    return "zh-CN";
+  }
+
+  const cjkRatio = cjkCount / (cjkCount + latinCount);
+  return cjkCount === 0 || cjkRatio < 0.08 ? "en" : "zh-CN";
+}
+
 function escapeHtml(text: string): string {
   return text
     .replace(/&/g, "&amp;")
@@ -241,7 +271,11 @@ interface ParsedSection {
   looseParas: string[];
 }
 
-function buildSemanticResumeBody(markdown: string, avatarUrl?: string): string {
+function buildSemanticResumeBody(
+  markdown: string,
+  avatarUrl?: string,
+  lang: ResumeDocumentLanguage = "zh-CN",
+): string {
   const lines = markdown.split(/\r?\n/);
 
   let name = "";
@@ -252,7 +286,8 @@ function buildSemanticResumeBody(markdown: string, avatarUrl?: string): string {
   let currentContext = "";
   let currentItem: ParsedSection["items"][number] | null = null;
 
-  const ensureSection = (heading = "核心经历") => {
+  const defaultSectionHeading = lang === "en" ? "Experience" : "核心经历";
+  const ensureSection = (heading = defaultSectionHeading) => {
     if (!currentSection) {
       currentSection = { heading, items: [], looseParas: [] };
       sections.push(currentSection);
@@ -363,8 +398,9 @@ function buildSemanticResumeBody(markdown: string, avatarUrl?: string): string {
     else sec.looseParas.push(paraHtml);
   }
 
+  const fallbackAvatarAlt = lang === "en" ? "Avatar" : "头像";
   const avatarHtml = hasAvatarSource(avatarUrl)
-    ? `<img class="resume-avatar" src="${AVATAR_PLACEHOLDER}" alt="${escapeHtml(name || "头像")}" />`
+    ? `<img class="resume-avatar" src="${AVATAR_PLACEHOLDER}" alt="${escapeHtml(name || fallbackAvatarAlt)}" />`
     : "";
 
   const headerHtml = `
@@ -430,24 +466,27 @@ export function buildResumeDocumentHtml(
     title?: string;
     avatarUrl?: string;
     customCss?: string;
+    lang?: ResumeDocumentLanguage;
   } = {},
 ): string {
+  const lang = detectDocumentLanguage(markdown, options.lang);
+  const fallbackTitle = lang === "en" ? "OfferHunt Tailored Resume" : "OfferHunt 定制简历";
   const safeCustom = options.customCss ? sanitizeResumeCss(options.customCss) : "";
   const css = safeCustom
     ? `${DEFAULT_RESUME_CSS}\n/* --- AI Custom Visual Language --- */\n${safeCustom}`
     : DEFAULT_RESUME_CSS;
 
   return `<!DOCTYPE html>
-<html lang="zh-CN">
+<html lang="${lang}">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data: blob:;" />
-  <title>${escapeHtml(options.title || "OfferHunt 定制简历")}</title>
+  <title>${escapeHtml(options.title || fallbackTitle)}</title>
   <style>${css}</style>
 </head>
 <body>
-${buildSemanticResumeBody(markdown, options.avatarUrl)}
+${buildSemanticResumeBody(markdown, options.avatarUrl, lang)}
 </body>
 </html>`;
 }

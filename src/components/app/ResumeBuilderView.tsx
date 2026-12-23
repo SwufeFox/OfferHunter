@@ -30,7 +30,6 @@ import { useAnnounce } from "@/components/ui/LiveAnnouncer";
 import { TactileStepSlider, type StepSliderOption } from "@/components/ui/TactileStepSlider";
 import {
   hydrateAvatarHtml,
-  isSafeRasterAvatarDataUrl,
   resolveMaterialImageUrl,
 } from "@/lib/avatar-placeholder";
 import { AiEditStreamSanitizer } from "@/lib/client/ai-edit-stream-sanitizer";
@@ -70,9 +69,6 @@ const THEMES: Record<
     accent: string;
     headingClass: string;
     bodyClass: string;
-    printFontHeading: string;
-    printFontBody: string;
-    printH3Bg: string;
   }
 > = {
   offerhunter: {
@@ -80,52 +76,25 @@ const THEMES: Record<
     accent: "#0b57d0",
     headingClass: "font-editorial",
     bodyClass: "font-editorial",
-    printFontHeading: '"Newsreader", "Georgia", "Songti SC", "Noto Serif SC", serif',
-    printFontBody: '"Newsreader", "Georgia", "Songti SC", "Noto Serif SC", serif',
-    printH3Bg: "#f0f4f9",
   },
   minimal: {
     label: "极简黑白",
     accent: "#111827",
     headingClass: "font-sans",
     bodyClass: "font-sans",
-    printFontHeading: '"Roboto Flex", "PingFang SC", "Noto Sans SC", system-ui, sans-serif',
-    printFontBody: '"Roboto Flex", "PingFang SC", "Noto Sans SC", system-ui, sans-serif',
-    printH3Bg: "#f5f5f5",
   },
   academic: {
     label: "等宽标题",
     accent: "#0f172a",
     headingClass: "font-code",
     bodyClass: "font-sans",
-    printFontHeading: '"JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace',
-    printFontBody: '"Roboto Flex", "PingFang SC", "Noto Sans SC", system-ui, sans-serif',
-    printH3Bg: "#f1f5f9",
   },
 };
-
-function escapeHtml(text: string): string {
-  return text
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;")
-    .replace(/'/g, "&#39;");
-}
 
 function stripMetaNoise(text: string): string {
   return text
     .replace(/[（(][^）)]*(?:HTTP\s*\d+|公开可核验|公开可访问|HR\s*可直接查看)[^）)]*[）)]/gi, "")
     .trim();
-}
-
-function formatInlineHtml(text: string, accent: string): string {
-  return escapeHtml(stripMetaNoise(text))
-    .replace(
-      /\[([^\]]+)\]\((https?:\/\/[^)]+)\)/g,
-      `<a href="$2" target="_blank" rel="noreferrer" style="color:${accent};text-decoration:underline;">$1</a>`,
-    )
-    .replace(/\*\*(.+?)\*\*/g, `<strong style="color:${accent};font-weight:700;">$1</strong>`);
 }
 
 function renderInlineRichText(text: string, accent: string): ReactNode[] {
@@ -170,183 +139,6 @@ function renderInlineRichText(text: string, accent: string): ReactNode[] {
   }
   if (lastIndex < cleaned.length) tokens.push(cleaned.slice(lastIndex));
   return tokens;
-}
-
-/**
- * Generates a crisp, theme-aware, A4 print-ready HTML document directly from the
- * user's live/edited Markdown outline so PDF export always reflects the active
- * theme and every live edit.
- */
-function buildPrintableResumeHtml(
-  markdown: string,
-  theme: VisualTheme,
-  title: string,
-  avatarUrl?: string,
-): string {
-  const t = THEMES[theme];
-  const lines = markdown.split(/\r?\n/);
-
-  const firstSectionIdx = lines.findIndex((raw) => raw.trim().startsWith("## "));
-  const headerLines = firstSectionIdx > 0 ? lines.slice(0, firstSectionIdx) : lines.slice(0, 7);
-  const restLines = firstSectionIdx > 0 ? lines.slice(firstSectionIdx) : lines.slice(7);
-
-  const renderLines = (slice: string[]) =>
-    slice.map((raw) => {
-      const line = raw.trim();
-      if (!line) return `<div class="spacer"></div>`;
-
-      if (line.startsWith("# ") && !line.startsWith("##")) {
-        return `<h1>${escapeHtml(line.slice(2))}</h1>`;
-      }
-      if (line.startsWith("## ")) {
-        return `<h2>${escapeHtml(line.slice(3))}</h2>`;
-      }
-      if (line.startsWith("### ")) {
-        return `<h3>${escapeHtml(line.slice(4))}</h3>`;
-      }
-      if (line.startsWith("#### ")) {
-        return `<h4>${escapeHtml(line.slice(5))}</h4>`;
-      }
-      if (line.startsWith("> ")) {
-        return `<blockquote style="margin:6px 0;padding:4px 10px;border-left:2px solid ${t.accent};color:#444746;">${formatInlineHtml(line.slice(2), t.accent)}</blockquote>`;
-      }
-      if (/^(?:-\s+|\*\s+)亮点[:：]/.test(line)) {
-        return `<p class="highlight">${formatInlineHtml(line.replace(/^(?:-\s+|\*\s+)/, ""), t.accent)}</p>`;
-      }
-      if (/^(?:-\s+|\*\s+)/.test(line)) {
-        const content = line.replace(/^(?:-\s+|\*\s+)/, "");
-        const boldMatch = content.match(/^\*\*(.+?)\*\*[:：]?\s*(.*)$/);
-        if (boldMatch) {
-          return `<div class="bullet"><span class="dot"></span><p><strong class="key">${escapeHtml(
-            boldMatch[1],
-          )}</strong>${boldMatch[2] ? ` · ${formatInlineHtml(boldMatch[2], t.accent)}` : ""}</p></div>`;
-        }
-        return `<div class="bullet"><span class="dot"></span><p>${formatInlineHtml(content, t.accent)}</p></div>`;
-      }
-      return `<p class="para">${formatInlineHtml(line, t.accent)}</p>`;
-    });
-
-  const safeAvatar =
-    avatarUrl && isSafeRasterAvatarDataUrl(avatarUrl)
-      ? `<img class="avatar" src="${escapeHtml(avatarUrl)}" alt="头像" />`
-      : "";
-
-  const bodyParts = [
-    `<div class="resume-header"><div class="resume-header-main">${renderLines(headerLines).join("\n")}</div>${safeAvatar}</div>`,
-    ...renderLines(restLines),
-  ];
-
-  return `<!DOCTYPE html>
-<html lang="zh-CN">
-<head>
-  <meta charset="utf-8" />
-  <title>${escapeHtml(title)}</title>
-  <style>
-    @page { size: A4; margin: 14mm 16mm; }
-    * { box-sizing: border-box; }
-    body {
-      margin: 0;
-      padding: 0;
-      color: #1f1f1f;
-      background: #ffffff;
-      font-family: ${t.printFontBody};
-      font-size: 13px;
-      line-height: 1.6;
-      -webkit-print-color-adjust: exact;
-      print-color-adjust: exact;
-    }
-    .sheet {
-      max-width: 780px;
-      margin: 0 auto;
-      padding: 28px 36px;
-    }
-    @media print {
-      .sheet { max-width: none; padding: 0; }
-    }
-    .spacer { height: 6px; }
-    .resume-header {
-      display: flex;
-      align-items: flex-start;
-      justify-content: space-between;
-      gap: 20px;
-    }
-    .resume-header-main { flex: 1; min-width: 0; }
-    .avatar {
-      width: 74px;
-      height: 92px;
-      object-fit: cover;
-      border-radius: 8px;
-      border: 1px solid #e2e8f0;
-      flex-shrink: 0;
-    }
-    h1 {
-      margin: 0 0 6px 0;
-      font-family: ${t.printFontHeading};
-      font-size: 24px;
-      font-weight: 700;
-      letter-spacing: -0.02em;
-      color: #0f172a;
-    }
-    h2 {
-      margin: 18px 0 8px 0;
-      padding-bottom: 4px;
-      font-family: ${t.printFontHeading};
-      font-size: 15px;
-      font-weight: 700;
-      color: ${t.accent};
-      border-bottom: 2px solid ${t.accent};
-    }
-    h3 {
-      margin: 12px 0 6px 0;
-      padding: 4px 10px;
-      font-size: 13px;
-      font-weight: 600;
-      color: #1f1f1f;
-      background: ${t.printH3Bg};
-      border-left: 3px solid ${t.accent};
-      border-radius: 3px;
-    }
-    h4 {
-      margin: 10px 0 4px 0;
-      font-size: 13.5px;
-      font-weight: 700;
-      color: ${t.accent};
-    }
-    p { margin: 2px 0; }
-    p.highlight {
-      margin: 4px 0 6px 0;
-      font-weight: 600;
-      color: ${t.accent};
-    }
-    p.para { color: #374151; }
-    .bullet {
-      display: flex;
-      align-items: flex-start;
-      gap: 8px;
-      padding-left: 6px;
-      margin: 3px 0;
-      color: #374151;
-    }
-    .bullet .dot {
-      margin-top: 8px;
-      width: 4px;
-      height: 4px;
-      border-radius: 9999px;
-      background: #94a3b8;
-      flex-shrink: 0;
-    }
-    .bullet strong.key {
-      color: ${t.accent};
-      font-weight: 700;
-    }
-  </style>
-</head>
-<body>
-  <article class="sheet">
-    ${bodyParts.join("\n    ")}
-  </article>
-</body>
-</html>`;
 }
 
 function renderOutlineLine(
