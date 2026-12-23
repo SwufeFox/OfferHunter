@@ -340,6 +340,9 @@ export function useFocusTrap(
       isElementVisible(preferred)
     ) {
       preferred.focus({ preventScroll: true });
+      if (container.scrollHeight > container.clientHeight) {
+        preferred.scrollIntoView?.({ block: "nearest" });
+      }
     } else {
       const focusables = getFocusableElements(container);
       const first = focusables[0];
@@ -379,6 +382,7 @@ export function useFocusTrap(
         ) {
           e.preventDefault();
           last.focus();
+          last.scrollIntoView?.({ block: "nearest" });
         }
       } else if (
         !current ||
@@ -391,6 +395,7 @@ export function useFocusTrap(
       ) {
         e.preventDefault();
         first.focus();
+        first.scrollIntoView?.({ block: "nearest" });
       }
     }
 
@@ -419,6 +424,45 @@ export function useFocusTrap(
 // AccessibleDialog component
 // ---------------------------------------------------------------------------
 
+/**
+ * Enforced base layout classes for the backdrop and panel so consumer overrides
+ * cannot accidentally drop fixed positioning, viewport height caps, or vertical
+ * scrolling (WCAG 2.2 SC 1.4.10 Reflow / Technique C31 / Failure F102).
+ *
+ * Tailwind v4 emits `.max-h-[90dvh]` before `.max-h-[90vh]` alphabetically, so
+ * `supports-[max-height:90dvh]:max-h-[90dvh]` ensures modern browsers apply
+ * `90dvh` while older browsers without `dvh` support fall back to `90vh`.
+ */
+export const ACCESSIBLE_DIALOG_BACKDROP_BASE_CLASS =
+  "dialog-backdrop-enter fixed inset-0 z-50 flex items-center justify-center overflow-y-auto overscroll-contain";
+
+export const ACCESSIBLE_DIALOG_DEFAULT_BACKDROP_CLASS =
+  "bg-black/35 p-2 sm:p-4";
+
+export const ACCESSIBLE_DIALOG_PANEL_BASE_CLASS =
+  "dialog-panel-enter max-h-[90vh] max-h-[90dvh] supports-[max-height:90dvh]:max-h-[90dvh] overflow-y-auto overscroll-contain my-auto";
+
+export const ACCESSIBLE_DIALOG_DEFAULT_PANEL_CLASS =
+  "w-full max-w-md rounded-[24px] bg-white p-5 shadow-xl sm:p-6";
+
+export function composeAccessibleDialogBackdropClassName(
+  backdropClassName = ACCESSIBLE_DIALOG_DEFAULT_BACKDROP_CLASS,
+): string {
+  const trimmed = backdropClassName.trim();
+  return trimmed
+    ? `${ACCESSIBLE_DIALOG_BACKDROP_BASE_CLASS} ${trimmed}`
+    : ACCESSIBLE_DIALOG_BACKDROP_BASE_CLASS;
+}
+
+export function composeAccessibleDialogPanelClassName(
+  panelClassName = ACCESSIBLE_DIALOG_DEFAULT_PANEL_CLASS,
+): string {
+  const trimmed = panelClassName.trim();
+  return trimmed
+    ? `${ACCESSIBLE_DIALOG_PANEL_BASE_CLASS} ${trimmed}`
+    : ACCESSIBLE_DIALOG_PANEL_BASE_CLASS;
+}
+
 export interface AccessibleDialogIds {
   titleId: string;
   descriptionId: string;
@@ -440,7 +484,9 @@ export interface AccessibleDialogProps {
   returnFocusTo?: RefObject<HTMLElement | null>;
   /** Optional fallback element to focus on close if the original trigger disconnected. */
   fallbackFocusRef?: RefObject<HTMLElement | null>;
+  /** Visual styling overrides for the backdrop (background, blur, padding). */
   backdropClassName?: string;
+  /** Visual styling overrides for the panel (width, border, surface, padding). */
   panelClassName?: string;
   children: ReactNode | ((ids: AccessibleDialogIds) => ReactNode);
 }
@@ -455,8 +501,8 @@ export function AccessibleDialog({
   initialFocusRef,
   returnFocusTo,
   fallbackFocusRef,
-  backdropClassName = "fixed inset-0 z-50 flex items-center justify-center bg-black/35 p-4",
-  panelClassName = "w-full max-w-md rounded-[24px] bg-white p-6 shadow-xl",
+  backdropClassName = ACCESSIBLE_DIALOG_DEFAULT_BACKDROP_CLASS,
+  panelClassName = ACCESSIBLE_DIALOG_DEFAULT_PANEL_CLASS,
   children,
 }: AccessibleDialogProps) {
   const titleId = useId();
@@ -512,7 +558,7 @@ export function AccessibleDialog({
     <div ref={portalHostRef} data-accessible-dialog-root="">
       {open && (
         <div
-          className={`dialog-backdrop-enter ${backdropClassName}`}
+          className={composeAccessibleDialogBackdropClassName(backdropClassName)}
           onClick={(e) => {
             if (e.target === e.currentTarget && !busy) {
               onCloseRef.current();
@@ -527,7 +573,7 @@ export function AccessibleDialog({
             aria-labelledby={ariaLabel ? undefined : titleId}
             aria-describedby={hasDescription ? descriptionId : undefined}
             tabIndex={-1}
-            className={`dialog-panel-enter ${panelClassName}`}
+            className={composeAccessibleDialogPanelClassName(panelClassName)}
           >
             {content}
           </div>
