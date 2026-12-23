@@ -273,6 +273,101 @@ export async function cfStoreListKeys(prefix: string, limit = 500): Promise<stri
 }
 
 const R2_LIST_VALUES_CONCURRENCY = 6;
+const D1_RANGE_PAGE_SIZE = 15000;
+
+async function fetchR2ValuesBounded(
+  bucket: R2BucketLike,
+  keys: string[],
+): Promise<Array<{ key: string; text: string }>> {
+  if (keys.length === 0) return [];
+
+  const results: Array<{ key: string; text: string } | null> = new Array(keys.length).fill(null);
+  let nextIndex = 0;
+  const workerCount = Math.min(R2_LIST_VALUES_CONCURRENCY, keys.length);
+
+  async function worker(): Promise<void> {
+    while (nextIndex < keys.length) {
+      const idx = nextIndex++;
+      const key = keys[idx];
+      const obj = await bucket.get(key);
+      if (!obj || !("text" in obj) || typeof obj.text !== "function") continue;
+      const text = await obj.text();
+      results[idx] = { key, text };
+    }
+  }
+
+  await Promise.all(Array.from({ length: workerCount }, () => worker()));
+  return results.filter((item): item is { key: string; text: string } => item !== null);
+}
+
+function commonPrefix(a: string, b: string): string {
+  const maxLen = Math.min(a.length, b.length);
+  let i = 0;
+  while (i < maxLen && a.charCodeAt(i) === b.charCodeAt(i)) {
+    i++;
+  }
+  return a.slice(0, i);
+}
+
+export async function cfStoreListRange(
+  startKey: string,
+  endKey: string,
+  limit = D1_RANGE_PAGE_SIZE,
+  pageSize = D1_RANGE_PAGE_SIZE,
+): Promise<Array<{ key: string; text: string }>> {
+  const safeLimit = Math.floor(limit);
+  if (safeLimit <= 0 || startKey >= endKey) return [];
+  const mode = getCloudStorageMode();
+  const env = getCfEnv();
+
+  if (mode === "d1") {
+    if (!env.STORE_DB) throw new Error("STORE_DB D1 绑定缺失");
+    const safePageSize = Math.max(1, Math.floor(pageSize));
+    const results: Array<{ key: string; text: string }> = [];
+    let cursorStart = startKey;
+    let isFirstPage = true;
+
+    while (results.length < safeLimit) {
+      const remaining = safeLimit - results.length;
+      const fetchLimit = Math.min(safePageSize, remaining);
+      const sql = isFirstPage
+        ? "SELECT key, value FROM kv_blobs WHERE key >= ? AND key < ? ORDER BY key ASC LIMIT ?"
+        : "SELECT key, value FROM kv_blobs WHERE key > ? AND key < ? ORDER BY key ASC LIMIT ?";
+      const res = await env.STORE_DB.prepare(sql)
+        .bind(cursorStart, endKey, fetchLimit)
+        .all<{ key: string; value: string }>();
+      const rows = res.results ?? [];
+      for (const r of rows) {
+        results.push({ key: r.key, text: r.value });
+      }
+      if (rows.length < fetchLimit) {
+        break;
+      }
+      const nextCursor = rows[rows.length - 1].key;
+      if (!isFirstPage && nextCursor <= cursorStart) {
+        break;
+      }
+      cursorStart = nextCursor;
+      isFirstPage = false;
+    }
+
+    return results;
+  }
+
+  if (mode === "r2") {
+    if (!env.STORE_BUCKET) throw new Error("STORE_BUCKET R2 绑定缺失");
+    const bucket = env.STORE_BUCKET;
+    const prefix = commonPrefix(startKey, endKey);
+    const listed = await bucket.list({ prefix, limit: safeLimit });
+    const keys = listed.objects
+      .map((o) => o.key)
+      .filter((key) => key >= startKey && key < endKey)
+      .slice(0, safeLimit);
+    return fetchR2ValuesBounded(bucket, keys);
+  }
+
+  return [];
+}
 
 export async function cfStoreListValues(
   prefix: string,
@@ -297,25 +392,56 @@ export async function cfStoreListValues(
     const bucket = env.STORE_BUCKET;
     const listed = await bucket.list({ prefix, limit });
     const keys = listed.objects.map((o) => o.key);
-    if (keys.length === 0) return [];
+    return fetchR2ValuesBounded(bucket, keys);
+  }
 
-    const results: Array<{ key: string; text: string } | null> = new Array(keys.length).fill(null);
-    let nextIndex = 0;
-    const workerCount = Math.min(R2_LIST_VALUES_CONCURRENCY, keys.length);
+  return [];
+}
 
-    async function worker(): Promise<void> {
-      while (nextIndex < keys.length) {
-        const idx = nextIndex++;
-        const key = keys[idx];
-        const obj = await bucket.get(key);
-        if (!obj || !("text" in obj) || typeof obj.text !== "function") continue;
-        const text = await obj.text();
-        results[idx] = { key, text };
+export async function cfStoreListValuesByPrefixes(
+  prefixes: string[],
+  limitPerPrefix = 500,
+): Promise<Array<{ key: string; text: string }>> {
+  if (prefixes.length === 0 || limitPerPrefix <= 0) return [];
+  const mode = getCloudStorageMode();
+  const env = getCfEnv();
+
+  if (mode === "r2") {
+    if (!env.STORE_BUCKET) throw new Error("STORE_BUCKET R2 绑定缺失");
+    const bucket = env.STORE_BUCKET;
+    const keysByPrefix: string[][] = new Array(prefixes.length);
+    let nextPrefixIdx = 0;
+    const listWorkerCount = Math.min(R2_LIST_VALUES_CONCURRENCY, prefixes.length);
+
+    async function listWorker(): Promise<void> {
+      while (nextPrefixIdx < prefixes.length) {
+        const idx = nextPrefixIdx++;
+        const listed = await bucket.list({ prefix: prefixes[idx], limit: limitPerPrefix });
+        keysByPrefix[idx] = listed.objects.map((o) => o.key);
       }
     }
 
-    await Promise.all(Array.from({ length: workerCount }, () => worker()));
-    return results.filter((item): item is { key: string; text: string } => item !== null);
+    await Promise.all(Array.from({ length: listWorkerCount }, () => listWorker()));
+
+    const allKeys: string[] = [];
+    for (const keys of keysByPrefix) {
+      if (!keys) continue;
+      for (const key of keys) {
+        allKeys.push(key);
+      }
+    }
+    return fetchR2ValuesBounded(bucket, allKeys);
+  }
+
+  if (mode === "d1") {
+    const results: Array<{ key: string; text: string }> = [];
+    for (const prefix of prefixes) {
+      const items = await cfStoreListValues(prefix, limitPerPrefix);
+      for (const item of items) {
+        results.push(item);
+      }
+    }
+    return results;
   }
 
   return [];

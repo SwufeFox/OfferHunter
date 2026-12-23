@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { performance } from "node:perf_hooks";
-import { cfStoreGet, cfStoreListKeys, cfStoreListValues } from "@/lib/storage/cf-store";
+import { cfStoreListRange, cfStoreListValues } from "@/lib/storage/cf-store";
 import {
   createTelemetryAggregator,
   summarizeTelemetry,
@@ -96,10 +96,12 @@ function createCountingMockD1(entries: Map<string, string>) {
           const start = String(bindings[0] ?? "");
           const end = String(bindings[1] ?? "");
           const limit = Number(bindings[2] ?? 500);
+          const strictLower = sql.includes("key > ?");
           const rows: Array<{ key: string; value?: string }> = [];
           const includeValue = sql.includes("value");
           for (const key of sortedKeys) {
-            if (key >= start && key < end) {
+            const matchesLower = strictLower ? key > start : key >= start;
+            if (matchesLower && key < end) {
               rows.push(includeValue ? { key, value: entries.get(key)! } : { key });
               if (rows.length >= limit) break;
             }
@@ -132,104 +134,28 @@ async function runBaselineSummarize(
   peakRecentErrorsBuffer: number;
   peakFeedbacksBuffer: number;
 }> {
-  const records: TelemetryRecord[] = [];
   const clampedDays = Math.min(30, Math.max(1, Math.floor(days)));
-  const dates: string[] = [];
+  const aggregator = createTelemetryAggregator(clampedDays);
+  let peakRecentErrorsBuffer = 0;
+  let peakFeedbacksBuffer = 0;
+
   for (let i = 0; i < clampedDays; i++) {
-    dates.push(formatDateKey(now - i * 24 * 60 * 60 * 1000));
-  }
-  for (const date of dates) {
-    const keys = await cfStoreListKeys(`telemetry/${date}/`, 500);
-    for (const key of keys) {
-      const item = await cfStoreGet(key);
-      if (!item) continue;
+    const date = formatDateKey(now - i * 24 * 60 * 60 * 1000);
+    const items = await cfStoreListValues(`telemetry/${date}/`, 500);
+    for (const item of items) {
       try {
-        records.push(JSON.parse(item.text) as TelemetryRecord);
+        aggregator.ingest(JSON.parse(item.text) as TelemetryRecord);
+        const sizes = aggregator.getBufferSizes();
+        if (sizes.recentErrors > peakRecentErrorsBuffer) peakRecentErrorsBuffer = sizes.recentErrors;
+        if (sizes.feedbacks > peakFeedbacksBuffer) peakFeedbacksBuffer = sizes.feedbacks;
       } catch {
         // ignore malformed entry
       }
     }
   }
 
-  const users = new Set<string>();
-  const authUnlockedUsers = new Set<string>();
-  const workspaceEnteredUsers = new Set<string>();
-  const assistantQuestionShownUsers = new Set<string>();
-  const conversationStartedUsers = new Set<string>();
-  const userRepliedUsers = new Set<string>();
-  const profilePatchCreatedUsers = new Set<string>();
-  const mentoredUsers = new Set<string>();
-  const huntedUsers = new Set<string>();
-  const ahaUsers = new Set<string>();
-  const upgradeUsers = new Set<string>();
-  const pricingVotes: Record<string, number> = {};
-  const referralsByCode: Record<string, number> = {};
-  const eventCounts: Record<string, number> = {};
-  const recentErrors: TelemetrySummary["recentErrors"] = [];
-  const feedbacks: TelemetrySummary["feedbacks"] = [];
-
-  for (const r of records) {
-    users.add(r.widHash);
-    eventCounts[r.event] = (eventCounts[r.event] ?? 0) + 1;
-    if (r.event === "auth_unlocked") authUnlockedUsers.add(r.widHash);
-    if (r.event === "workspace_entered") workspaceEnteredUsers.add(r.widHash);
-    if (r.event === "assistant_question_shown") assistantQuestionShownUsers.add(r.widHash);
-    if (r.event === "conversation_started") conversationStartedUsers.add(r.widHash);
-    if (r.event === "user_replied") userRepliedUsers.add(r.widHash);
-    if (r.event === "profile_patch_created") profilePatchCreatedUsers.add(r.widHash);
-    if (r.event === "mentor_completed") mentoredUsers.add(r.widHash);
-    if (r.event === "hunt_completed") huntedUsers.add(r.widHash);
-    if (r.event === "resume_exported" || r.event === "outreach_copied") ahaUsers.add(r.widHash);
-    if (r.event === "tier_modal_opened") upgradeUsers.add(r.widHash);
-    if (r.event === "pricing_vote" && typeof r.meta?.price === "string") {
-      pricingVotes[r.meta.price] = (pricingVotes[r.meta.price] ?? 0) + 1;
-    }
-    if (r.event === "referral_attributed" && typeof r.meta?.ref === "string") {
-      referralsByCode[r.meta.ref] = (referralsByCode[r.meta.ref] ?? 0) + 1;
-    }
-    if (r.event.endsWith("_error") || r.event.endsWith("_failed")) {
-      recentErrors.push({ ts: r.ts, event: r.event, meta: r.meta });
-    }
-    if (r.event === "feedback_submitted" && r.feedback) {
-      feedbacks.push({
-        ts: r.ts,
-        widHash: r.widHash,
-        rating: r.feedback.rating,
-        context: r.feedback.context,
-        comment: r.feedback.comment,
-      });
-    }
-  }
-
-  const peakRecentErrorsBuffer = recentErrors.length;
-  const peakFeedbacksBuffer = feedbacks.length;
-  recentErrors.sort((a, b) => b.ts - a.ts);
-  feedbacks.sort((a, b) => b.ts - a.ts);
-
   return {
-    summary: {
-      days: clampedDays,
-      totalEvents: records.length,
-      uniqueUsers: users.size,
-      eventCounts,
-      funnel: {
-        visited: users.size,
-        authUnlocked: authUnlockedUsers.size,
-        workspaceEntered: workspaceEnteredUsers.size,
-        assistantQuestionShown: assistantQuestionShownUsers.size,
-        conversationStarted: conversationStartedUsers.size,
-        userReplied: userRepliedUsers.size,
-        profilePatchCreated: profilePatchCreatedUsers.size,
-        mentored: mentoredUsers.size,
-        hunted: huntedUsers.size,
-        ahaAction: ahaUsers.size,
-        openedUpgrade: upgradeUsers.size,
-      },
-      pricingVotes,
-      referralsByCode,
-      recentErrors: recentErrors.slice(0, 50),
-      feedbacks: feedbacks.slice(0, 100),
-    },
+    summary: aggregator.finalize(),
     peakRecentErrorsBuffer,
     peakFeedbacksBuffer,
   };
@@ -241,15 +167,18 @@ async function measureStreamingBufferPeaks(days: number, now: number) {
   let peakRecentErrorsBuffer = 0;
   let peakFeedbacksBuffer = 0;
 
-  for (let i = 0; i < clampedDays; i++) {
-    const date = formatDateKey(now - i * 24 * 60 * 60 * 1000);
-    const items = await cfStoreListValues(`telemetry/${date}/`, 500);
-    for (const item of items) {
-      aggregator.ingest(JSON.parse(item.text) as TelemetryRecord);
-      const sizes = aggregator.getBufferSizes();
-      if (sizes.recentErrors > peakRecentErrorsBuffer) peakRecentErrorsBuffer = sizes.recentErrors;
-      if (sizes.feedbacks > peakFeedbacksBuffer) peakFeedbacksBuffer = sizes.feedbacks;
-    }
+  const startDate = formatDateKey(now - (clampedDays - 1) * 24 * 60 * 60 * 1000);
+  const endDatePlus1 = formatDateKey(now + 24 * 60 * 60 * 1000);
+  const items = await cfStoreListRange(
+    `telemetry/${startDate}/`,
+    `telemetry/${endDatePlus1}/`,
+    clampedDays * 500,
+  );
+  for (const item of items) {
+    aggregator.ingest(JSON.parse(item.text) as TelemetryRecord);
+    const sizes = aggregator.getBufferSizes();
+    if (sizes.recentErrors > peakRecentErrorsBuffer) peakRecentErrorsBuffer = sizes.recentErrors;
+    if (sizes.feedbacks > peakFeedbacksBuffer) peakFeedbacksBuffer = sizes.feedbacks;
   }
 
   return { peakRecentErrorsBuffer, peakFeedbacksBuffer };
