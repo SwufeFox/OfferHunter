@@ -18,6 +18,59 @@ import { recordTelemetryEvent } from "@/lib/telemetry/events";
 
 export const runtime = "nodejs";
 
+const MAX_STORE_BODY_BYTES = 512 * 1024; // 512 KiB for non-avatar mutations
+const MAX_STORE_AVATAR_BODY_BYTES = 8 * 1024 * 1024; // 8 MiB ceiling for set_avatar image data URLs
+const MAX_RESUME_MARKDOWN_CHARS = 50_000;
+const MAX_OFFER_NOTES_CHARS = 20_000;
+const MAX_TARGET_ROLES_COUNT = 20;
+const MAX_TARGET_ROLE_CHARS = 80;
+const VALID_OFFER_STAGES = new Set<OfferStage>(["saved", "greeted", "applied", "interview", "offer"]);
+
+function isValidOfferStage(value: unknown): value is OfferStage {
+  return typeof value === "string" && VALID_OFFER_STAGES.has(value as OfferStage);
+}
+
+async function readBoundedRequestText(
+  req: Request,
+  maxBytes: number,
+): Promise<{ ok: true; text: string; byteLength: number } | { ok: false; status: 413 }> {
+  const contentLengthHeader = req.headers.get("content-length");
+  if (contentLengthHeader !== null) {
+    const parsedLength = Number(contentLengthHeader);
+    if (Number.isFinite(parsedLength) && parsedLength > maxBytes) {
+      return { ok: false, status: 413 };
+    }
+  }
+
+  if (!req.body) {
+    const text = await req.text();
+    const byteLength = Buffer.byteLength(text, "utf-8");
+    if (byteLength > maxBytes) {
+      return { ok: false, status: 413 };
+    }
+    return { ok: true, text, byteLength };
+  }
+
+  const reader = req.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let totalBytes = 0;
+
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    if (!value) continue;
+    totalBytes += value.byteLength;
+    if (totalBytes > maxBytes) {
+      await reader.cancel().catch(() => undefined);
+      return { ok: false, status: 413 };
+    }
+    chunks.push(value);
+  }
+
+  const text = Buffer.concat(chunks, totalBytes).toString("utf-8");
+  return { ok: true, text, byteLength: totalBytes };
+}
+
 export async function GET(request: Request) {
   const guard = await guardApiRequest(request, { rateLimit: "store" });
   if (!guard.ok) return guard.response;
@@ -69,25 +122,51 @@ export async function POST(req: Request) {
   const guard = await guardApiRequest(req, { rateLimit: "store" });
   if (!guard.ok) return guard.response;
 
-  const body = (await req.json()) as
-    | { action: "update_profile_basic"; targetRoles?: string[] }
-    | { action: "set_avatar"; avatarUrl?: string | null; materialId?: string }
-    | { action: "update_offer"; id: string; stage?: OfferStage; notes?: string }
+  const bodyRead = await readBoundedRequestText(req, MAX_STORE_AVATAR_BODY_BYTES);
+  if (!bodyRead.ok) {
+    return NextResponse.json(
+      { error: "请求体过大，请精简内容后重试。" },
+      { status: 413 },
+    );
+  }
+
+  let parsedBody: unknown;
+  try {
+    parsedBody = JSON.parse(bodyRead.text);
+  } catch {
+    return NextResponse.json({ error: "请求体必须为有效的 JSON 格式。" }, { status: 400 });
+  }
+
+  if (!parsedBody || typeof parsedBody !== "object" || Array.isArray(parsedBody)) {
+    return NextResponse.json({ error: "请求体必须为有效的 JSON 对象。" }, { status: 400 });
+  }
+
+  const body = parsedBody as
+    | { action: "update_profile_basic"; targetRoles?: unknown }
+    | { action: "set_avatar"; avatarUrl?: unknown; materialId?: unknown }
+    | { action: "update_offer"; id: string; stage?: unknown; notes?: unknown }
     | {
         action: "reorder_offers";
-        stage: OfferStage;
-        orderedIds: string[];
+        stage: unknown;
+        orderedIds: unknown;
         movedOfferId?: string;
       }
     | { action: "delete_offer"; id: string }
     | { action: "delete_generated_resume"; id: string }
     | { action: "import_offer_to_resume"; offerId: string }
-    | { action: "save_resume_markdown"; id: string; markdown: string }
+    | { action: "save_resume_markdown"; id: string; markdown: unknown }
     | { action: "save_preference"; preference: string }
     | { action: "remove_preference"; preference: string }
     | { action: "clear_dialog" }
     | { action: "load_sample" }
     | { action: "reset_all" };
+
+  if (body.action !== "set_avatar" && bodyRead.byteLength > MAX_STORE_BODY_BYTES) {
+    return NextResponse.json(
+      { error: "请求体过大，单次请求不能超过 512 KB。" },
+      { status: 413 },
+    );
+  }
 
   const now = Date.now();
   const wid = guard.workspaceId;
@@ -115,6 +194,16 @@ export async function POST(req: Request) {
   }
 
   if (body.action === "set_avatar") {
+    if (
+      body.avatarUrl !== undefined &&
+      body.avatarUrl !== null &&
+      typeof body.avatarUrl !== "string"
+    ) {
+      return NextResponse.json({ error: "头像地址格式无效。" }, { status: 400 });
+    }
+    if (body.materialId !== undefined && typeof body.materialId !== "string") {
+      return NextResponse.json({ error: "素材标识格式无效。" }, { status: 400 });
+    }
     let matchedMaterialId: string | undefined;
     let cleared = true;
     const db = await updateStore(wid, (draft) => {
@@ -161,8 +250,35 @@ export async function POST(req: Request) {
   }
 
   if (body.action === "update_profile_basic") {
+    let validatedTargetRoles: string[] | undefined;
+    if (body.targetRoles !== undefined) {
+      if (!Array.isArray(body.targetRoles)) {
+        return NextResponse.json({ error: "目标岗位格式无效，必须为字符串数组。" }, { status: 400 });
+      }
+      if (body.targetRoles.length > MAX_TARGET_ROLES_COUNT) {
+        return NextResponse.json(
+          { error: `目标岗位数量不能超过 ${MAX_TARGET_ROLES_COUNT} 个。` },
+          { status: 400 },
+        );
+      }
+      const roles: string[] = [];
+      for (const role of body.targetRoles) {
+        if (typeof role !== "string") {
+          return NextResponse.json({ error: "目标岗位条目必须为字符串。" }, { status: 400 });
+        }
+        if (role.length > MAX_TARGET_ROLE_CHARS) {
+          return NextResponse.json(
+            { error: `单个目标岗位名称不能超过 ${MAX_TARGET_ROLE_CHARS} 个字符。` },
+            { status: 400 },
+          );
+        }
+        roles.push(role);
+      }
+      validatedTargetRoles = roles;
+    }
+
     const db = await updateStore(wid, (draft) => {
-      if (body.targetRoles !== undefined) draft.profile.targetRoles = body.targetRoles;
+      if (validatedTargetRoles !== undefined) draft.profile.targetRoles = validatedTargetRoles;
     });
     return patchResponse(
       { action: "profile", profile: db.profile },
@@ -172,11 +288,33 @@ export async function POST(req: Request) {
   }
 
   if (body.action === "update_offer") {
+    let validatedStage: OfferStage | undefined;
+    if (body.stage !== undefined) {
+      if (!isValidOfferStage(body.stage)) {
+        return NextResponse.json({ error: "无效的投递阶段。" }, { status: 400 });
+      }
+      validatedStage = body.stage;
+    }
+
+    let validatedNotes: string | undefined;
+    if (body.notes !== undefined) {
+      if (typeof body.notes !== "string") {
+        return NextResponse.json({ error: "备注格式无效，必须为字符串。" }, { status: 400 });
+      }
+      if (body.notes.length > MAX_OFFER_NOTES_CHARS) {
+        return NextResponse.json(
+          { error: `备注长度不能超过 ${MAX_OFFER_NOTES_CHARS} 个字符。` },
+          { status: 400 },
+        );
+      }
+      validatedNotes = body.notes;
+    }
+
     const db = await updateStore(wid, (draft) => {
       const target = draft.offers.find((o) => o.id === body.id);
       if (target) {
-        if (body.stage) target.stage = body.stage;
-        if (body.notes !== undefined) target.notes = body.notes;
+        if (validatedStage !== undefined) target.stage = validatedStage;
+        if (validatedNotes !== undefined) target.notes = validatedNotes;
         target.updatedAt = now;
       }
     });
@@ -184,8 +322,8 @@ export async function POST(req: Request) {
       {
         action: "update_offer",
         id: body.id,
-        ...(body.stage !== undefined ? { stage: body.stage } : {}),
-        ...(body.notes !== undefined ? { notes: body.notes } : {}),
+        ...(validatedStage !== undefined ? { stage: validatedStage } : {}),
+        ...(validatedNotes !== undefined ? { notes: validatedNotes } : {}),
         updatedAt: now,
       },
       db.profile.updatedAt,
@@ -194,12 +332,22 @@ export async function POST(req: Request) {
   }
 
   if (body.action === "reorder_offers") {
-    const orderedIds = Array.isArray(body.orderedIds) ? body.orderedIds : [];
+    if (!isValidOfferStage(body.stage)) {
+      return NextResponse.json({ error: "无效的投递阶段。" }, { status: 400 });
+    }
+    const validatedStage = body.stage;
+    if (
+      body.orderedIds !== undefined &&
+      (!Array.isArray(body.orderedIds) || body.orderedIds.some((id) => typeof id !== "string"))
+    ) {
+      return NextResponse.json({ error: "排序列表格式无效，必须为字符串数组。" }, { status: 400 });
+    }
+    const orderedIds = Array.isArray(body.orderedIds) ? (body.orderedIds as string[]) : [];
     const db = await updateStore(wid, (draft) => {
       if (body.movedOfferId) {
         const moved = draft.offers.find((o) => o.id === body.movedOfferId);
         if (moved) {
-          moved.stage = body.stage;
+          moved.stage = validatedStage;
           moved.updatedAt = now;
         }
       }
@@ -214,7 +362,7 @@ export async function POST(req: Request) {
     return patchResponse(
       {
         action: "reorder_offers",
-        stage: body.stage,
+        stage: validatedStage,
         orderedIds,
         ...(body.movedOfferId ? { movedOfferId: body.movedOfferId, movedUpdatedAt: now } : {}),
       },
@@ -303,9 +451,18 @@ export async function POST(req: Request) {
   }
 
   if (body.action === "save_resume_markdown") {
-    const nextMd = String(body.markdown ?? "").trim();
+    if (typeof body.markdown !== "string") {
+      return NextResponse.json({ error: "简历正文格式无效，必须为字符串。" }, { status: 400 });
+    }
+    const nextMd = body.markdown.trim();
     if (!nextMd) {
       return NextResponse.json({ error: "简历正文不能为空。" }, { status: 400 });
+    }
+    if (nextMd.length > MAX_RESUME_MARKDOWN_CHARS) {
+      return NextResponse.json(
+        { error: `简历正文长度不能超过 ${MAX_RESUME_MARKDOWN_CHARS} 个字符。` },
+        { status: 400 },
+      );
     }
     const db = await updateStore(wid, (draft) => {
       const rec = draft.generatedResumes.find((r) => r.id === body.id);
