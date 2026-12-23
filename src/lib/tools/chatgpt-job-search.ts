@@ -286,6 +286,8 @@ function violatesLocationHardConstraint(
   return false;
 }
 
+const SINGLE_PASS_HIT_LIMIT = 16;
+
 async function pickAndExtractChunk(params: {
   chunk: RawSearchHit[];
   pickLimit: number;
@@ -295,9 +297,10 @@ async function pickAndExtractChunk(params: {
   apiKey: string;
   baseUrl: string;
   model: string;
+  maxTokens?: number;
   signal?: AbortSignal;
 }): Promise<ExtractedPick[]> {
-  const { chunk, pickLimit, searchQuery, constraints, db, apiKey, baseUrl, model, signal } = params;
+  const { chunk, pickLimit, searchQuery, constraints, db, apiKey, baseUrl, model, maxTokens, signal } = params;
   signal?.throwIfAborted();
   if (chunk.length === 0) return [];
 
@@ -314,7 +317,7 @@ async function pickAndExtractChunk(params: {
     constraints.employmentTypes.length ? `硬约束-岗位类型：${constraints.employmentTypes.join(" / ")}` : "",
     db.profile.education ? `教育背景：${db.profile.education}` : "",
     db.profile.skills.length ? `已有技能：${db.profile.skills.slice(0, 8).join("、")}` : "",
-    `请从下面 ${chunk.length} 条真实搜索结果中，挑选最符合目标方向的最多 ${pickLimit} 个「真实在招岗位」，优先挑选同时满足城市和岗位类型硬约束的岗位，按推荐程度从高到低排序。`,
+    `请从下面 ${chunk.length} 条真实搜索结果中，挑选最符合目标方向的最多 ${pickLimit} 个「真实在招岗位」，优先挑选同时满足城市和岗位类型硬约束的岗位，按推荐程度从高到低排序，尽量保持公司多样性。`,
     "严格筛选标准：",
     "- 直接淘汰：简历模板页、求职攻略、新闻文章、明显偏离目标方向的岗位（如搜 AI 应用开发却出现 Brand Designer、Cloud Support Engineer、纯销售/招聘等）。",
     "- 必须如实填写 matchesLocation（是否符合硬约束城市；若无城市约束填 true）和 matchesEmploymentType（是否符合硬约束实习/校招类型；若无类型约束填 true），严禁把 Paris / US Only / 社招全职标为 true。",
@@ -342,7 +345,7 @@ async function pickAndExtractChunk(params: {
     baseUrl,
     model,
     prompt,
-    maxTokens: 950,
+    maxTokens: maxTokens ?? 1400,
     timeoutMs: 10000,
     signal,
   });
@@ -495,14 +498,24 @@ export async function runChatGptStyleJobSearch(params: {
     return { queries, totalHits: 0, picked: [] };
   }
 
-  params.onStep?.("筛选", `找到 ${hits.length} 条真实结果，正在按硬约束分批精选…`);
-  const CHUNK_SIZE = 8;
+  const isSinglePass = hits.length <= SINGLE_PASS_HIT_LIMIT;
+  params.onStep?.(
+    "筛选",
+    isSinglePass
+      ? `找到 ${hits.length} 条真实结果，正在按硬约束精选…`
+      : `找到 ${hits.length} 条真实结果，正在按硬约束分批精选…`,
+  );
+
   const chunks: RawSearchHit[][] = [];
-  for (let i = 0; i < hits.length; i += CHUNK_SIZE) {
-    chunks.push(hits.slice(i, i + CHUNK_SIZE));
+  if (isSinglePass) {
+    chunks.push(hits);
+  } else {
+    for (let i = 0; i < hits.length; i += SINGLE_PASS_HIT_LIMIT) {
+      chunks.push(hits.slice(i, i + SINGLE_PASS_HIT_LIMIT));
+    }
   }
 
-  const perChunkLimit = chunks.length === 1 ? pickLimit : 4;
+  const perChunkLimit = isSinglePass ? pickLimit + 2 : Math.max(pickLimit, 4);
   const chunkResults = await Promise.all(
     chunks.map((chunk) =>
       pickAndExtractChunk({
@@ -514,6 +527,7 @@ export async function runChatGptStyleJobSearch(params: {
         apiKey: params.apiKey,
         baseUrl: params.baseUrl,
         model: params.model,
+        maxTokens: 1400,
         signal: params.signal,
       }),
     ),
@@ -524,7 +538,7 @@ export async function runChatGptStyleJobSearch(params: {
   let exactPool = allPicked.filter((p) => p.matchesLocation && p.matchesEmploymentType);
   const altPool = allPicked.filter((p) => !(p.matchesLocation && p.matchesEmploymentType));
 
-  if (exactPool.length > pickLimit) {
+  if (!isSinglePass && exactPool.length > pickLimit) {
     exactPool = await narrowPickedPool({
       pool: exactPool,
       pickLimit,
