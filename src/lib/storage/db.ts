@@ -218,7 +218,9 @@ export function buildAvatarMediaUrl(avatarUrl?: string | null): string | undefin
   if (!avatarUrl) return undefined;
   if (avatarUrl.startsWith("/api/store?media=")) return avatarUrl;
   if (isBlobRef(avatarUrl)) {
-    return `/api/store?media=avatar&v=${parseBlobHash(avatarUrl).slice(0, 12)}`;
+    const hash = parseBlobHash(avatarUrl);
+    if (!hash) return undefined;
+    return `/api/store?media=avatar&v=${encodeURIComponent(hash.slice(0, 12))}`;
   }
   if (!avatarUrl.startsWith("data:image/")) return undefined;
   return `/api/store?media=avatar&v=${shortMediaVersion(avatarUrl)}`;
@@ -751,6 +753,64 @@ async function storeFingerprint(workspaceId: string): Promise<string> {
 
 function isDataImageUrl(value?: string | null): value is string {
   return typeof value === "string" && value.startsWith("data:image/");
+}
+
+function hashDataImageUrl(value: string, blobHashByValue?: Map<string, string>): string {
+  const cached = blobHashByValue?.get(value);
+  if (cached) return cached;
+  return createHash("sha256").update(value, "utf-8").digest("hex");
+}
+
+export function areMediaValuesEqual(
+  a?: string | null,
+  b?: string | null,
+  blobHashByValue?: Map<string, string>,
+): boolean {
+  if (!a || !b) return false;
+  if (a === b) return true;
+  const aIsRef = isBlobRef(a);
+  const bIsRef = isBlobRef(b);
+  if (aIsRef === bIsRef) return false;
+  const refHash = parseBlobHash(aIsRef ? a : b);
+  const rawVal = aIsRef ? b : a;
+  if (!refHash || !isDataImageUrl(rawVal)) return false;
+  return hashDataImageUrl(rawVal, blobHashByValue) === refHash;
+}
+
+export async function resolveWorkspaceBlob(
+  workspaceId: string,
+  value?: string | null,
+): Promise<string | undefined> {
+  if (value == null) return undefined;
+  if (!isBlobRef(value)) return value;
+  const hash = parseBlobHash(value);
+  if (!hash) return undefined;
+
+  const id = assertWorkspaceId(workspaceId);
+  const snapshot = getWorkspaceCache(id).snapshot as InternalStoreSnapshot | null;
+  const part = snapshot?.storageFormat === "partitioned" ? snapshot.partitioned : undefined;
+  const cached = part?.blobCache.get(hash);
+  if (cached !== undefined) return cached;
+
+  const bKey = getBlobKey(id, hash);
+  const fetched = await fetchKeys(id, [bKey]);
+  const entry = fetched.get(bKey);
+  if (!entry) return undefined;
+
+  const latestSnapshot = getWorkspaceCache(id).snapshot as InternalStoreSnapshot | null;
+  const latestPart =
+    latestSnapshot?.storageFormat === "partitioned" ? latestSnapshot.partitioned : undefined;
+  if (latestPart) {
+    latestPart.blobCache.set(hash, entry.text);
+    latestPart.blobHashByValue.set(entry.text, hash);
+    latestPart.knownBlobHashes.add(hash);
+  }
+  if (part && part !== latestPart) {
+    part.blobCache.set(hash, entry.text);
+    part.blobHashByValue.set(entry.text, hash);
+    part.knownBlobHashes.add(hash);
+  }
+  return entry.text;
 }
 
 interface BlobWriteCollector {
@@ -1324,11 +1384,35 @@ export function sanitizeProfile(p: UserProfile): UserProfile {
   };
 }
 
-function normalizeMaterials(materials: MaterialItem[], avatarUrl?: string): MaterialItem[] {
+function normalizeMaterials(
+  materials: MaterialItem[],
+  avatarUrl?: string,
+  blobHashByValue?: Map<string, string>,
+): MaterialItem[] {
   if (!avatarUrl || materials.length === 0) return materials;
+  const avatarIsRef = isBlobRef(avatarUrl);
+  const avatarIsData = !avatarIsRef && isDataImageUrl(avatarUrl);
+  let avatarHash: string | undefined = avatarIsRef ? parseBlobHash(avatarUrl) : undefined;
+  const getAvatarHash = (): string | undefined => {
+    if (avatarHash !== undefined) return avatarHash;
+    if (!avatarIsData) return undefined;
+    avatarHash = hashDataImageUrl(avatarUrl, blobHashByValue);
+    return avatarHash;
+  };
+
   let changed = false;
   const next = materials.map((item) => {
-    if (item.dataUrl && item.dataUrl === avatarUrl) {
+    if (!item.dataUrl || item.dataUrl === AVATAR_PLACEHOLDER) return item;
+    let matches = item.dataUrl === avatarUrl;
+    if (!matches) {
+      if (avatarIsRef && avatarHash && isDataImageUrl(item.dataUrl)) {
+        matches = hashDataImageUrl(item.dataUrl, blobHashByValue) === avatarHash;
+      } else if (avatarIsData && isBlobRef(item.dataUrl)) {
+        const itemHash = parseBlobHash(item.dataUrl);
+        matches = Boolean(itemHash) && itemHash === getAvatarHash();
+      }
+    }
+    if (matches) {
       changed = true;
       return { ...item, dataUrl: AVATAR_PLACEHOLDER };
     }
@@ -1671,33 +1755,14 @@ async function loadPartitionedWorkspace(
     }
   }
 
-  // Fetch only blobs not already in blobCache
-  const missingBlobKeys: string[] = [];
-  const blobKeyToHash = new Map<string, string>();
+  // Record known blob hashes so buildPartitionedDelta() never re-uploads existing blobs,
+  // while keeping offerhunt-blob:// references unhydrated for lazy on-demand resolution.
   for (const hash of neededBlobHashes) {
     knownBlobHashes.add(hash);
-    if (!blobCache.has(hash)) {
-      const bKey = getBlobKey(workspaceId, hash);
-      missingBlobKeys.push(bKey);
-      blobKeyToHash.set(bKey, hash);
-    }
-  }
-  if (missingBlobKeys.length > 0) {
-    const fetchedBlobs = await fetchKeys(workspaceId, missingBlobKeys);
-    for (const [bKey, entry] of fetchedBlobs) {
-      const hash = blobKeyToHash.get(bKey);
-      if (hash) {
-        blobCache.set(hash, entry.text);
-        blobHashByValue.set(entry.text, hash);
-        knownBlobHashes.add(hash);
-      }
-    }
   }
 
-  // Hydrate newly fetched entities
-  const nextProfile = needProfile
-    ? hydrateProfileFromBlobs(profileRaw, blobCache)
-    : prevDb!.profile;
+  // Keep newly fetched entities unhydrated (offerhunt-blob://<sha256> refs stay intact)
+  const nextProfile = needProfile ? profileRaw : prevDb!.profile;
 
   let nextOffers: StoredOfferRecord[];
   if (offersUnchanged) {
@@ -1707,7 +1772,7 @@ async function loadPartitionedWorkspace(
     for (const id of nextManifest.offerOrder) {
       const newlyFetched = parsedNewOffers.get(id);
       if (newlyFetched) {
-        nextOffers.push(hydrateOfferFromBlobs(newlyFetched, blobCache));
+        nextOffers.push(newlyFetched);
       } else {
         const existingOffer = prevOfferById.get(id);
         if (existingOffer) nextOffers.push(existingOffer);
@@ -1723,7 +1788,7 @@ async function loadPartitionedWorkspace(
     for (const id of nextManifest.materialOrder) {
       const newlyFetched = parsedNewMats.get(id);
       if (newlyFetched) {
-        nextMaterials.push(hydrateMaterialFromBlobs(newlyFetched, blobCache));
+        nextMaterials.push(newlyFetched);
       } else {
         const existingMat = prevMatById.get(id);
         if (existingMat) nextMaterials.push(existingMat);
@@ -2031,7 +2096,21 @@ async function resolveStoreReadState(workspaceId: string): Promise<ResolvedStore
 
   const pending = (async (): Promise<ResolvedStoreReadState> => {
     const currentCache = getWorkspaceCache(workspaceId);
+    const readGeneration = currentCache.generation;
     const existing = currentCache.snapshot as InternalStoreSnapshot | null;
+
+    const touchLastChecked = () => {
+      const latest = getWorkspaceCache(workspaceId);
+      if (latest.generation === readGeneration && latest.snapshot === existing) {
+        latest.lastCheckedAt = Date.now();
+      }
+    };
+    const markSnapshotStale = () => {
+      const latest = getWorkspaceCache(workspaceId);
+      if (latest.generation === readGeneration && latest.snapshot === existing) {
+        latest.lastCheckedAt = 0;
+      }
+    };
 
     if (isCloud) {
       const manifestKey = getManifestKey(workspaceId);
@@ -2041,13 +2120,13 @@ async function resolveStoreReadState(workspaceId: string): Promise<ResolvedStore
         if (existing.storageFormat === "partitioned") {
           const result = await cfStoreGetIfChanged(manifestKey, existing.fingerprint);
           if (result.status === "unchanged") {
-            currentCache.lastCheckedAt = Date.now();
+            touchLastChecked();
             return { kind: "snapshot", snapshot: existing };
           }
           if (result.status === "changed") {
             // Mark the cached full snapshot stale so subsequent full reads revalidate,
             // while keeping cache.snapshot strictly full for incremental diffing and writes.
-            currentCache.lastCheckedAt = 0;
+            markSnapshotStale();
             return {
               kind: "partitioned",
               manifest: parseManifest(result.text),
@@ -2062,7 +2141,7 @@ async function resolveStoreReadState(workspaceId: string): Promise<ResolvedStore
               storageFormat: "legacy",
               updatedAt: db.profile.updatedAt,
             });
-            publishSnapshot(workspaceId, snapshot);
+            publishSnapshot(workspaceId, snapshot, { expectedGeneration: readGeneration });
             return { kind: "snapshot", snapshot };
           }
           const empty = createEmptyDatabase();
@@ -2070,14 +2149,14 @@ async function resolveStoreReadState(workspaceId: string): Promise<ResolvedStore
             storageFormat: "missing",
             updatedAt: empty.profile.updatedAt,
           });
-          publishSnapshot(workspaceId, snapshot);
+          publishSnapshot(workspaceId, snapshot, { expectedGeneration: readGeneration });
           return { kind: "snapshot", snapshot };
         }
 
         // Existing is "legacy" or "missing": check manifest first in case another isolate migrated/created it.
         const manifestObj = await cfStoreGet(manifestKey);
         if (manifestObj) {
-          currentCache.lastCheckedAt = 0;
+          markSnapshotStale();
           return {
             kind: "partitioned",
             manifest: parseManifest(manifestObj.text),
@@ -2087,12 +2166,12 @@ async function resolveStoreReadState(workspaceId: string): Promise<ResolvedStore
 
         const legacyResult = await cfStoreGetIfChanged(legacyKey, existing.fingerprint);
         if (legacyResult.status === "unchanged") {
-          currentCache.lastCheckedAt = Date.now();
+          touchLastChecked();
           return { kind: "snapshot", snapshot: existing };
         }
         if (legacyResult.status === "missing") {
           if (existing.fingerprint === "missing") {
-            currentCache.lastCheckedAt = Date.now();
+            touchLastChecked();
             return { kind: "snapshot", snapshot: existing };
           }
           const empty = createEmptyDatabase();
@@ -2100,7 +2179,7 @@ async function resolveStoreReadState(workspaceId: string): Promise<ResolvedStore
             storageFormat: "missing",
             updatedAt: empty.profile.updatedAt,
           });
-          publishSnapshot(workspaceId, snapshot);
+          publishSnapshot(workspaceId, snapshot, { expectedGeneration: readGeneration });
           return { kind: "snapshot", snapshot };
         }
         const db = parseStore(legacyResult.text);
@@ -2108,7 +2187,7 @@ async function resolveStoreReadState(workspaceId: string): Promise<ResolvedStore
           storageFormat: "legacy",
           updatedAt: db.profile.updatedAt,
         });
-        publishSnapshot(workspaceId, snapshot);
+        publishSnapshot(workspaceId, snapshot, { expectedGeneration: readGeneration });
         return { kind: "snapshot", snapshot };
       }
 
@@ -2129,7 +2208,7 @@ async function resolveStoreReadState(workspaceId: string): Promise<ResolvedStore
           storageFormat: "legacy",
           updatedAt: db.profile.updatedAt,
         });
-        publishSnapshot(workspaceId, snapshot);
+        publishSnapshot(workspaceId, snapshot, { expectedGeneration: readGeneration });
         return { kind: "snapshot", snapshot };
       }
       const empty = createEmptyDatabase();
@@ -2137,26 +2216,26 @@ async function resolveStoreReadState(workspaceId: string): Promise<ResolvedStore
         storageFormat: "missing",
         updatedAt: empty.profile.updatedAt,
       });
-      publishSnapshot(workspaceId, snapshot);
+      publishSnapshot(workspaceId, snapshot, { expectedGeneration: readGeneration });
       return { kind: "snapshot", snapshot };
     }
 
     // Local filesystem mode
     const fingerprint = await storeFingerprint(workspaceId);
     if (existing?.fingerprint === fingerprint) {
-      currentCache.lastCheckedAt = Date.now();
+      touchLastChecked();
       return { kind: "snapshot", snapshot: existing };
     }
     if (fingerprint === "missing" || fingerprint.startsWith("legacy:")) {
       const snapshot = await loadSnapshotFromDisk(workspaceId, fingerprint, existing);
-      publishSnapshot(workspaceId, snapshot);
+      publishSnapshot(workspaceId, snapshot, { expectedGeneration: readGeneration });
       return { kind: "snapshot", snapshot };
     }
 
     try {
       const manifestText = await readFile(getLocalManifestPath(workspaceId), "utf-8");
       if (existing) {
-        currentCache.lastCheckedAt = 0;
+        markSnapshotStale();
       }
       return {
         kind: "partitioned",
@@ -2170,7 +2249,7 @@ async function resolveStoreReadState(workspaceId: string): Promise<ResolvedStore
         storageFormat: "missing",
         updatedAt: empty.profile.updatedAt,
       });
-      publishSnapshot(workspaceId, snapshot);
+      publishSnapshot(workspaceId, snapshot, { expectedGeneration: readGeneration });
       return { kind: "snapshot", snapshot };
     }
   })();
@@ -2186,17 +2265,6 @@ async function resolveStoreReadState(workspaceId: string): Promise<ResolvedStore
       requestPendingMap.delete(workspaceId);
     }
   }
-}
-
-async function resolveBlobValue(
-  workspaceId: string,
-  value?: string | null,
-): Promise<string | undefined> {
-  if (!value) return undefined;
-  if (!isBlobRef(value)) return value;
-  const blobKey = getBlobKey(workspaceId, parseBlobHash(value));
-  const fetched = await fetchKeys(workspaceId, [blobKey]);
-  return fetched.get(blobKey)?.text;
 }
 
 export type TargetedStoreScope = Exclude<StoreScope, "full">;
@@ -2216,7 +2284,7 @@ export async function getScopedStorePayload(
   options: ScopedStorePayloadOptions = {},
 ): Promise<ScopedStorePayloadResult> {
   const id = assertWorkspaceId(workspaceId);
-  const release = await acquireStoreLock(id, "read");
+  const release = usesR2Storage() ? null : await acquireStoreLock(id, "read");
   try {
     const state = await resolveStoreReadState(id);
     if (state.kind === "snapshot") {
@@ -2350,7 +2418,7 @@ export async function getScopedStorePayload(
       body: Buffer.from(JSON.stringify(payload), "utf-8"),
     };
   } finally {
-    release();
+    release?.();
   }
 }
 
@@ -2359,7 +2427,7 @@ export async function getStoreResume(
   resumeId: string,
 ): Promise<GeneratedResumeRecord | null> {
   const id = assertWorkspaceId(workspaceId);
-  const release = await acquireStoreLock(id, "read");
+  const release = usesR2Storage() ? null : await acquireStoreLock(id, "read");
   try {
     const state = await resolveStoreReadState(id);
     if (state.kind === "snapshot") {
@@ -2374,7 +2442,7 @@ export async function getStoreResume(
     if (!item) return null;
     return JSON.parse(item.text) as GeneratedResumeRecord;
   } finally {
-    release();
+    release?.();
   }
 }
 
@@ -2383,7 +2451,7 @@ export async function getStoreOffer(
   offerId: string,
 ): Promise<StoredOfferRecord | null> {
   const id = assertWorkspaceId(workspaceId);
-  const release = await acquireStoreLock(id, "read");
+  const release = usesR2Storage() ? null : await acquireStoreLock(id, "read");
   try {
     const state = await resolveStoreReadState(id);
     if (state.kind === "snapshot") {
@@ -2398,7 +2466,7 @@ export async function getStoreOffer(
     if (!item) return null;
     return JSON.parse(item.text) as StoredOfferRecord;
   } finally {
-    release();
+    release?.();
   }
 }
 
@@ -2412,20 +2480,23 @@ export async function getStoreMedia(
   target: StoreMediaTarget,
 ): Promise<string | undefined> {
   const id = assertWorkspaceId(workspaceId);
-  const release = await acquireStoreLock(id, "read");
+  const release = usesR2Storage() ? null : await acquireStoreLock(id, "read");
   try {
     const state = await resolveStoreReadState(id);
     if (state.kind === "snapshot") {
       const db = state.snapshot.db;
       if (target.kind === "avatar") {
-        return db.profile.avatarUrl;
+        return await resolveWorkspaceBlob(id, db.profile.avatarUrl);
       }
       if (target.kind === "material") {
         const material = db.materials.find((m) => m.id === target.id);
-        return resolveMaterialImageUrl(material?.dataUrl, db.profile.avatarUrl);
+        return await resolveWorkspaceBlob(
+          id,
+          resolveMaterialImageUrl(material?.dataUrl, db.profile.avatarUrl),
+        );
       }
       const offer = db.offers.find((o) => o.id === target.id);
-      return offer?.aestheticDna.website?.thumbnail;
+      return await resolveWorkspaceBlob(id, offer?.aestheticDna.website?.thumbnail);
     }
 
     const { manifest } = state;
@@ -2436,7 +2507,7 @@ export async function getStoreMedia(
       const item = fetched.get(profileKey);
       if (!item) return undefined;
       const profile = JSON.parse(item.text) as UserProfile;
-      return await resolveBlobValue(id, profile.avatarUrl);
+      return await resolveWorkspaceBlob(id, profile.avatarUrl);
     }
 
     if (target.kind === "material") {
@@ -2455,9 +2526,9 @@ export async function getStoreMedia(
         const profileItem = profileFetched.get(profileKey);
         if (!profileItem) return undefined;
         const profile = JSON.parse(profileItem.text) as UserProfile;
-        return await resolveBlobValue(id, profile.avatarUrl);
+        return await resolveWorkspaceBlob(id, profile.avatarUrl);
       }
-      return await resolveBlobValue(id, material.dataUrl);
+      return await resolveWorkspaceBlob(id, material.dataUrl);
     }
 
     // target.kind === "offer-thumbnail"
@@ -2469,9 +2540,9 @@ export async function getStoreMedia(
     const item = fetched.get(offerKey);
     if (!item) return undefined;
     const offer = JSON.parse(item.text) as StoredOfferRecord;
-    return await resolveBlobValue(id, offer.aestheticDna?.website?.thumbnail);
+    return await resolveWorkspaceBlob(id, offer.aestheticDna?.website?.thumbnail);
   } finally {
-    release();
+    release?.();
   }
 }
 
@@ -2497,7 +2568,51 @@ export async function writeStore(workspaceId: string, db: OfferHuntDatabase): Pr
   const id = assertWorkspaceId(workspaceId);
   const release = usesR2Storage() ? null : await acquireStoreLock(id, "write");
   try {
-    const normalized = normalizeStore(db);
+    let hydratedDb = db;
+    const neededHashes = new Set<string>();
+    collectBlobHashesFromProfile(hydratedDb.profile, neededHashes);
+    for (const mat of hydratedDb.materials) collectBlobHashesFromMaterial(mat, neededHashes);
+    for (const offer of hydratedDb.offers) collectBlobHashesFromOffer(offer, neededHashes);
+
+    if (neededHashes.size > 0) {
+      const existingSnapshot = getWorkspaceCache(id).snapshot as InternalStoreSnapshot | null;
+      const existingBlobCache =
+        existingSnapshot?.storageFormat === "partitioned"
+          ? existingSnapshot.partitioned?.blobCache
+          : undefined;
+      const resolvedBlobs = new Map<string, string>();
+      const missingKeys: string[] = [];
+      const keyToHash = new Map<string, string>();
+      for (const hash of neededHashes) {
+        const cached = existingBlobCache?.get(hash);
+        if (cached !== undefined) {
+          resolvedBlobs.set(hash, cached);
+        } else {
+          const bKey = getBlobKey(id, hash);
+          missingKeys.push(bKey);
+          keyToHash.set(bKey, hash);
+        }
+      }
+      if (missingKeys.length > 0) {
+        const fetched = await fetchKeys(id, missingKeys);
+        for (const [bKey, entry] of fetched) {
+          const hash = keyToHash.get(bKey);
+          if (hash) {
+            resolvedBlobs.set(hash, entry.text);
+          }
+        }
+      }
+      if (resolvedBlobs.size > 0) {
+        hydratedDb = {
+          ...hydratedDb,
+          profile: hydrateProfileFromBlobs(hydratedDb.profile, resolvedBlobs),
+          materials: hydratedDb.materials.map((m) => hydrateMaterialFromBlobs(m, resolvedBlobs)),
+          offers: hydratedDb.offers.map((o) => hydrateOfferFromBlobs(o, resolvedBlobs)),
+        };
+      }
+    }
+
+    const normalized = normalizeStore(hydratedDb);
     const now = Date.now();
     const delta = buildPartitionedDelta(id, normalized, now, null, true);
     const fingerprint = await persistPartitioned(id, delta, {
@@ -2555,7 +2670,11 @@ export async function updateStore(
         next.materials !== current.db.materials ||
         next.profile.avatarUrl !== current.db.profile.avatarUrl
       ) {
-        const normalizedMaterials = normalizeMaterials(next.materials, next.profile.avatarUrl);
+        const normalizedMaterials = normalizeMaterials(
+          next.materials,
+          next.profile.avatarUrl,
+          current.partitioned?.blobHashByValue,
+        );
         if (normalizedMaterials !== next.materials) {
           if (next === current.db) {
             next = { ...next, materials: normalizedMaterials };

@@ -11,7 +11,13 @@ import { indexResumeSources, materialLimits } from "@/lib/resume-evidence";
 import { guardApiRequest } from "@/lib/security/access";
 import { acquireRunSlot, buildRunSlotBusyResponse } from "@/lib/security/rate-limit";
 import { recordBetaTokenUsage, type LlmUsagePayload } from "@/lib/security/beta-budget";
-import { projectClientOffer, projectClientResume, readStore, updateStore } from "@/lib/storage/db";
+import {
+  projectClientOffer,
+  projectClientResume,
+  readStore,
+  resolveWorkspaceBlob,
+  updateStore,
+} from "@/lib/storage/db";
 import { patchResponse } from "@/lib/storage/store-http";
 import {
   applyCustomCssToOfferHtml,
@@ -142,16 +148,25 @@ export async function POST(req: Request) {
               }
             })()
           : target!.aestheticDna.website?.thumbnail
-            ? await generateWebsiteMatchedCss({
-                dna: target!.aestheticDna,
-                imageDataUrls: [target!.aestheticDna.website.thumbnail],
-                signal,
-              })
-                .then((customCss) => ({ dna: target!.aestheticDna, customCss }))
-                .catch((err) => {
-                  if (signal.aborted) throw err;
+            ? await (async () => {
+                const resolvedThumbnail = await resolveWorkspaceBlob(
+                  wid,
+                  target!.aestheticDna.website!.thumbnail,
+                );
+                if (!resolvedThumbnail) {
                   return { dna: target!.aestheticDna, customCss: null as string | null };
+                }
+                return await generateWebsiteMatchedCss({
+                  dna: target!.aestheticDna,
+                  imageDataUrls: [resolvedThumbnail],
+                  signal,
                 })
+                  .then((customCss) => ({ dna: target!.aestheticDna, customCss }))
+                  .catch((err) => {
+                    if (signal.aborted) throw err;
+                    return { dna: target!.aestheticDna, customCss: null as string | null };
+                  });
+              })()
             : { dna: target!.aestheticDna, customCss: null as string | null };
 
       step(

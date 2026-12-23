@@ -8,14 +8,17 @@ import { buildResumeDocumentHtml } from "@/lib/resume-html";
 import { createSampleDatabase } from "@/lib/sample-profile";
 import { guardApiRequest } from "@/lib/security/access";
 import {
+  areMediaValuesEqual,
   buildAvatarMediaUrl,
   deleteStore,
   getStoreMedia,
   getStoreOffer,
   getStoreResume,
+  getStoreSnapshot,
   projectClientOffer,
   projectClientProfile,
   projectClientResume,
+  resolveWorkspaceBlob,
   updateStore,
   writeStore,
   type GeneratedResumeRecord,
@@ -294,6 +297,29 @@ export async function POST(req: Request) {
         );
       }
     }
+    let preValidatedMaterialRef: string | undefined;
+    if (hasMaterialId) {
+      const snapshot = await getStoreSnapshot(wid);
+      const mat = snapshot.db.materials.find((m) => m.id === body.materialId);
+      const rawRef = resolveMaterialImageUrl(mat?.dataUrl, snapshot.db.profile.avatarUrl);
+      if (rawRef) {
+        const resolvedDataUrl = await resolveWorkspaceBlob(wid, rawRef);
+        const validation = validateRasterAvatarDataUrl(resolvedDataUrl);
+        if (!validation.ok) {
+          return NextResponse.json(
+            {
+              error:
+                validation.reason === "too_large"
+                  ? "头像图片过大，请使用不超过 5 MB 的 PNG、JPEG、WebP 或 GIF 图片。"
+                  : "头像仅支持 PNG、JPEG、WebP 或 GIF 格式的 Base64 图片。",
+            },
+            { status: validation.reason === "too_large" ? 413 : 400 },
+          );
+        }
+        preValidatedMaterialRef = rawRef;
+      }
+    }
+
     let matchedMaterialId: string | undefined;
     let cleared = true;
     let validationError: { status: 400 | 413; error: string } | null = null;
@@ -305,24 +331,26 @@ export async function POST(req: Request) {
         const mat = draft.materials.find((m) => m.id === body.materialId);
         const resolved = resolveMaterialImageUrl(mat?.dataUrl, prevAvatar);
         if (resolved) {
-          const validation = validateRasterAvatarDataUrl(resolved);
-          if (!validation.ok) {
-            validationError = {
-              status: validation.reason === "too_large" ? 413 : 400,
-              error:
-                validation.reason === "too_large"
-                  ? "头像图片过大，请使用不超过 5 MB 的 PNG、JPEG、WebP 或 GIF 图片。"
-                  : "头像仅支持 PNG、JPEG、WebP 或 GIF 格式的 Base64 图片。",
-            };
-            return;
+          if (resolved !== preValidatedMaterialRef) {
+            const validation = validateRasterAvatarDataUrl(resolved);
+            if (!validation.ok) {
+              validationError = {
+                status: validation.reason === "too_large" ? 413 : 400,
+                error:
+                  validation.reason === "too_large"
+                    ? "头像图片过大，请使用不超过 5 MB 的 PNG、JPEG、WebP 或 GIF 图片。"
+                    : "头像仅支持 PNG、JPEG、WebP 或 GIF 格式的 Base64 图片。",
+              };
+              return;
+            }
           }
           nextAvatar = resolved;
           matchedMaterialId = mat?.id;
         }
       } else if (typeof body.avatarUrl === "string" && body.avatarUrl.length > 0) {
         nextAvatar = body.avatarUrl;
-        const matched = draft.materials.find(
-          (m) => resolveMaterialImageUrl(m.dataUrl, prevAvatar) === nextAvatar,
+        const matched = draft.materials.find((m) =>
+          areMediaValuesEqual(resolveMaterialImageUrl(m.dataUrl, prevAvatar), nextAvatar),
         );
         if (matched) matchedMaterialId = matched.id;
       }
