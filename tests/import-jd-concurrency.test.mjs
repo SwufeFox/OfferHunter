@@ -285,7 +285,9 @@ describe("POST /api/import-jd concurrency and 10s styling cap", () => {
 
     inspectEmployerWebsiteWithCssImpl = async (url, opts) => {
       inspectCssOptions = opts;
+      events.inspectStart = performance.now() - t0;
       await delay(30);
+      events.inspectEnd = performance.now() - t0;
       return {
         dna: {
           vibe: "极简科技",
@@ -310,19 +312,13 @@ describe("POST /api/import-jd concurrency and 10s styling cap", () => {
       return store;
     };
 
-    // Track setTimeout/clearTimeout to verify timer cleanup when styling settles early
+    // Verify no uncancelled 10,000ms setTimeout timers are created (combineAbortSignal uses AbortSignal.timeout)
     const origSetTimeout = globalThis.setTimeout;
-    const origClearTimeout = globalThis.clearTimeout;
     const tenSecondTimers = new Set();
-    const clearedTimers = new Set();
     globalThis.setTimeout = (fn, ms, ...args) => {
       const id = origSetTimeout(fn, ms, ...args);
       if (ms === 10_000) tenSecondTimers.add(id);
       return id;
-    };
-    globalThis.clearTimeout = (id) => {
-      clearedTimers.add(id);
-      return origClearTimeout(id);
     };
 
     const originalFetch = globalThis.fetch;
@@ -330,7 +326,7 @@ describe("POST /api/import-jd concurrency and 10s styling cap", () => {
       const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
       if (url === "http://mock-llm.local/v1/chat/completions") {
         events.llmStart = performance.now() - t0;
-        await delay(200);
+        await delay(250);
         events.llmEnd = performance.now() - t0;
         return makeLlmResponse({ company: "Acme Corp" });
       }
@@ -359,6 +355,7 @@ describe("POST /api/import-jd concurrency and 10s styling cap", () => {
       assert.equal(json.patch.offer.aestheticDna.liveInspected, true);
       assert.equal(inspectCssOptions?.generateCss, true);
       assert.ok(inspectCssOptions?.signal instanceof AbortSignal);
+      assert.equal(inspectCssOptions.signal.aborted, false, "Matched speculative signal should not be aborted");
 
       // Assert readStore and inspectPublicWork overlapped (fails if serial >= 500ms)
       const overlapStart = Math.max(events.readStoreStart, events.inspectPublicWorkStart);
@@ -366,26 +363,127 @@ describe("POST /api/import-jd concurrency and 10s styling cap", () => {
       assert.ok(overlapStart < overlapEnd, "Expected readStore and inspectPublicWork to overlap concurrently");
       assert.ok(events.llmStart < 450, `Expected pre-LLM parallel stage <450ms, got ${Math.round(events.llmStart)}ms`);
 
-      // Assert speculative resolveCompanyWebsiteUrl overlapped with /chat/completions and was reused (called once)
+      // Assert speculative resolveCompanyWebsiteUrl + inspectEmployerWebsiteWithCss overlapped with /chat/completions
       assert.equal(resolveCalls.length, 1, "Expected speculative resolveCompanyWebsiteUrl result to be reused");
       assert.ok(
         events.resolveStart < events.llmEnd,
         "Expected resolveCompanyWebsiteUrl to start concurrently with /chat/completions",
       );
+      assert.ok(
+        events.inspectStart < events.llmEnd,
+        `Expected inspectEmployerWebsiteWithCss to start before /chat/completions finished (inspectStart=${Math.round(events.inspectStart)}ms, llmEnd=${Math.round(events.llmEnd)}ms)`,
+      );
 
-      // Assert 10s fallback timer was created and cleared when styling settled early
-      assert.equal(tenSecondTimers.size, 1, "Expected a 10,000ms fallback timeout timer");
-      for (const id of tenSecondTimers) {
-        assert.ok(clearedTimers.has(id), "Expected 10,000ms fallback timer to be cleared on early settle");
-      }
+      // Assert no legacy 10,000ms setTimeout timer was used
+      assert.equal(tenSecondTimers.size, 0, "Expected combineAbortSignal instead of manual 10,000ms setTimeout");
     } finally {
       globalThis.fetch = originalFetch;
       globalThis.setTimeout = origSetTimeout;
-      globalThis.clearTimeout = origClearTimeout;
     }
   });
 
-  it("caps inspectEmployerWebsiteWithCss at 10,000ms and falls back to neutralAesthetic", async () => {
+  it("overlaps speculative website inspection with /chat/completions and removes serial latency", async () => {
+    process.env.OPENAI_API_KEY = "test-key";
+    process.env.OPENAI_BASE_URL = "http://mock-llm.local/v1";
+
+    const resolveDelayMs = 40;
+    const inspectDelayMs = 420;
+    const llmDelayMs = 460;
+    const serialBaselineMs = llmDelayMs + inspectDelayMs; // Old waterfall waited for LLM before starting inspection
+
+    const t0 = performance.now();
+    const events = {};
+    const inspectCalls = [];
+
+    readStoreImpl = async () => makeMockStore();
+    inspectPublicWorkImpl = async () => "";
+    resolveCompanyWebsiteUrlImpl = async () => {
+      events.resolveStart = performance.now() - t0;
+      await delay(resolveDelayMs);
+      events.resolveEnd = performance.now() - t0;
+      return "https://acme.com/";
+    };
+    inspectEmployerWebsiteWithCssImpl = async (url, opts) => {
+      inspectCalls.push({ url, signal: opts?.signal });
+      events.inspectStart = performance.now() - t0;
+      await delay(inspectDelayMs);
+      events.inspectEnd = performance.now() - t0;
+      return {
+        dna: {
+          vibe: "极简科技",
+          primaryColor: "#112233",
+          secondaryColor: "#445566",
+          backgroundColor: "#ffffff",
+          inkColor: "#111111",
+          fontStyle: "sans",
+          fontDetected: "Inter",
+          copyTone: "克制专业",
+          visualSignals: ["官网实测"],
+          inspectedUrl: url,
+          liveInspected: true,
+        },
+        customCss: "body { color: #111; }",
+      };
+    };
+    updateStoreImpl = async (_wid, mutator) => {
+      const store = makeMockStore();
+      mutator(store);
+      return store;
+    };
+
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = async (input) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      if (url === "http://mock-llm.local/v1/chat/completions") {
+        events.llmStart = performance.now() - t0;
+        await delay(llmDelayMs);
+        events.llmEnd = performance.now() - t0;
+        // Return normalized-equivalent parsed.companyUrl (no trailing slash, with www.)
+        return makeLlmResponse({ company: "Acme Corp", companyUrl: "https://www.acme.com" });
+      }
+      throw new Error(`Unexpected fetch: ${url}`);
+    };
+
+    try {
+      const start = performance.now();
+      const req = new Request("http://localhost:3000/api/import-jd", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", origin: "http://localhost:3000" },
+        body: JSON.stringify({
+          platform: "公司官网",
+          jdUrl: "https://jobs.example.com/acme-swe",
+          jdText: "Acme Corp is hiring.",
+        }),
+      });
+
+      const res = await POST(req);
+      const parallelElapsedMs = performance.now() - start;
+
+      assert.equal(res.status, 200);
+      const json = await res.json();
+      assert.equal(json.patch?.offer?.aestheticDna?.liveInspected, true);
+      assert.equal(inspectCalls.length, 1, "Expected matched speculative inspection to be reused once");
+      assert.equal(inspectCalls[0].signal?.aborted, false, "Reused speculative signal must remain active");
+
+      // Prove inspectEmployerWebsiteWithCss started before /chat/completions finished
+      assert.ok(
+        events.inspectStart < events.llmEnd,
+        `Expected inspectStart (${Math.round(events.inspectStart)}ms) < llmEnd (${Math.round(events.llmEnd)}ms)`,
+      );
+      // Prove total elapsed time reflects parallel overlap rather than serial sum
+      assert.ok(
+        parallelElapsedMs < serialBaselineMs - 150,
+        `Expected parallel overlap (<${serialBaselineMs - 150}ms vs serial baseline ${serialBaselineMs}ms), got ${Math.round(parallelElapsedMs)}ms`,
+      );
+      console.log(
+        `[benchmark] import-jd matched speculative path: serial_baseline=${serialBaselineMs}ms parallel_actual=${Math.round(parallelElapsedMs)}ms saved=${Math.round(serialBaselineMs - parallelElapsedMs)}ms`,
+      );
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  it("caps inspectEmployerWebsiteWithCss at 10,000ms, aborts its signal, and falls back to neutralAesthetic", async () => {
     process.env.OPENAI_API_KEY = "test-key";
     process.env.OPENAI_BASE_URL = "http://mock-llm.local/v1";
 
@@ -393,10 +491,12 @@ describe("POST /api/import-jd concurrency and 10s styling cap", () => {
     inspectPublicWorkImpl = async () => "";
     resolveCompanyWebsiteUrlImpl = async () => "https://slow-employer.com/";
 
-    // Simulate a 20,000ms styling call; unref timer so test exits cleanly
+    // Simulate a 20,000ms styling call; track the passed AbortSignal
     let slowTimer;
-    inspectEmployerWebsiteWithCssImpl = async (url) =>
-      new Promise((resolve) => {
+    let observedSignal = null;
+    inspectEmployerWebsiteWithCssImpl = async (url, opts) => {
+      observedSignal = opts?.signal ?? null;
+      return new Promise((resolve) => {
         slowTimer = setTimeout(() => {
           resolve({
             dna: {
@@ -415,8 +515,11 @@ describe("POST /api/import-jd concurrency and 10s styling cap", () => {
             customCss: "body { background: red; }",
           });
         }, 20_000);
-        slowTimer.unref?.();
+        opts?.signal?.addEventListener("abort", () => {
+          if (slowTimer) clearTimeout(slowTimer);
+        }, { once: true });
       });
+    };
 
     updateStoreImpl = async (_wid, mutator) => {
       const store = makeMockStore();
@@ -450,6 +553,8 @@ describe("POST /api/import-jd concurrency and 10s styling cap", () => {
       assert.equal(res.status, 200);
       // Must settle around 10,000ms, never waiting for the 20,000ms styling promise
       assert.ok(elapsed >= 9_800 && elapsed < 12_000, `Expected ~10s styling cap, got ${Math.round(elapsed)}ms`);
+      assert.ok(observedSignal instanceof AbortSignal, "Expected AbortSignal passed to inspectEmployerWebsiteWithCss");
+      assert.equal(observedSignal.aborted, true, "Expected AbortSignal to be aborted after 10,000ms timeout");
 
       const json = await res.json();
       assert.equal(json.patch?.action, "upsert_offer");
@@ -464,33 +569,53 @@ describe("POST /api/import-jd concurrency and 10s styling cap", () => {
     }
   });
 
-  it("re-resolves company URL when parsed company does not match companyHint", async () => {
+  it("re-resolves company URL, aborts stale speculative inspection, and inspects discovered URL once when parsed company differs from companyHint", async () => {
     process.env.OPENAI_API_KEY = "test-key";
     process.env.OPENAI_BASE_URL = "http://mock-llm.local/v1";
 
     const resolveCalls = [];
+    const inspectCalls = [];
+    let staleTimer;
     readStoreImpl = async () => makeMockStore();
     inspectPublicWorkImpl = async () => "";
     resolveCompanyWebsiteUrlImpl = async (companyName, postingUrl) => {
       resolveCalls.push({ companyName, postingUrl });
       return companyName === "RealParsedCo" ? "https://realparsedco.com/" : "https://wronghint.com/";
     };
-    inspectEmployerWebsiteWithCssImpl = async (url) => ({
-      dna: {
-        vibe: "ok",
-        primaryColor: "#112233",
-        secondaryColor: "#445566",
-        backgroundColor: "#ffffff",
-        inkColor: "#111111",
-        fontStyle: "sans",
-        fontDetected: "",
-        copyTone: "",
-        visualSignals: [],
-        inspectedUrl: url,
-        liveInspected: true,
-      },
-      customCss: null,
-    });
+    inspectEmployerWebsiteWithCssImpl = async (url, opts) => {
+      inspectCalls.push({ url, signal: opts?.signal });
+      if (url === "https://wronghint.com/") {
+        return new Promise((resolve, reject) => {
+          const onAbort = () => {
+            if (staleTimer) clearTimeout(staleTimer);
+            reject(opts?.signal?.reason ?? new DOMException("Aborted", "AbortError"));
+          };
+          if (opts?.signal?.aborted) {
+            onAbort();
+            return;
+          }
+          opts?.signal?.addEventListener("abort", onAbort, { once: true });
+          staleTimer = setTimeout(() => resolve({ dna: { liveInspected: true }, customCss: null }), 5_000);
+          staleTimer.unref?.();
+        });
+      }
+      return {
+        dna: {
+          vibe: "ok",
+          primaryColor: "#112233",
+          secondaryColor: "#445566",
+          backgroundColor: "#ffffff",
+          inkColor: "#111111",
+          fontStyle: "sans",
+          fontDetected: "",
+          copyTone: "",
+          visualSignals: [],
+          inspectedUrl: url,
+          liveInspected: true,
+        },
+        customCss: null,
+      };
+    };
     updateStoreImpl = async (_wid, mutator) => {
       const store = makeMockStore();
       mutator(store);
@@ -501,12 +626,14 @@ describe("POST /api/import-jd concurrency and 10s styling cap", () => {
     globalThis.fetch = async (input) => {
       const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
       if (url === "http://mock-llm.local/v1/chat/completions") {
+        await delay(80);
         return makeLlmResponse({ company: "RealParsedCo" });
       }
       throw new Error(`Unexpected fetch: ${url}`);
     };
 
     try {
+      const start = performance.now();
       const req = new Request("http://localhost:3000/api/import-jd", {
         method: "POST",
         headers: { "Content-Type": "application/json", origin: "http://localhost:3000" },
@@ -518,7 +645,9 @@ describe("POST /api/import-jd concurrency and 10s styling cap", () => {
       });
 
       const res = await POST(req);
+      const elapsed = performance.now() - start;
       assert.equal(res.status, 200);
+      assert.ok(elapsed < 2_000, `Expected aborted speculative mismatch to settle quickly, got ${Math.round(elapsed)}ms`);
       const json = await res.json();
       assert.equal(json.patch?.action, "upsert_offer");
       assert.equal(json.patch.offer.companyUrl, "https://realparsedco.com/");
@@ -526,8 +655,191 @@ describe("POST /api/import-jd concurrency and 10s styling cap", () => {
         resolveCalls.map((c) => c.companyName),
         ["WrongHint", "RealParsedCo"],
       );
+      const speculativeCall = inspectCalls.find((c) => c.url === "https://wronghint.com/");
+      const fallbackCalls = inspectCalls.filter((c) => c.url === "https://realparsedco.com/");
+      assert.ok(speculativeCall, "Expected speculative inspection to have started for hint URL");
+      assert.equal(speculativeCall.signal?.aborted, true, "Expected stale speculative AbortSignal to be aborted");
+      assert.equal(fallbackCalls.length, 1, "Expected inspectEmployerWebsiteWithCss to run once for discovered URL");
+      assert.equal(fallbackCalls[0].signal?.aborted, false);
     } finally {
+      if (staleTimer) clearTimeout(staleTimer);
       globalThis.fetch = originalFetch;
+    }
+  });
+
+  it("aborts speculative inspection and runs fallback once when parsed.companyUrl points to a different domain", async () => {
+    process.env.OPENAI_API_KEY = "test-key";
+    process.env.OPENAI_BASE_URL = "http://mock-llm.local/v1";
+
+    const inspectCalls = [];
+    let staleTimer;
+    readStoreImpl = async () => makeMockStore();
+    inspectPublicWorkImpl = async () => "";
+    resolveCompanyWebsiteUrlImpl = async () => "https://board-hint.com/";
+    inspectEmployerWebsiteWithCssImpl = async (url, opts) => {
+      inspectCalls.push({ url, signal: opts?.signal });
+      if (url === "https://board-hint.com/") {
+        return new Promise((resolve, reject) => {
+          const onAbort = () => {
+            if (staleTimer) clearTimeout(staleTimer);
+            reject(opts?.signal?.reason ?? new DOMException("Aborted", "AbortError"));
+          };
+          if (opts?.signal?.aborted) {
+            onAbort();
+            return;
+          }
+          opts?.signal?.addEventListener("abort", onAbort, { once: true });
+          staleTimer = setTimeout(() => resolve({ dna: { liveInspected: true }, customCss: null }), 5_000);
+          staleTimer.unref?.();
+        });
+      }
+      return {
+        dna: {
+          vibe: "discovered",
+          primaryColor: "#223344",
+          secondaryColor: "#556677",
+          backgroundColor: "#ffffff",
+          inkColor: "#111111",
+          fontStyle: "sans",
+          fontDetected: "Inter",
+          copyTone: "专业",
+          visualSignals: ["官网实测"],
+          inspectedUrl: url,
+          liveInspected: true,
+        },
+        customCss: "body { color: #223344; }",
+      };
+    };
+    updateStoreImpl = async (_wid, mutator) => {
+      const store = makeMockStore();
+      mutator(store);
+      return store;
+    };
+
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = async (input) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      if (url === "http://mock-llm.local/v1/chat/completions") {
+        await delay(80);
+        return makeLlmResponse({ company: "DiscoveredCo", companyUrl: "https://discoveredco.ai/" });
+      }
+      throw new Error(`Unexpected fetch: ${url}`);
+    };
+
+    try {
+      const start = performance.now();
+      const req = new Request("http://localhost:3000/api/import-jd", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", origin: "http://localhost:3000" },
+        body: JSON.stringify({
+          platform: "公司官网",
+          jdUrl: "https://jobs.example.com/posting-123",
+          jdText: "DiscoveredCo is hiring.",
+        }),
+      });
+
+      const res = await POST(req);
+      const elapsed = performance.now() - start;
+      assert.equal(res.status, 200);
+      assert.ok(elapsed < 2_000, `Expected domain mismatch fallback to settle quickly, got ${Math.round(elapsed)}ms`);
+      const json = await res.json();
+      assert.equal(json.patch?.offer?.companyUrl, "https://discoveredco.ai/");
+      assert.equal(json.patch?.offer?.aestheticDna?.inspectedUrl, "https://discoveredco.ai/");
+
+      const speculativeCall = inspectCalls.find((c) => c.url === "https://board-hint.com/");
+      const fallbackCalls = inspectCalls.filter((c) => c.url === "https://discoveredco.ai/");
+      assert.ok(speculativeCall, "Expected speculative inspection to start for initial resolved URL");
+      assert.equal(speculativeCall.signal?.aborted, true, "Expected speculative AbortSignal to be aborted on domain mismatch");
+      assert.equal(fallbackCalls.length, 1, "Expected fallback inspection to run once for discovered URL");
+    } finally {
+      if (staleTimer) clearTimeout(staleTimer);
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  it("aborts in-flight speculative inspection immediately on non-2xx or invalid-JSON LLM responses", async () => {
+    process.env.OPENAI_API_KEY = "test-key";
+    process.env.OPENAI_BASE_URL = "http://mock-llm.local/v1";
+
+    for (const scenario of [
+      {
+        name: "non-2xx LLM response",
+        expectedStatus: 502,
+        makeResponse: () => new Response("upstream error", { status: 503 }),
+      },
+      {
+        name: "invalid-JSON LLM response",
+        expectedStatus: 422,
+        makeResponse: () =>
+          new Response(
+            JSON.stringify({
+              choices: [{ message: { content: "{not valid json" } }],
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          ),
+      },
+    ]) {
+      let staleTimer;
+      let observedSignal = null;
+      readStoreImpl = async () => makeMockStore();
+      inspectPublicWorkImpl = async () => "";
+      resolveCompanyWebsiteUrlImpl = async () => "https://inflight-speculative.com/";
+      inspectEmployerWebsiteWithCssImpl = async (_url, opts) => {
+        observedSignal = opts?.signal ?? null;
+        return new Promise((resolve, reject) => {
+          const onAbort = () => {
+            if (staleTimer) clearTimeout(staleTimer);
+            reject(opts?.signal?.reason ?? new DOMException("Aborted", "AbortError"));
+          };
+          if (opts?.signal?.aborted) {
+            onAbort();
+            return;
+          }
+          opts?.signal?.addEventListener("abort", onAbort, { once: true });
+          staleTimer = setTimeout(() => resolve({ dna: { liveInspected: true }, customCss: null }), 5_000);
+          staleTimer.unref?.();
+        });
+      };
+
+      const originalFetch = globalThis.fetch;
+      globalThis.fetch = async (input) => {
+        const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+        if (url === "http://mock-llm.local/v1/chat/completions") {
+          await delay(80);
+          return scenario.makeResponse();
+        }
+        throw new Error(`Unexpected fetch: ${url}`);
+      };
+
+      try {
+        const start = performance.now();
+        const req = new Request("http://localhost:3000/api/import-jd", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", origin: "http://localhost:3000" },
+          body: JSON.stringify({
+            platform: "公司官网",
+            companyHint: "InflightCo",
+            jdText: "InflightCo is hiring.",
+          }),
+        });
+
+        const res = await POST(req);
+        const elapsed = performance.now() - start;
+        assert.equal(res.status, scenario.expectedStatus, `Expected HTTP ${scenario.expectedStatus} for ${scenario.name}`);
+        assert.ok(
+          elapsed < 2_000,
+          `Expected ${scenario.name} to return immediately without waiting for speculative inspection, got ${Math.round(elapsed)}ms`,
+        );
+        assert.ok(observedSignal instanceof AbortSignal, `Expected speculative inspection signal for ${scenario.name}`);
+        assert.equal(
+          observedSignal.aborted,
+          true,
+          `Expected in-flight speculative AbortSignal to be aborted before returning on ${scenario.name}`,
+        );
+      } finally {
+        if (staleTimer) clearTimeout(staleTimer);
+        globalThis.fetch = originalFetch;
+      }
     }
   });
 });
