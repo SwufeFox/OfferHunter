@@ -403,7 +403,7 @@ const MentorChatComposer = memo(function MentorChatComposer({
                 tabIndex={0}
                 role="region"
                 aria-label="正在回复的问题"
-                className="max-h-16 flex-1 overflow-auto rounded-md focus-visible:-outline-offset-2"
+                className="max-h-16 flex-1 overflow-auto rounded-md"
               >
                 {answeringQuestion}
               </span>
@@ -1173,7 +1173,7 @@ export const ProfileMentorView = memo(function ProfileMentorView({
           tabIndex={0}
           role="region"
           aria-label="建档对话滚动区域"
-          className="short-vh-flow min-h-0 flex-1 overflow-y-auto px-5 focus-visible:-outline-offset-2 sm:px-8"
+          className="short-vh-flow min-h-0 flex-1 overflow-y-auto px-5 sm:px-8"
         >
           <div className="short-vh-flow-inner mx-auto flex min-h-full max-w-[44rem] flex-col gap-5 py-5">
             <div

@@ -116,7 +116,7 @@ export function TierUpgradeCeremony({
             onClick={(e) => {
               if (e.target === e.currentTarget) handleDismiss();
             }}
-            className="fixed inset-0 z-[90] flex items-center justify-center overflow-y-auto bg-[#050608]/95 px-4 py-12 select-none focus-visible:outline-offset-[-2px]"
+            className="fixed inset-0 z-[90] flex items-center justify-center overflow-y-auto bg-[#050608]/95 px-4 py-12 select-none"
           >
             <span className="sr-only" role="status" aria-live="polite">
               已切换至 OfferHunt {copy.wordmark}，{copy.subtitle}

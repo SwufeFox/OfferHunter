@@ -1035,7 +1035,7 @@ export const OfferHuntWorkspace = memo(function OfferHuntWorkspace({
                             };
                             void commitStageReorder(nextStage, offer.id, null);
                           }}
-                          className="min-h-6 h-7 min-w-0 flex-1 rounded-lg bg-[var(--md-sys-color-surface-container-low)]/75 px-2 text-[11px] font-medium text-[var(--md-sys-color-on-surface-variant)] transition-colors hover:bg-[var(--md-sys-color-surface-container-low)] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--md-sys-color-primary)]"
+                          className="min-h-6 h-7 min-w-0 flex-1 rounded-lg bg-[var(--md-sys-color-surface-container-low)]/75 px-2 text-[11px] font-medium text-[var(--md-sys-color-on-surface-variant)] transition-colors hover:bg-[var(--md-sys-color-surface-container-low)]"
                         >
                           {STAGE_DISPLAY_ORDER.map((stId) => {
                             const stageMeta = STAGES.find((s) => s.id === stId)!;

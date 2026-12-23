@@ -158,10 +158,40 @@ button:not(:disabled), summary {
 }
 
 @layer base {
-  :focus-visible {
-    outline: 2px solid var(--md-sys-color-primary);
+  /* Show keyboard focus rings only on interactive controls; avoid borders on mouse clicks or layout containers */
+  :is(
+    a[href],
+    button,
+    summary,
+    [role="button"],
+    [role="tab"],
+    [role="slider"],
+    input[type="checkbox"],
+    input[type="radio"]
+  ):focus-visible {
+    outline: 2px solid color-mix(in srgb, var(--md-sys-color-primary) 80%, transparent);
     outline-offset: 2px;
-    box-shadow: 0 0 0 2px var(--md-sys-color-surface-container-lowest);
+  }
+
+  /* Text fields use their own border/wrapper focus states; suppress UA rectangular outlines on inputs and containers */
+  :is(
+    input:not([type="checkbox"]):not([type="radio"]),
+    textarea,
+    select,
+    [tabindex="-1"],
+    [role="region"],
+    [role="log"]
+  ):focus,
+  :is(
+    input:not([type="checkbox"]):not([type="radio"]),
+    textarea,
+    select,
+    [tabindex="-1"],
+    [role="region"],
+    [role="log"]
+  ):focus-visible {
+    outline: 2px solid transparent;
+    outline-offset: 0;
   }
 
   @media (forced-colors: active) {
@@ -307,11 +337,10 @@ nav[aria-label="求职工作台"] button {
 
 .gemini-spark-box:focus-within {
   background: var(--md-sys-color-primary);
-  outline: 2px solid var(--md-sys-color-primary);
-  outline-offset: 2px;
+  outline: 2px solid transparent;
   box-shadow:
-    0 0 0 2px var(--md-sys-color-surface-container-lowest),
-    0 4px 18px rgba(11, 87, 208, 0.12);
+    0 4px 18px rgba(11, 87, 208, 0.1),
+    0 0 0 3px color-mix(in srgb, var(--md-sys-color-primary) 12%, transparent);
 }
 
 @media (forced-colors: active) {
