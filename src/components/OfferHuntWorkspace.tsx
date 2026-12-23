@@ -24,6 +24,7 @@ import { WebsiteStyle } from "@/components/app/WebsiteStyle";
 import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
 import { AgentStageTimeline, type AgentStageItem } from "@/components/ui/AgentStageTimeline";
 import { DinoRunnerGame } from "@/components/ui/DinoRunnerGame";
+import { AccessibleInput, AccessibleSelect } from "@/components/ui/FormField";
 import { useAnnounce } from "@/components/ui/LiveAnnouncer";
 import { Tab, TabList, TabPanel, Tabs } from "@/components/ui/Tabs";
 import { TactileStepSlider, type StepSliderOption } from "@/components/ui/TactileStepSlider";
@@ -604,7 +605,7 @@ export function OfferHuntWorkspace({
           void handleAutoHunt();
         }}
       >
-        <input
+        <AccessibleInput
           name="query"
           aria-label="搜索岗位"
           value={query}
@@ -861,7 +862,7 @@ export function OfferHuntWorkspace({
                         className="flex items-center justify-between gap-1.5 border-t border-[var(--md-sys-color-outline-variant)]/40 px-2.5 py-1.5"
                         onClick={(e) => e.stopPropagation()}
                       >
-                        <select
+                        <AccessibleSelect
                           ref={registerOfferControlRef(offer.id, "stage")}
                           aria-label={`切换「${offer.company}」所在阶段`}
                           value={offer.stage}
@@ -877,7 +878,7 @@ export function OfferHuntWorkspace({
                             };
                             void commitStageReorder(nextStage, offer.id, null);
                           }}
-                          className="min-h-6 h-7 min-w-0 flex-1 rounded-lg border border-[var(--md-sys-color-outline-variant)]/70 bg-[var(--md-sys-color-surface-container-low)]/75 px-2 text-[11px] font-medium text-[var(--md-sys-color-on-surface-variant)] transition-colors hover:bg-[var(--md-sys-color-surface-container-low)] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--md-sys-color-primary)]"
+                          className="min-h-6 h-7 min-w-0 flex-1 rounded-lg bg-[var(--md-sys-color-surface-container-low)]/75 px-2 text-[11px] font-medium text-[var(--md-sys-color-on-surface-variant)] transition-colors hover:bg-[var(--md-sys-color-surface-container-low)] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--md-sys-color-primary)]"
                         >
                           {stageDisplayOrder.map((stId) => {
                             const stageMeta = STAGES.find((s) => s.id === stId)!;
@@ -887,7 +888,7 @@ export function OfferHuntWorkspace({
                               </option>
                             );
                           })}
-                        </select>
+                        </AccessibleSelect>
                         <div className="flex shrink-0 items-center gap-1">
                           <button
                             ref={registerOfferControlRef(offer.id, "up")}
@@ -1566,14 +1567,14 @@ export function OfferHuntWorkspace({
                             </ol>
                           </div>
                         )}
-                      <input
+                      <AccessibleInput
                         type="text"
                         defaultValue={selectedOffer.notes}
                         key={selectedOffer.id}
                         onBlur={(e) => onUpdateOffer(selectedOffer.id, { notes: e.target.value })}
                         aria-label="跟进备注"
                         placeholder="跟进备注（如 HR 联系方式、一面时间）…"
-                        className="w-full rounded-full border border-[var(--app-color-input-border)] bg-[var(--md-sys-color-surface-container-low)] px-4 py-2.5 text-xs text-[var(--md-sys-color-on-surface)] placeholder:text-[var(--app-color-text-muted)] focus:border-[var(--app-color-input-border-focus)] focus:ring-1 focus:ring-[var(--app-color-input-border-focus)]"
+                        className="w-full rounded-full bg-[var(--md-sys-color-surface-container-low)] px-4 py-2.5 text-xs text-[var(--md-sys-color-on-surface)] focus:ring-1 focus:ring-[var(--app-color-input-border-focus)]"
                       />
                     </div>
                   </TabPanel>

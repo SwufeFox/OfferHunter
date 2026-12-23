@@ -78,7 +78,7 @@ export function TierBadgeButton({
         <Zap className="size-3.5 fill-current text-blue-100" aria-hidden />
         <span>PRO</span>
         {showNewTag && (
-          <span className="rounded-full bg-white/20 px-1.5 py-0.2 text-[9px] font-bold tracking-wider text-white">
+          <span className="rounded-full bg-[#0b0d17] px-1.5 py-0.2 text-[9px] font-bold tracking-wider text-white">
             NEW
           </span>
         )}

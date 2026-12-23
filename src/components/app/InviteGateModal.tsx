@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { FormField } from "@/components/ui/FormField";
+import { AccessibleInput, FormField } from "@/components/ui/FormField";
 import { GeminiSpark } from "@/components/ui/GeminiSpark";
 import { trackEvent } from "@/lib/telemetry/client";
 
@@ -107,7 +107,7 @@ export function InviteGateModal({ onUnlocked }: { onUnlocked: () => void }) {
             <form onSubmit={handleSubmit} className="mt-6 space-y-3">
               <FormField label="内测邀请码" error={error}>
                 {(controlProps) => (
-                  <input
+                  <AccessibleInput
                     {...controlProps}
                     type="text"
                     autoFocus
@@ -119,7 +119,7 @@ export function InviteGateModal({ onUnlocked }: { onUnlocked: () => void }) {
                       if (error) setError(null);
                     }}
                     disabled={submitting}
-                    className="w-full rounded-xl border border-[var(--md-sys-color-outline-variant)] bg-[var(--md-sys-color-surface-container-lowest)] px-4 py-3 text-sm focus:border-[var(--md-sys-color-primary)]"
+                    className="w-full rounded-xl bg-[var(--md-sys-color-surface-container-lowest)] px-4 py-3 text-sm"
                   />
                 )}
               </FormField>

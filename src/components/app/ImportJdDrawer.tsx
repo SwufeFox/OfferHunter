@@ -1,7 +1,7 @@
 "use client";
 
 import { useId, useState } from "react";
-import { FormField } from "@/components/ui/FormField";
+import { AccessibleInput, AccessibleTextarea, FormField } from "@/components/ui/FormField";
 import { useAnnounce } from "@/components/ui/LiveAnnouncer";
 import type { StoreMutationResult } from "@/lib/store-mutations";
 
@@ -109,7 +109,7 @@ export function ImportJdDrawer({
               className="min-w-[240px] flex-1"
             >
               {(controlProps) => (
-                <input
+                <AccessibleInput
                   {...controlProps}
                   type="url"
                   value={jdUrl}
@@ -127,7 +127,7 @@ export function ImportJdDrawer({
             describedBy={error ? errorId : undefined}
           >
             {(controlProps) => (
-              <textarea
+              <AccessibleTextarea
                 {...controlProps}
                 rows={3}
                 value={jdText}

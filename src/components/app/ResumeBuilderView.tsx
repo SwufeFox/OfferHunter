@@ -25,7 +25,7 @@ import { useMotionPreference } from "@/components/app/MotionPreferenceProvider";
 import { ResumeEvidence } from "@/components/app/ResumeEvidence";
 import { ResumePreviewFrame } from "@/components/app/ResumePreviewFrame";
 import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
-import { FormField } from "@/components/ui/FormField";
+import { AccessibleInput, AccessibleTextarea, FormField } from "@/components/ui/FormField";
 import { useAnnounce } from "@/components/ui/LiveAnnouncer";
 import { TactileStepSlider, type StepSliderOption } from "@/components/ui/TactileStepSlider";
 import { hydrateAvatarHtml, resolveMaterialImageUrl } from "@/lib/avatar-placeholder";
@@ -1542,7 +1542,7 @@ export function ResumeBuilderView({
         <div className="flex flex-wrap items-end gap-2.5 sm:gap-3">
           <FormField label="目标岗位" className="min-w-0 basis-full sm:basis-64">
             {(controlProps) => (
-              <input
+              <AccessibleInput
                 {...controlProps}
                 name="role"
                 value={targetRole}
@@ -1555,7 +1555,7 @@ export function ResumeBuilderView({
           </FormField>
           <FormField label="岗位要求（选填）" className="min-w-0 basis-full sm:flex-1 sm:basis-56">
             {(controlProps) => (
-              <textarea
+              <AccessibleTextarea
                 {...controlProps}
                 name="requirements"
                 rows={1}
@@ -1885,14 +1885,14 @@ export function ResumeBuilderView({
                             className="min-w-0 flex-1 basis-56"
                           >
                             {(controlProps) => (
-                              <input
+                              <AccessibleInput
                                 {...controlProps}
                                 type="text"
                                 value={visualPrompt}
                                 disabled={designing}
                                 onChange={(e) => setVisualPrompt(e.target.value)}
                                 placeholder="输入风格或官网链接（如：瑞士两栏 / Linear 深色页首）"
-                                className="min-w-0 flex-1 rounded-xl border border-transparent bg-[var(--md-sys-color-surface-container-low)] px-3.5 py-2 text-xs text-[var(--md-sys-color-on-surface)] transition-colors focus:border-[var(--md-sys-color-primary)]/50 focus:bg-white disabled:opacity-60"
+                                className="min-w-0 flex-1 rounded-xl bg-[var(--md-sys-color-surface-container-low)] px-3.5 py-2 text-xs text-[var(--md-sys-color-on-surface)] transition-colors focus:bg-white disabled:opacity-60"
                               />
                             )}
                           </FormField>
@@ -1988,14 +1988,15 @@ export function ResumeBuilderView({
                             labelClassName="shrink-0 text-xs font-medium text-[var(--md-sys-color-on-surface-variant)]"
                           >
                             {(controlProps) => (
-                              <input
+                              <AccessibleInput
                                 {...controlProps}
+                                variant="embedded"
                                 type="text"
                                 value={aiEditPrompt}
                                 disabled={aiEditing}
                                 onChange={(e) => setAiEditPrompt(e.target.value)}
                                 placeholder="告诉 AI 怎么改这份简历（如：把第一段压缩成 2 条要点、突出系统设计）…"
-                                className="min-w-0 flex-1 bg-transparent py-1 text-sm text-[var(--md-sys-color-on-surface)] placeholder:text-[var(--md-sys-color-on-surface-variant)]/65 disabled:opacity-60"
+                                className="min-w-0 flex-1 bg-transparent py-1 text-sm text-[var(--md-sys-color-on-surface)] disabled:opacity-60"
                               />
                             )}
                           </FormField>
@@ -2074,8 +2075,9 @@ export function ResumeBuilderView({
                           labelClassName="px-5 pt-1 text-[11px] font-medium text-[var(--md-sys-color-on-surface-variant)]"
                         >
                           {(controlProps) => (
-                            <textarea
+                            <AccessibleTextarea
                               {...controlProps}
+                              variant="embedded"
                               ref={editor}
                               value={activeMarkdown}
                               disabled={aiEditing}
