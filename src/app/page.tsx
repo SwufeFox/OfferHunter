@@ -101,6 +101,7 @@ export default function OfferHuntApp() {
     radar: false,
   });
   const [hoveredView, setHoveredView] = useState<AppView | null>(null);
+  const [isShortViewport, setIsShortViewport] = useState(false);
   const [luckyCharm, setLuckyCharm] = useState<{ id: number; text: string } | null>(null);
   const [sparkSpin, setSparkSpin] = useState(0);
   const announcePolite = useAnnounce("polite");
@@ -233,6 +234,15 @@ export default function OfferHuntApp() {
   }, [bootstrap]);
 
   useEffect(() => {
+    if (typeof window === "undefined" || typeof window.matchMedia !== "function") return;
+    const mq = window.matchMedia("(max-height: 520px)");
+    const sync = () => setIsShortViewport(mq.matches);
+    sync();
+    mq.addEventListener("change", sync);
+    return () => mq.removeEventListener("change", sync);
+  }, []);
+
+  useEffect(() => {
     if (!store || authRequired || workspaceEnteredRef.current) return;
     workspaceEnteredRef.current = true;
     const isWebView =
@@ -284,6 +294,9 @@ export default function OfferHuntApp() {
     if (view === "radar") applyMaterialDynamicSeed();
     if (next !== view) {
       trackEvent("view_changed", { from: view, to: next });
+      if (typeof window !== "undefined") {
+        window.scrollTo({ top: 0, behavior: "instant" });
+      }
     }
     setMountedViews((prev) => (prev[next] ? prev : { ...prev, [next]: true }));
     setView(next);
@@ -328,15 +341,15 @@ export default function OfferHuntApp() {
   }
 
   return (
-    <div className="fixed inset-0 flex flex-col overflow-hidden bg-[var(--md-sys-color-surface)]">
+    <div className="short-vh-shell fixed inset-0 flex flex-col overflow-hidden bg-[var(--md-sys-color-surface)]">
       <a
         href="#main-content"
         className="sr-only focus:not-sr-only focus:fixed focus:left-4 focus:top-3 focus:z-50 focus:rounded-full focus:bg-[var(--md-sys-color-primary)] focus:px-4 focus:py-2 focus:text-sm focus:font-medium focus:text-[var(--md-sys-color-on-primary)] focus:shadow-md"
       >
         跳转到主内容
       </a>
-        <header className="shrink-0 [scrollbar-gutter:stable]">
-          <div className="mx-auto flex h-14 max-w-7xl items-center justify-between gap-1.5 px-2.5 sm:h-16 sm:gap-3 sm:px-6">
+        <header className="short-vh-chrome shrink-0 [scrollbar-gutter:stable]">
+          <div className="short-vh-header-inner mx-auto flex h-14 max-w-7xl items-center justify-between gap-1.5 px-2.5 sm:h-16 sm:gap-3 sm:px-6">
             <div className="relative flex min-w-0 items-center">
               <button
                 type="button"
@@ -353,7 +366,7 @@ export default function OfferHuntApp() {
                   }, 1800);
                 }}
                 title="点一下抽求职好运签"
-                className="group -ml-1 flex items-center gap-1.5 rounded-xl px-1 py-1 transition-colors hover:bg-zinc-900/[0.04] sm:-ml-1.5 sm:gap-2 sm:px-1.5"
+                className="compact-target group -ml-1 flex items-center gap-1.5 rounded-xl px-1 py-1 transition-colors hover:bg-zinc-900/[0.04] sm:-ml-1.5 sm:gap-2 sm:px-1.5"
               >
                 <motion.span
                   animate={{ rotate: sparkSpin }}
@@ -435,29 +448,32 @@ export default function OfferHuntApp() {
             </div>
           </div>
         </header>
-        <main id="main-content" tabIndex={-1} className="relative min-h-0 flex-1 overflow-hidden">
+        <main id="main-content" tabIndex={-1} className="short-vh-main relative min-h-0 flex-1 overflow-hidden">
           <h1 className="sr-only">{VIEW_HEADINGS[view]}</h1>
           {(() => {
             const activeIndex = views.findIndex((v) => v.id === view);
             const tabMotion = (idx: number) => {
               const isCurrent = idx === activeIndex;
-              const offsetX = isCurrent ? 0 : idx < activeIndex ? -26 : 26;
+              const offsetX = isShortViewport || isCurrent ? 0 : idx < activeIndex ? -26 : 26;
               return {
                 animate: {
                   opacity: isCurrent ? 1 : 0,
                   x: offsetX,
-                  scale: isCurrent ? 1 : 0.992,
+                  scale: isShortViewport || isCurrent ? 1 : 0.992,
                 },
-                transition: {
-                  type: "spring" as const,
-                  stiffness: 380,
-                  damping: 36,
-                  mass: 0.82,
-                  opacity: { duration: 0.2, ease: "easeOut" as const },
-                },
-                className: `absolute inset-0 h-full overflow-y-auto overscroll-contain px-3 [scrollbar-gutter:stable] sm:px-6 ${
+                transition: isShortViewport
+                  ? { duration: 0.12, ease: "easeOut" as const }
+                  : {
+                      type: "spring" as const,
+                      stiffness: 380,
+                      damping: 36,
+                      mass: 0.82,
+                      opacity: { duration: 0.2, ease: "easeOut" as const },
+                    },
+                className: `short-vh-tab-panel absolute inset-0 h-full overflow-y-auto overscroll-contain px-3 [scrollbar-gutter:stable] sm:px-6 ${
                   isCurrent ? "z-10 pointer-events-auto" : "z-0 pointer-events-none select-none"
                 }`,
+                "data-active": isCurrent,
                 "aria-hidden": !isCurrent,
                 inert: !isCurrent,
               };
@@ -467,13 +483,13 @@ export default function OfferHuntApp() {
               <>
                 <motion.div
                   {...tabMotion(0)}
-                  className={`absolute inset-0 h-full overflow-hidden px-0 pb-0 sm:px-6 sm:pb-4 ${
+                  className={`short-vh-tab-panel absolute inset-0 h-full overflow-hidden px-0 pb-0 sm:px-6 sm:pb-4 ${
                     activeIndex === 0
                       ? "z-10 pointer-events-auto"
                       : "z-0 pointer-events-none select-none"
                   }`}
                 >
-                  <div className="mx-auto h-full max-w-7xl">
+                  <div className="short-vh-flow mx-auto h-full max-w-7xl">
                     <ProfileMentorView
                       store={store}
                       onStoreUpdated={updateStoreState}
@@ -535,7 +551,7 @@ export default function OfferHuntApp() {
         <FeedbackAndPrivacyBar currentView={view} onResetAllData={handleResetAllData} />
         <nav
           aria-label="底部导航"
-          className="grid shrink-0 grid-cols-3 border-t border-[var(--md-sys-color-outline-variant)]/60 bg-[var(--md-sys-color-surface-container-lowest)] px-2 pt-1.5 pb-[max(8px,env(safe-area-inset-bottom))] sm:hidden"
+          className="short-vh-chrome short-vh-bottom-nav grid shrink-0 grid-cols-3 border-t border-[var(--md-sys-color-outline-variant)]/60 bg-[var(--md-sys-color-surface-container-lowest)] px-2 pt-1.5 pb-[max(8px,env(safe-area-inset-bottom))] sm:hidden"
         >
           {views.map((item) => {
             const isActive = view === item.id;
@@ -546,9 +562,9 @@ export default function OfferHuntApp() {
                 type="button"
                 aria-current={isActive ? "page" : undefined}
                 onClick={() => navigate(item.id)}
-                className="flex flex-col items-center justify-center gap-1 py-0.5 text-[11px] font-medium transition-colors"
+                className="compact-target flex flex-col items-center justify-center gap-1 py-0.5 text-[11px] font-medium transition-colors"
               >
-                <span className="relative flex h-8 w-16 items-center justify-center">
+                <span className="short-vh-bottom-nav-pill relative flex h-8 w-16 items-center justify-center">
                   {isActive && (
                     <motion.span
                       layoutId="offerhunt-mobile-nav-pill"

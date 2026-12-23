@@ -56,7 +56,7 @@ export function FeedbackAndPrivacyBar({ currentView }: FeedbackAndPrivacyBarProp
 
   return (
     <>
-      <footer className="shrink-0 border-t border-[var(--md-sys-color-outline-variant)]/50 bg-[var(--md-sys-color-surface-container-lowest)] px-3 py-1 text-[11px] text-[var(--md-sys-color-on-surface-variant)] sm:px-6 sm:py-1.5">
+      <footer className="short-vh-chrome short-vh-footer shrink-0 border-t border-[var(--md-sys-color-outline-variant)]/50 bg-[var(--md-sys-color-surface-container-lowest)] px-3 py-1 text-[11px] text-[var(--md-sys-color-on-surface-variant)] sm:px-6 sm:py-1.5">
         <div className="mx-auto flex max-w-[1440px] flex-wrap items-center justify-between gap-x-3 gap-y-1">
           <div className="flex min-w-0 items-center gap-1.5">
             <ShieldCheck className="size-3.5 shrink-0 text-[var(--md-sys-color-primary)]" aria-hidden />
@@ -68,7 +68,7 @@ export function FeedbackAndPrivacyBar({ currentView }: FeedbackAndPrivacyBarProp
               aria-pressed={reducedMotion}
               aria-label={reducedMotion ? "恢复页面动画" : "暂停页面动画"}
               onClick={toggleReducedMotion}
-              className={`inline-flex items-center gap-1 rounded-full px-1.5 py-0.5 font-medium transition-colors hover:bg-[var(--md-sys-color-surface-container)] ${
+              className={`compact-target-tight gap-1 rounded-full px-1.5 font-medium transition-colors hover:bg-[var(--md-sys-color-surface-container)] ${
                 reducedMotion
                   ? "text-[var(--md-sys-color-primary)]"
                   : "text-[var(--md-sys-color-on-surface-variant)]"
