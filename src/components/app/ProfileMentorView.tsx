@@ -2,6 +2,7 @@
 
 import { memo, type RefObject, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { MaterialVaultPanel } from "@/components/app/MaterialVaultPanel";
+import { AccessibleTextarea } from "@/components/ui/AccessibleControls";
 import { ElapsedTimer } from "@/components/ui/ElapsedTimer";
 import { useAnnounce } from "@/components/ui/LiveAnnouncer";
 import { StepStatusIndicator } from "@/components/ui/StepStatusIndicator";
@@ -414,7 +415,8 @@ const MentorChatComposer = memo(function MentorChatComposer({
               </button>
             </div>
           )}
-          <textarea
+          <AccessibleTextarea
+            variant="embedded"
             ref={inputRef}
             name="experience"
             aria-label="和 AI 对话补全档案"
