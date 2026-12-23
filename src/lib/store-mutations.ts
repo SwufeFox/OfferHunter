@@ -175,6 +175,7 @@ export function applyStoreMutation(
       profile: {
         ...store.profile,
         avatarUrl: nextAvatar,
+        updatedAt,
       },
       materials,
     };
@@ -229,6 +230,7 @@ export function applyStoreMutation(
       profile: {
         ...store.profile,
         preferences: patch.preferences,
+        updatedAt,
       },
     };
   } else if (patch.action === "toggle_material") {
@@ -250,7 +252,7 @@ export function applyStoreMutation(
       ...store,
       materials,
       ...(patch.avatarUrl && !store.profile.avatarUrl
-        ? { profile: { ...store.profile, avatarUrl: patch.avatarUrl } }
+        ? { profile: { ...store.profile, avatarUrl: patch.avatarUrl, updatedAt } }
         : {}),
     };
   } else if (patch.action === "upsert_offer") {
@@ -288,7 +290,7 @@ export function applyStoreMutation(
       generatedResumes,
       offers,
       ...(patch.preferences !== undefined
-        ? { profile: { ...store.profile, preferences: patch.preferences } }
+        ? { profile: { ...store.profile, preferences: patch.preferences, updatedAt } }
         : {}),
     };
   } else if (patch.action === "edit_resume") {
@@ -301,7 +303,7 @@ export function applyStoreMutation(
       generatedResumes,
       offers,
       ...(patch.preferences !== undefined
-        ? { profile: { ...store.profile, preferences: patch.preferences } }
+        ? { profile: { ...store.profile, preferences: patch.preferences, updatedAt } }
         : {}),
     };
   } else if (patch.action === "mentor_turn") {
@@ -318,5 +320,5 @@ export function applyStoreMutation(
     };
   }
 
-  return { ...next, profile: { ...next.profile, updatedAt } };
+  return next;
 }

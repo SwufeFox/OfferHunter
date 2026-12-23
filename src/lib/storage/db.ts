@@ -1,12 +1,15 @@
-import { mkdir, readFile, rename, stat, unlink, writeFile } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import { mkdir, readFile, rename, rm, stat, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { AVATAR_PLACEHOLDER, stripInlinedAvatarHtml } from "@/lib/avatar-placeholder";
 import {
-  cfStoreDelete,
+  cfStoreBatchCommit,
+  cfStoreDeletePrefix,
   cfStoreGet,
   cfStoreGetIfChanged,
-  cfStorePut,
+  cfStoreGetMany,
+  createRevisionToken,
   getCloudRequestContext,
   usesCloudStorage,
 } from "@/lib/storage/cf-store";
@@ -201,12 +204,67 @@ function assertWorkspaceId(workspaceId: string): string {
   return workspaceId;
 }
 
-function getLocalDbPath(workspaceId: string): string {
-  return path.join(DATA_DIR, assertWorkspaceId(workspaceId), "store.json");
+const BLOB_REF_PREFIX = "offerhunt-blob://";
+const SAFE_ENTITY_ID_RE = /^[a-zA-Z0-9._-]+$/;
+
+function encodeEntityId(id: string): string {
+  if (SAFE_ENTITY_ID_RE.test(id) && id !== "." && id !== "..") {
+    return id;
+  }
+  return encodeURIComponent(id);
 }
 
-function getR2StoreKey(workspaceId: string): string {
-  return `workspaces/${assertWorkspaceId(workspaceId)}/store.json`;
+function getWorkspacePrefix(workspaceId: string): string {
+  return `workspaces/${assertWorkspaceId(workspaceId)}/`;
+}
+
+function getManifestKey(workspaceId: string): string {
+  return `${getWorkspacePrefix(workspaceId)}manifest.json`;
+}
+
+function getLegacyStoreKey(workspaceId: string): string {
+  return `${getWorkspacePrefix(workspaceId)}store.json`;
+}
+
+function getBranchKey(
+  workspaceId: string,
+  branch: "profile" | "dialog" | "latestPlaybook",
+): string {
+  return `${getWorkspacePrefix(workspaceId)}${branch}.json`;
+}
+
+function getOfferKey(workspaceId: string, offerId: string): string {
+  return `${getWorkspacePrefix(workspaceId)}offers/${encodeEntityId(offerId)}.json`;
+}
+
+function getMaterialKey(workspaceId: string, materialId: string): string {
+  return `${getWorkspacePrefix(workspaceId)}materials/${encodeEntityId(materialId)}.json`;
+}
+
+function getResumeKey(workspaceId: string, resumeId: string): string {
+  return `${getWorkspacePrefix(workspaceId)}resumes/${encodeEntityId(resumeId)}.json`;
+}
+
+function getBlobKey(workspaceId: string, hash: string): string {
+  return `${getWorkspacePrefix(workspaceId)}blobs/${hash}`;
+}
+
+function getLocalWorkspaceDir(workspaceId: string): string {
+  return path.join(DATA_DIR, assertWorkspaceId(workspaceId));
+}
+
+function getLocalPathForKey(workspaceId: string, key: string): string {
+  const prefix = getWorkspacePrefix(workspaceId);
+  const rel = key.startsWith(prefix) ? key.slice(prefix.length) : key;
+  return path.join(getLocalWorkspaceDir(workspaceId), rel);
+}
+
+function getLocalManifestPath(workspaceId: string): string {
+  return path.join(getLocalWorkspaceDir(workspaceId), "manifest.json");
+}
+
+function getLocalDbPath(workspaceId: string): string {
+  return path.join(getLocalWorkspaceDir(workspaceId), "store.json");
 }
 
 export function usesR2Storage(): boolean {
@@ -216,19 +274,41 @@ export function usesR2Storage(): boolean {
   );
 }
 
-interface StoreBranchJson {
-  profile: string;
-  materials: string;
-  dialog: string;
-  generatedResumes: string;
-  offers: string;
-  latestPlaybook: string;
+interface WorkspaceManifest {
+  version: 2;
+  updatedAt: number;
+  branches: {
+    profile: string;
+    dialog: string;
+    latestPlaybook: string;
+  };
+  offerOrder: string[];
+  offerRevs: Record<string, string>;
+  materialOrder: string[];
+  materialRevs: Record<string, string>;
+  resumeOrder: string[];
+  resumeRevs: Record<string, string>;
+}
+
+interface PartitionedCacheState {
+  manifest: WorkspaceManifest;
+  branchJson: {
+    profile: string;
+    dialog: string;
+    latestPlaybook: string;
+  };
+  offerJson: Map<string, string>;
+  materialJson: Map<string, string>;
+  resumeJson: Map<string, string>;
+  blobCache: Map<string, string>;
+  blobHashByValue: Map<string, string>;
+  knownBlobHashes: Set<string>;
 }
 
 export interface StoreSnapshot {
   fingerprint: string;
   db: OfferHuntDatabase;
-  raw: string;
+  readonly raw: string;
   readonly body: Buffer;
   etag: string;
   readonly leanBody: Buffer;
@@ -236,7 +316,9 @@ export interface StoreSnapshot {
 }
 
 interface InternalStoreSnapshot extends StoreSnapshot {
-  branchJson?: StoreBranchJson;
+  storageFormat: "partitioned" | "legacy" | "missing";
+  updatedAt: number;
+  partitioned?: PartitionedCacheState;
 }
 
 interface WorkspaceCacheEntry {
@@ -429,78 +511,418 @@ function formatWeakEtag(fingerprint: string): string {
 
 async function storeFingerprint(workspaceId: string): Promise<string> {
   try {
-    const info = await stat(getLocalDbPath(workspaceId), { bigint: true });
+    const info = await stat(getLocalManifestPath(workspaceId), { bigint: true });
     return `${info.dev}:${info.ino}:${info.size}:${info.mtimeNs}:${info.ctimeNs}`;
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
+  }
+  try {
+    const info = await stat(getLocalDbPath(workspaceId), { bigint: true });
+    return `legacy:${info.dev}:${info.ino}:${info.size}:${info.mtimeNs}:${info.ctimeNs}`;
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code === "ENOENT") return "missing";
     throw err;
   }
 }
 
-function serializeStore(
-  db: OfferHuntDatabase,
-  prevDb?: OfferHuntDatabase,
-  prevBranches?: StoreBranchJson,
-): { raw: string; branchJson?: StoreBranchJson } {
-  const keys = Object.keys(db);
-  if (keys.length !== 6) {
-    return { raw: JSON.stringify(db) };
-  }
-  const profile =
-    prevDb && prevBranches && db.profile === prevDb.profile
-      ? prevBranches.profile
-      : JSON.stringify(db.profile);
-  const materials =
-    prevDb && prevBranches && db.materials === prevDb.materials
-      ? prevBranches.materials
-      : JSON.stringify(db.materials);
-  const dialog =
-    prevDb && prevBranches && db.dialog === prevDb.dialog
-      ? prevBranches.dialog
-      : JSON.stringify(db.dialog);
-  const generatedResumes =
-    prevDb && prevBranches && db.generatedResumes === prevDb.generatedResumes
-      ? prevBranches.generatedResumes
-      : JSON.stringify(db.generatedResumes);
-  const offers =
-    prevDb && prevBranches && db.offers === prevDb.offers
-      ? prevBranches.offers
-      : JSON.stringify(db.offers);
-  const latestPlaybook =
-    prevDb && prevBranches && db.latestPlaybook === prevDb.latestPlaybook
-      ? prevBranches.latestPlaybook
-      : JSON.stringify(db.latestPlaybook);
+function isBlobRef(value?: string | null): value is string {
+  return typeof value === "string" && value.startsWith(BLOB_REF_PREFIX);
+}
 
-  const branchJson: StoreBranchJson = {
-    profile,
-    materials,
-    dialog,
-    generatedResumes,
-    offers,
-    latestPlaybook,
+function parseBlobHash(ref: string): string {
+  return ref.slice(BLOB_REF_PREFIX.length);
+}
+
+function isDataImageUrl(value?: string | null): value is string {
+  return typeof value === "string" && value.startsWith("data:image/");
+}
+
+interface BlobWriteCollector {
+  blobCache: Map<string, string>;
+  blobHashByValue: Map<string, string>;
+  knownBlobHashes: Set<string>;
+  pendingByHash: Map<string, string>;
+}
+
+function externalizeDataUrl(
+  value: string | undefined,
+  collector: BlobWriteCollector,
+): string | undefined {
+  if (!isDataImageUrl(value)) return value;
+  let hash = collector.blobHashByValue.get(value);
+  if (!hash) {
+    hash = createHash("sha256").update(value, "utf-8").digest("hex");
+    collector.blobHashByValue.set(value, hash);
+    collector.blobCache.set(hash, value);
+  }
+  if (!collector.knownBlobHashes.has(hash) && !collector.pendingByHash.has(hash)) {
+    collector.pendingByHash.set(hash, value);
+  }
+  return `${BLOB_REF_PREFIX}${hash}`;
+}
+
+function externalizeProfileForStorage(
+  profile: UserProfile,
+  collector: BlobWriteCollector,
+): UserProfile {
+  const extAvatar = externalizeDataUrl(profile.avatarUrl, collector);
+  if (extAvatar === profile.avatarUrl) return profile;
+  return { ...profile, avatarUrl: extAvatar };
+}
+
+function externalizeMaterialForStorage(
+  material: MaterialItem,
+  collector: BlobWriteCollector,
+): MaterialItem {
+  if (!material.dataUrl || material.dataUrl === AVATAR_PLACEHOLDER) return material;
+  const extDataUrl = externalizeDataUrl(material.dataUrl, collector);
+  if (extDataUrl === material.dataUrl) return material;
+  return { ...material, dataUrl: extDataUrl };
+}
+
+function externalizeOfferForStorage(
+  offer: StoredOfferRecord,
+  collector: BlobWriteCollector,
+): StoredOfferRecord {
+  const thumb = offer.aestheticDna?.website?.thumbnail;
+  if (!isDataImageUrl(thumb)) return offer;
+  const extThumb = externalizeDataUrl(thumb, collector)!;
+  return {
+    ...offer,
+    aestheticDna: {
+      ...offer.aestheticDna,
+      website: {
+        ...offer.aestheticDna.website!,
+        thumbnail: extThumb,
+      },
+    },
   };
-  const raw = `{"profile":${profile},"materials":${materials},"dialog":${dialog},"generatedResumes":${generatedResumes},"offers":${offers},"latestPlaybook":${latestPlaybook}}`;
-  return { raw, branchJson };
+}
+
+function collectBlobHashesFromProfile(profile: UserProfile, out: Set<string>): void {
+  if (isBlobRef(profile.avatarUrl)) out.add(parseBlobHash(profile.avatarUrl));
+}
+
+function collectBlobHashesFromMaterial(material: MaterialItem, out: Set<string>): void {
+  if (isBlobRef(material.dataUrl)) out.add(parseBlobHash(material.dataUrl));
+}
+
+function collectBlobHashesFromOffer(offer: StoredOfferRecord, out: Set<string>): void {
+  const thumb = offer.aestheticDna?.website?.thumbnail;
+  if (isBlobRef(thumb)) out.add(parseBlobHash(thumb));
+}
+
+function hydrateProfileFromBlobs(
+  profile: UserProfile,
+  blobCache: Map<string, string>,
+): UserProfile {
+  if (!isBlobRef(profile.avatarUrl)) return profile;
+  const resolved = blobCache.get(parseBlobHash(profile.avatarUrl));
+  if (resolved === undefined) return profile;
+  return { ...profile, avatarUrl: resolved };
+}
+
+function hydrateMaterialFromBlobs(
+  material: MaterialItem,
+  blobCache: Map<string, string>,
+): MaterialItem {
+  if (!isBlobRef(material.dataUrl)) return material;
+  const resolved = blobCache.get(parseBlobHash(material.dataUrl));
+  if (resolved === undefined) return material;
+  return { ...material, dataUrl: resolved };
+}
+
+function hydrateOfferFromBlobs(
+  offer: StoredOfferRecord,
+  blobCache: Map<string, string>,
+): StoredOfferRecord {
+  const thumb = offer.aestheticDna?.website?.thumbnail;
+  if (!isBlobRef(thumb)) return offer;
+  const resolved = blobCache.get(parseBlobHash(thumb));
+  if (resolved === undefined) return offer;
+  return {
+    ...offer,
+    aestheticDna: {
+      ...offer.aestheticDna,
+      website: {
+        ...offer.aestheticDna.website!,
+        thumbnail: resolved,
+      },
+    },
+  };
+}
+
+interface PartitionedDeltaResult {
+  manifestJson: string;
+  puts: Array<{ key: string; value: string }>;
+  blobs: Array<{ key: string; value: string }>;
+  deletes: string[];
+  partitioned: PartitionedCacheState;
+}
+
+function buildPartitionedDelta(
+  workspaceId: string,
+  nextDb: OfferHuntDatabase,
+  now: number,
+  prevSnapshot?: InternalStoreSnapshot | null,
+  forceFullWrite = false,
+): PartitionedDeltaResult {
+  const prevPart =
+    !forceFullWrite && prevSnapshot?.storageFormat === "partitioned"
+      ? prevSnapshot.partitioned
+      : undefined;
+  const prevDb = prevPart ? prevSnapshot!.db : undefined;
+
+  const blobCache = new Map(prevPart?.blobCache);
+  const blobHashByValue = new Map(prevPart?.blobHashByValue);
+  const knownBlobHashes = new Set(forceFullWrite ? [] : prevPart?.knownBlobHashes);
+  const collector: BlobWriteCollector = {
+    blobCache,
+    blobHashByValue,
+    knownBlobHashes,
+    pendingByHash: new Map(),
+  };
+
+  const puts: Array<{ key: string; value: string }> = [];
+  const deletes: string[] = [];
+
+  // 1. Singleton branches: profile, dialog, latestPlaybook
+  let profileRev: string;
+  let profileJson: string;
+  if (prevPart && prevDb && nextDb.profile === prevDb.profile) {
+    profileRev = prevPart.manifest.branches.profile;
+    profileJson = prevPart.branchJson.profile;
+  } else {
+    profileRev = createRevisionToken();
+    profileJson = JSON.stringify(externalizeProfileForStorage(nextDb.profile, collector));
+    puts.push({ key: getBranchKey(workspaceId, "profile"), value: profileJson });
+  }
+
+  let dialogRev: string;
+  let dialogJson: string;
+  if (prevPart && prevDb && nextDb.dialog === prevDb.dialog) {
+    dialogRev = prevPart.manifest.branches.dialog;
+    dialogJson = prevPart.branchJson.dialog;
+  } else {
+    dialogRev = createRevisionToken();
+    dialogJson = JSON.stringify(nextDb.dialog);
+    puts.push({ key: getBranchKey(workspaceId, "dialog"), value: dialogJson });
+  }
+
+  let playbookRev: string;
+  let playbookJson: string;
+  if (prevPart && prevDb && nextDb.latestPlaybook === prevDb.latestPlaybook) {
+    playbookRev = prevPart.manifest.branches.latestPlaybook;
+    playbookJson = prevPart.branchJson.latestPlaybook;
+  } else {
+    playbookRev = createRevisionToken();
+    playbookJson = JSON.stringify(nextDb.latestPlaybook);
+    puts.push({ key: getBranchKey(workspaceId, "latestPlaybook"), value: playbookJson });
+  }
+
+  // 2. Keyed collections: offers, materials, generatedResumes
+  let offerOrder: string[];
+  let offerRevs: Record<string, string>;
+  let offerJson: Map<string, string>;
+  if (prevPart && prevDb && nextDb.offers === prevDb.offers) {
+    offerOrder = prevPart.manifest.offerOrder;
+    offerRevs = prevPart.manifest.offerRevs;
+    offerJson = prevPart.offerJson;
+  } else {
+    const prevOfferById = new Map<string, StoredOfferRecord>();
+    if (prevDb) {
+      for (const o of prevDb.offers) prevOfferById.set(o.id, o);
+    }
+    offerOrder = [];
+    offerRevs = {};
+    offerJson = new Map();
+    const seen = new Set<string>();
+    for (const offer of nextDb.offers) {
+      if (seen.has(offer.id)) continue;
+      seen.add(offer.id);
+      offerOrder.push(offer.id);
+      const prevOffer = prevOfferById.get(offer.id);
+      const cachedRev = prevPart?.manifest.offerRevs[offer.id];
+      const cachedJson = prevPart?.offerJson.get(offer.id);
+      if (prevPart && prevOffer === offer && cachedRev && cachedJson !== undefined) {
+        offerRevs[offer.id] = cachedRev;
+        offerJson.set(offer.id, cachedJson);
+      } else {
+        const rev = createRevisionToken();
+        const json = JSON.stringify(externalizeOfferForStorage(offer, collector));
+        offerRevs[offer.id] = rev;
+        offerJson.set(offer.id, json);
+        puts.push({ key: getOfferKey(workspaceId, offer.id), value: json });
+      }
+    }
+    if (prevPart) {
+      for (const oldId of prevPart.manifest.offerOrder) {
+        if (!seen.has(oldId)) {
+          deletes.push(getOfferKey(workspaceId, oldId));
+        }
+      }
+    }
+  }
+
+  let materialOrder: string[];
+  let materialRevs: Record<string, string>;
+  let materialJson: Map<string, string>;
+  if (prevPart && prevDb && nextDb.materials === prevDb.materials) {
+    materialOrder = prevPart.manifest.materialOrder;
+    materialRevs = prevPart.manifest.materialRevs;
+    materialJson = prevPart.materialJson;
+  } else {
+    const prevMatById = new Map<string, MaterialItem>();
+    if (prevDb) {
+      for (const m of prevDb.materials) prevMatById.set(m.id, m);
+    }
+    materialOrder = [];
+    materialRevs = {};
+    materialJson = new Map();
+    const seen = new Set<string>();
+    for (const mat of nextDb.materials) {
+      if (seen.has(mat.id)) continue;
+      seen.add(mat.id);
+      materialOrder.push(mat.id);
+      const prevMat = prevMatById.get(mat.id);
+      const cachedRev = prevPart?.manifest.materialRevs[mat.id];
+      const cachedJson = prevPart?.materialJson.get(mat.id);
+      if (prevPart && prevMat === mat && cachedRev && cachedJson !== undefined) {
+        materialRevs[mat.id] = cachedRev;
+        materialJson.set(mat.id, cachedJson);
+      } else {
+        const rev = createRevisionToken();
+        const json = JSON.stringify(externalizeMaterialForStorage(mat, collector));
+        materialRevs[mat.id] = rev;
+        materialJson.set(mat.id, json);
+        puts.push({ key: getMaterialKey(workspaceId, mat.id), value: json });
+      }
+    }
+    if (prevPart) {
+      for (const oldId of prevPart.manifest.materialOrder) {
+        if (!seen.has(oldId)) {
+          deletes.push(getMaterialKey(workspaceId, oldId));
+        }
+      }
+    }
+  }
+
+  let resumeOrder: string[];
+  let resumeRevs: Record<string, string>;
+  let resumeJson: Map<string, string>;
+  if (prevPart && prevDb && nextDb.generatedResumes === prevDb.generatedResumes) {
+    resumeOrder = prevPart.manifest.resumeOrder;
+    resumeRevs = prevPart.manifest.resumeRevs;
+    resumeJson = prevPart.resumeJson;
+  } else {
+    const prevResById = new Map<string, GeneratedResumeRecord>();
+    if (prevDb) {
+      for (const r of prevDb.generatedResumes) prevResById.set(r.id, r);
+    }
+    resumeOrder = [];
+    resumeRevs = {};
+    resumeJson = new Map();
+    const seen = new Set<string>();
+    for (const resume of nextDb.generatedResumes) {
+      if (seen.has(resume.id)) continue;
+      seen.add(resume.id);
+      resumeOrder.push(resume.id);
+      const prevRes = prevResById.get(resume.id);
+      const cachedRev = prevPart?.manifest.resumeRevs[resume.id];
+      const cachedJson = prevPart?.resumeJson.get(resume.id);
+      if (prevPart && prevRes === resume && cachedRev && cachedJson !== undefined) {
+        resumeRevs[resume.id] = cachedRev;
+        resumeJson.set(resume.id, cachedJson);
+      } else {
+        const rev = createRevisionToken();
+        const json = JSON.stringify(resume);
+        resumeRevs[resume.id] = rev;
+        resumeJson.set(resume.id, json);
+        puts.push({ key: getResumeKey(workspaceId, resume.id), value: json });
+      }
+    }
+    if (prevPart) {
+      for (const oldId of prevPart.manifest.resumeOrder) {
+        if (!seen.has(oldId)) {
+          deletes.push(getResumeKey(workspaceId, oldId));
+        }
+      }
+    }
+  }
+
+  const blobs: Array<{ key: string; value: string }> = [];
+  for (const [hash, value] of collector.pendingByHash) {
+    blobs.push({ key: getBlobKey(workspaceId, hash), value });
+    knownBlobHashes.add(hash);
+  }
+
+  const manifest: WorkspaceManifest = {
+    version: 2,
+    updatedAt: now,
+    branches: {
+      profile: profileRev,
+      dialog: dialogRev,
+      latestPlaybook: playbookRev,
+    },
+    offerOrder,
+    offerRevs,
+    materialOrder,
+    materialRevs,
+    resumeOrder,
+    resumeRevs,
+  };
+
+  const manifestJson = JSON.stringify(manifest);
+
+  return {
+    manifestJson,
+    puts,
+    blobs,
+    deletes,
+    partitioned: {
+      manifest,
+      branchJson: {
+        profile: profileJson,
+        dialog: dialogJson,
+        latestPlaybook: playbookJson,
+      },
+      offerJson,
+      materialJson,
+      resumeJson,
+      blobCache,
+      blobHashByValue,
+      knownBlobHashes,
+    },
+  };
 }
 
 function createSnapshot(
   db: OfferHuntDatabase,
-  raw: string,
   fingerprint: string,
-  branchJson?: StoreBranchJson,
+  meta: {
+    storageFormat: "partitioned" | "legacy" | "missing";
+    updatedAt: number;
+    partitioned?: PartitionedCacheState;
+    raw?: string;
+  },
 ): InternalStoreSnapshot {
   const frozen = freezeStore(db);
+  let cachedRaw: string | null = meta.raw ?? null;
   let cachedBody: Buffer | null = null;
   let cachedLeanBody: Buffer | null = null;
   const snapshot: InternalStoreSnapshot = {
     fingerprint,
     db: frozen,
-    raw,
     etag: formatWeakEtag(fingerprint),
     leanEtag: formatWeakEtag(`lean:${fingerprint}`),
-    branchJson,
+    storageFormat: meta.storageFormat,
+    updatedAt: meta.updatedAt,
+    partitioned: meta.partitioned,
+    get raw(): string {
+      return (cachedRaw ??= JSON.stringify(frozen));
+    },
     get body(): Buffer {
-      return (cachedBody ??= Buffer.from(raw, "utf-8"));
+      return (cachedBody ??= Buffer.from(snapshot.raw, "utf-8"));
     },
     get leanBody(): Buffer {
       return (cachedLeanBody ??= Buffer.from(JSON.stringify(projectLeanStore(frozen)), "utf-8"));
@@ -517,29 +939,19 @@ function publishSnapshot(workspaceId: string, snapshot: StoreSnapshot): void {
   cache.pending = null;
 }
 
-async function persistRaw(
+async function writeLocalAtomic(
   workspaceId: string,
-  raw: string,
-  expectedFingerprint?: string,
-): Promise<string | null> {
-  if (usesR2Storage()) {
-    return cfStorePut(getR2StoreKey(workspaceId), raw, {
-      ...(expectedFingerprint === "missing"
-        ? { onlyIfMissing: true }
-        : expectedFingerprint
-          ? { expectedEtag: expectedFingerprint }
-          : {}),
-    });
-  }
+  filePath: string,
+  content: string,
+): Promise<void> {
   const lock = getStoreLock(workspaceId);
-  const dbPath = getLocalDbPath(workspaceId);
-  await mkdir(path.dirname(dbPath), { recursive: true });
-  const tmpPath = `${dbPath}.${process.pid}.${++lock.tmpCounter}.tmp`;
+  await mkdir(path.dirname(filePath), { recursive: true });
+  const tmpPath = `${filePath}.${process.pid}.${++lock.tmpCounter}.tmp`;
   try {
-    await writeFile(tmpPath, raw, "utf-8");
+    await writeFile(tmpPath, content, "utf-8");
     for (let attempt = 0; ; attempt++) {
       try {
-        await rename(tmpPath, dbPath);
+        await rename(tmpPath, filePath);
         break;
       } catch (err) {
         const code = (err as NodeJS.ErrnoException).code;
@@ -547,11 +959,91 @@ async function persistRaw(
         await delay(15 * (attempt + 1));
       }
     }
-    return await storeFingerprint(workspaceId);
   } catch (err) {
     await unlink(tmpPath).catch(() => undefined);
     throw err;
   }
+}
+
+async function readLocalKeys(
+  workspaceId: string,
+  keys: readonly string[],
+): Promise<Map<string, { text: string; etag: string }>> {
+  const map = new Map<string, { text: string; etag: string }>();
+  if (keys.length === 0) return map;
+  await Promise.all(
+    keys.map(async (key) => {
+      try {
+        const text = await readFile(getLocalPathForKey(workspaceId, key), "utf-8");
+        map.set(key, { text, etag: "" });
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
+      }
+    }),
+  );
+  return map;
+}
+
+async function persistPartitioned(
+  workspaceId: string,
+  delta: PartitionedDeltaResult,
+  options: {
+    expectedEtag?: string;
+    onlyIfMissing?: boolean;
+    legacyGuard?: { key: string; expectedEtag: string };
+    replacePrefix?: string;
+    cleanupLegacyOnLocal?: boolean;
+  },
+): Promise<string | null> {
+  const manifestKey = getManifestKey(workspaceId);
+  if (usesR2Storage()) {
+    return cfStoreBatchCommit({
+      manifestKey,
+      manifestValue: delta.manifestJson,
+      expectedEtag: options.expectedEtag,
+      onlyIfMissing: options.onlyIfMissing,
+      legacyGuard: options.legacyGuard,
+      replacePrefix: options.replacePrefix,
+      puts: delta.puts,
+      blobs: delta.blobs,
+      deletes: delta.deletes,
+    });
+  }
+
+  // Local filesystem mode: write blobs and entities BEFORE updating manifest.json
+  if (options.replacePrefix) {
+    await rm(getLocalWorkspaceDir(workspaceId), { recursive: true, force: true });
+  }
+
+  for (const blob of delta.blobs) {
+    const blobPath = getLocalPathForKey(workspaceId, blob.key);
+    try {
+      await stat(blobPath);
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
+      await writeLocalAtomic(workspaceId, blobPath, blob.value);
+    }
+  }
+
+  for (const item of delta.puts) {
+    await writeLocalAtomic(workspaceId, getLocalPathForKey(workspaceId, item.key), item.value);
+  }
+
+  await writeLocalAtomic(workspaceId, getLocalManifestPath(workspaceId), delta.manifestJson);
+
+  for (const delKey of delta.deletes) {
+    await unlink(getLocalPathForKey(workspaceId, delKey)).catch((err) => {
+      if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
+    });
+  }
+
+  if (options.cleanupLegacyOnLocal || options.legacyGuard) {
+    await unlink(getLocalDbPath(workspaceId)).catch((err) => {
+      if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
+    });
+  }
+
+  return await storeFingerprint(workspaceId);
 }
 
 export function sanitizeProfile(p: UserProfile): UserProfile {
@@ -643,39 +1135,454 @@ function parseStore(raw: string): OfferHuntDatabase {
   return normalizeStore(JSON.parse(raw) as Partial<OfferHuntDatabase>);
 }
 
+function parseManifest(raw: string): WorkspaceManifest {
+  const parsed = JSON.parse(raw) as Partial<WorkspaceManifest>;
+  if (!parsed || typeof parsed !== "object" || parsed.version !== 2 || !parsed.branches) {
+    throw new Error("工作区清单格式无效");
+  }
+  return {
+    version: 2,
+    updatedAt: typeof parsed.updatedAt === "number" ? parsed.updatedAt : Date.now(),
+    branches: {
+      profile: String(parsed.branches.profile ?? ""),
+      dialog: String(parsed.branches.dialog ?? ""),
+      latestPlaybook: String(parsed.branches.latestPlaybook ?? ""),
+    },
+    offerOrder: Array.isArray(parsed.offerOrder) ? parsed.offerOrder : [],
+    offerRevs: parsed.offerRevs && typeof parsed.offerRevs === "object" ? parsed.offerRevs : {},
+    materialOrder: Array.isArray(parsed.materialOrder) ? parsed.materialOrder : [],
+    materialRevs:
+      parsed.materialRevs && typeof parsed.materialRevs === "object" ? parsed.materialRevs : {},
+    resumeOrder: Array.isArray(parsed.resumeOrder) ? parsed.resumeOrder : [],
+    resumeRevs:
+      parsed.resumeRevs && typeof parsed.resumeRevs === "object" ? parsed.resumeRevs : {},
+  };
+}
+
+function arraysEqual(a: readonly string[], b: readonly string[]): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
+}
+
+async function fetchKeys(
+  workspaceId: string,
+  keys: readonly string[],
+): Promise<Map<string, { text: string; etag: string }>> {
+  if (keys.length === 0) return new Map();
+  if (usesR2Storage()) {
+    return cfStoreGetMany(keys);
+  }
+  return readLocalKeys(workspaceId, keys);
+}
+
+async function loadPartitionedWorkspace(
+  workspaceId: string,
+  manifestText: string,
+  manifestFingerprint: string,
+  existing?: InternalStoreSnapshot | null,
+): Promise<InternalStoreSnapshot> {
+  const nextManifest = parseManifest(manifestText);
+  const prevPart =
+    existing?.storageFormat === "partitioned" ? existing.partitioned : undefined;
+  const prevDb = prevPart ? existing!.db : undefined;
+  const prevManifest = prevPart?.manifest;
+
+  const profileKey = getBranchKey(workspaceId, "profile");
+  const dialogKey = getBranchKey(workspaceId, "dialog");
+  const playbookKey = getBranchKey(workspaceId, "latestPlaybook");
+
+  const needProfile =
+    !prevPart ||
+    !prevDb ||
+    prevManifest!.branches.profile !== nextManifest.branches.profile;
+  const needDialog =
+    !prevPart ||
+    !prevDb ||
+    prevManifest!.branches.dialog !== nextManifest.branches.dialog;
+  const needPlaybook =
+    !prevPart ||
+    !prevDb ||
+    prevManifest!.branches.latestPlaybook !== nextManifest.branches.latestPlaybook;
+
+  const keysToFetch: string[] = [];
+  if (needProfile) keysToFetch.push(profileKey);
+  if (needDialog) keysToFetch.push(dialogKey);
+  if (needPlaybook) keysToFetch.push(playbookKey);
+
+  const prevOfferById = new Map<string, StoredOfferRecord>();
+  if (prevDb) {
+    for (const o of prevDb.offers) prevOfferById.set(o.id, o);
+  }
+  const changedOfferIds = new Set<string>();
+  for (const id of nextManifest.offerOrder) {
+    if (
+      !prevPart ||
+      !prevOfferById.has(id) ||
+      prevManifest!.offerRevs[id] !== nextManifest.offerRevs[id] ||
+      !prevPart.offerJson.has(id)
+    ) {
+      changedOfferIds.add(id);
+      keysToFetch.push(getOfferKey(workspaceId, id));
+    }
+  }
+
+  const prevMatById = new Map<string, MaterialItem>();
+  if (prevDb) {
+    for (const m of prevDb.materials) prevMatById.set(m.id, m);
+  }
+  const changedMatIds = new Set<string>();
+  for (const id of nextManifest.materialOrder) {
+    if (
+      !prevPart ||
+      !prevMatById.has(id) ||
+      prevManifest!.materialRevs[id] !== nextManifest.materialRevs[id] ||
+      !prevPart.materialJson.has(id)
+    ) {
+      changedMatIds.add(id);
+      keysToFetch.push(getMaterialKey(workspaceId, id));
+    }
+  }
+
+  const prevResById = new Map<string, GeneratedResumeRecord>();
+  if (prevDb) {
+    for (const r of prevDb.generatedResumes) prevResById.set(r.id, r);
+  }
+  const changedResIds = new Set<string>();
+  for (const id of nextManifest.resumeOrder) {
+    if (
+      !prevPart ||
+      !prevResById.has(id) ||
+      prevManifest!.resumeRevs[id] !== nextManifest.resumeRevs[id] ||
+      !prevPart.resumeJson.has(id)
+    ) {
+      changedResIds.add(id);
+      keysToFetch.push(getResumeKey(workspaceId, id));
+    }
+  }
+
+  const fetched = await fetchKeys(workspaceId, keysToFetch);
+  const empty = createEmptyDatabase();
+
+  const blobCache = new Map(prevPart?.blobCache);
+  const blobHashByValue = new Map(prevPart?.blobHashByValue);
+  const knownBlobHashes = new Set(prevPart?.knownBlobHashes);
+  const neededBlobHashes = new Set<string>();
+
+  // Parse newly fetched branches
+  let profileRaw: UserProfile;
+  let nextProfileJson: string;
+  if (needProfile) {
+    const item = fetched.get(profileKey);
+    if (item) {
+      nextProfileJson = item.text;
+      profileRaw = JSON.parse(item.text) as UserProfile;
+      collectBlobHashesFromProfile(profileRaw, neededBlobHashes);
+    } else {
+      profileRaw = empty.profile;
+      nextProfileJson = JSON.stringify(profileRaw);
+    }
+  } else {
+    profileRaw = prevDb!.profile;
+    nextProfileJson = prevPart!.branchJson.profile;
+  }
+
+  let nextDialog: MentorMessage[];
+  let nextDialogJson: string;
+  if (needDialog) {
+    const item = fetched.get(dialogKey);
+    if (item) {
+      nextDialogJson = item.text;
+      const parsed = JSON.parse(item.text);
+      nextDialog = Array.isArray(parsed) ? (parsed as MentorMessage[]) : [];
+    } else {
+      nextDialog = [];
+      nextDialogJson = "[]";
+    }
+  } else {
+    nextDialog = prevDb!.dialog;
+    nextDialogJson = prevPart!.branchJson.dialog;
+  }
+
+  let nextPlaybook: BatchApplyPlaybook | null;
+  let nextPlaybookJson: string;
+  if (needPlaybook) {
+    const item = fetched.get(playbookKey);
+    if (item) {
+      nextPlaybookJson = item.text;
+      nextPlaybook = JSON.parse(item.text) as BatchApplyPlaybook | null;
+    } else {
+      nextPlaybook = null;
+      nextPlaybookJson = "null";
+    }
+  } else {
+    nextPlaybook = prevDb!.latestPlaybook;
+    nextPlaybookJson = prevPart!.branchJson.latestPlaybook;
+  }
+
+  // Parse newly fetched collection entities
+  const parsedNewOffers = new Map<string, StoredOfferRecord>();
+  const nextOfferJson = new Map<string, string>();
+  const offersUnchanged =
+    Boolean(prevPart && prevDb) &&
+    changedOfferIds.size === 0 &&
+    arraysEqual(prevManifest!.offerOrder, nextManifest.offerOrder);
+
+  if (offersUnchanged) {
+    for (const id of nextManifest.offerOrder) {
+      const json = prevPart!.offerJson.get(id);
+      if (json !== undefined) nextOfferJson.set(id, json);
+    }
+  } else {
+    for (const id of nextManifest.offerOrder) {
+      if (changedOfferIds.has(id)) {
+        const item = fetched.get(getOfferKey(workspaceId, id));
+        if (!item) continue;
+        nextOfferJson.set(id, item.text);
+        const offer = JSON.parse(item.text) as StoredOfferRecord;
+        collectBlobHashesFromOffer(offer, neededBlobHashes);
+        parsedNewOffers.set(id, offer);
+      } else {
+        const json = prevPart!.offerJson.get(id);
+        if (json !== undefined) nextOfferJson.set(id, json);
+      }
+    }
+  }
+
+  const parsedNewMats = new Map<string, MaterialItem>();
+  const nextMaterialJson = new Map<string, string>();
+  const materialsUnchanged =
+    Boolean(prevPart && prevDb) &&
+    changedMatIds.size === 0 &&
+    arraysEqual(prevManifest!.materialOrder, nextManifest.materialOrder);
+
+  if (materialsUnchanged) {
+    for (const id of nextManifest.materialOrder) {
+      const json = prevPart!.materialJson.get(id);
+      if (json !== undefined) nextMaterialJson.set(id, json);
+    }
+  } else {
+    for (const id of nextManifest.materialOrder) {
+      if (changedMatIds.has(id)) {
+        const item = fetched.get(getMaterialKey(workspaceId, id));
+        if (!item) continue;
+        nextMaterialJson.set(id, item.text);
+        const mat = JSON.parse(item.text) as MaterialItem;
+        collectBlobHashesFromMaterial(mat, neededBlobHashes);
+        parsedNewMats.set(id, mat);
+      } else {
+        const json = prevPart!.materialJson.get(id);
+        if (json !== undefined) nextMaterialJson.set(id, json);
+      }
+    }
+  }
+
+  const parsedNewResumes = new Map<string, GeneratedResumeRecord>();
+  const nextResumeJson = new Map<string, string>();
+  const resumesUnchanged =
+    Boolean(prevPart && prevDb) &&
+    changedResIds.size === 0 &&
+    arraysEqual(prevManifest!.resumeOrder, nextManifest.resumeOrder);
+
+  if (resumesUnchanged) {
+    for (const id of nextManifest.resumeOrder) {
+      const json = prevPart!.resumeJson.get(id);
+      if (json !== undefined) nextResumeJson.set(id, json);
+    }
+  } else {
+    for (const id of nextManifest.resumeOrder) {
+      if (changedResIds.has(id)) {
+        const item = fetched.get(getResumeKey(workspaceId, id));
+        if (!item) continue;
+        nextResumeJson.set(id, item.text);
+        parsedNewResumes.set(id, JSON.parse(item.text) as GeneratedResumeRecord);
+      } else {
+        const json = prevPart!.resumeJson.get(id);
+        if (json !== undefined) nextResumeJson.set(id, json);
+      }
+    }
+  }
+
+  // Fetch only blobs not already in blobCache
+  const missingBlobKeys: string[] = [];
+  const blobKeyToHash = new Map<string, string>();
+  for (const hash of neededBlobHashes) {
+    knownBlobHashes.add(hash);
+    if (!blobCache.has(hash)) {
+      const bKey = getBlobKey(workspaceId, hash);
+      missingBlobKeys.push(bKey);
+      blobKeyToHash.set(bKey, hash);
+    }
+  }
+  if (missingBlobKeys.length > 0) {
+    const fetchedBlobs = await fetchKeys(workspaceId, missingBlobKeys);
+    for (const [bKey, entry] of fetchedBlobs) {
+      const hash = blobKeyToHash.get(bKey);
+      if (hash) {
+        blobCache.set(hash, entry.text);
+        blobHashByValue.set(entry.text, hash);
+        knownBlobHashes.add(hash);
+      }
+    }
+  }
+
+  // Hydrate newly fetched entities
+  const nextProfile = needProfile
+    ? hydrateProfileFromBlobs(profileRaw, blobCache)
+    : prevDb!.profile;
+
+  let nextOffers: StoredOfferRecord[];
+  if (offersUnchanged) {
+    nextOffers = prevDb!.offers;
+  } else {
+    nextOffers = [];
+    for (const id of nextManifest.offerOrder) {
+      const newlyFetched = parsedNewOffers.get(id);
+      if (newlyFetched) {
+        nextOffers.push(hydrateOfferFromBlobs(newlyFetched, blobCache));
+      } else {
+        const existingOffer = prevOfferById.get(id);
+        if (existingOffer) nextOffers.push(existingOffer);
+      }
+    }
+  }
+
+  let nextMaterials: MaterialItem[];
+  if (materialsUnchanged) {
+    nextMaterials = prevDb!.materials;
+  } else {
+    nextMaterials = [];
+    for (const id of nextManifest.materialOrder) {
+      const newlyFetched = parsedNewMats.get(id);
+      if (newlyFetched) {
+        nextMaterials.push(hydrateMaterialFromBlobs(newlyFetched, blobCache));
+      } else {
+        const existingMat = prevMatById.get(id);
+        if (existingMat) nextMaterials.push(existingMat);
+      }
+    }
+  }
+
+  let nextResumes: GeneratedResumeRecord[];
+  if (resumesUnchanged) {
+    nextResumes = prevDb!.generatedResumes;
+  } else {
+    nextResumes = [];
+    for (const id of nextManifest.resumeOrder) {
+      const newlyFetched = parsedNewResumes.get(id);
+      if (newlyFetched) {
+        nextResumes.push(newlyFetched);
+      } else {
+        const existingRes = prevResById.get(id);
+        if (existingRes) nextResumes.push(existingRes);
+      }
+    }
+  }
+
+  const db: OfferHuntDatabase = {
+    profile: nextProfile,
+    materials: nextMaterials,
+    dialog: nextDialog,
+    generatedResumes: nextResumes,
+    offers: nextOffers,
+    latestPlaybook: nextPlaybook,
+  };
+
+  return createSnapshot(db, manifestFingerprint, {
+    storageFormat: "partitioned",
+    updatedAt: nextManifest.updatedAt,
+    partitioned: {
+      manifest: nextManifest,
+      branchJson: {
+        profile: nextProfileJson,
+        dialog: nextDialogJson,
+        latestPlaybook: nextPlaybookJson,
+      },
+      offerJson: nextOfferJson,
+      materialJson: nextMaterialJson,
+      resumeJson: nextResumeJson,
+      blobCache,
+      blobHashByValue,
+      knownBlobHashes,
+    },
+  });
+}
+
 async function loadSnapshotFromDisk(
   workspaceId: string,
   fingerprint: string,
-): Promise<StoreSnapshot> {
-  let db: OfferHuntDatabase;
+  existing?: InternalStoreSnapshot | null,
+): Promise<InternalStoreSnapshot> {
   if (usesR2Storage()) {
     if (fingerprint === "missing") {
-      db = createEmptyDatabase();
-    } else {
-      const object = await cfStoreGet(getR2StoreKey(workspaceId));
-      if (object) {
-        db = parseStore(object.text);
-        fingerprint = object.etag;
-      } else {
-        db = createEmptyDatabase();
-        fingerprint = "missing";
-      }
+      const empty = createEmptyDatabase();
+      return createSnapshot(empty, "missing", {
+        storageFormat: "missing",
+        updatedAt: empty.profile.updatedAt,
+      });
     }
-    const serialized = serializeStore(db);
-    return createSnapshot(db, serialized.raw, fingerprint, serialized.branchJson);
+    const manifestObj = await cfStoreGet(getManifestKey(workspaceId));
+    if (manifestObj) {
+      return await loadPartitionedWorkspace(
+        workspaceId,
+        manifestObj.text,
+        manifestObj.etag,
+        existing,
+      );
+    }
+    const legacyObj = await cfStoreGet(getLegacyStoreKey(workspaceId));
+    if (legacyObj) {
+      const db = parseStore(legacyObj.text);
+      return createSnapshot(db, legacyObj.etag, {
+        storageFormat: "legacy",
+        updatedAt: db.profile.updatedAt,
+      });
+    }
+    const empty = createEmptyDatabase();
+    return createSnapshot(empty, "missing", {
+      storageFormat: "missing",
+      updatedAt: empty.profile.updatedAt,
+    });
   }
+
+  if (fingerprint === "missing") {
+    const empty = createEmptyDatabase();
+    return createSnapshot(empty, "missing", {
+      storageFormat: "missing",
+      updatedAt: empty.profile.updatedAt,
+    });
+  }
+
+  if (fingerprint.startsWith("legacy:")) {
+    try {
+      const db = parseStore(await readFile(getLocalDbPath(workspaceId), "utf-8"));
+      return createSnapshot(db, fingerprint, {
+        storageFormat: "legacy",
+        updatedAt: db.profile.updatedAt,
+      });
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
+      const empty = createEmptyDatabase();
+      return createSnapshot(empty, "missing", {
+        storageFormat: "missing",
+        updatedAt: empty.profile.updatedAt,
+      });
+    }
+  }
+
   try {
-    db =
-      fingerprint === "missing"
-        ? createEmptyDatabase()
-        : parseStore(await readFile(getLocalDbPath(workspaceId), "utf-8"));
+    const manifestText = await readFile(getLocalManifestPath(workspaceId), "utf-8");
+    return await loadPartitionedWorkspace(workspaceId, manifestText, fingerprint, existing);
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
-    fingerprint = "missing";
-    db = createEmptyDatabase();
+    const empty = createEmptyDatabase();
+    return createSnapshot(empty, "missing", {
+      storageFormat: "missing",
+      updatedAt: empty.profile.updatedAt,
+    });
   }
-  const serialized = serializeStore(db);
-  return createSnapshot(db, serialized.raw, fingerprint, serialized.branchJson);
 }
 
 // Callers hold the store read/write lock. Stat throttling only delays external
@@ -706,30 +1613,89 @@ async function loadLatestSnapshot(workspaceId: string, force = false): Promise<S
   }
 
   const pending = (async () => {
-    const existing = getWorkspaceCache(workspaceId).snapshot;
+    const existing = getWorkspaceCache(workspaceId).snapshot as InternalStoreSnapshot | null;
     if (isCloud) {
       if (!existing || force) {
-        const snapshot = await loadSnapshotFromDisk(workspaceId, "unknown");
+        const snapshot = await loadSnapshotFromDisk(workspaceId, "unknown", existing);
         publishSnapshot(workspaceId, snapshot);
         return snapshot;
       }
-      const result = await cfStoreGetIfChanged(getR2StoreKey(workspaceId), existing.fingerprint);
-      if (result.status === "unchanged") {
+
+      const manifestKey = getManifestKey(workspaceId);
+      const legacyKey = getLegacyStoreKey(workspaceId);
+
+      if (existing.storageFormat === "partitioned") {
+        const result = await cfStoreGetIfChanged(manifestKey, existing.fingerprint);
+        if (result.status === "unchanged") {
+          getWorkspaceCache(workspaceId).lastCheckedAt = Date.now();
+          return existing;
+        }
+        if (result.status === "changed") {
+          const snapshot = await loadPartitionedWorkspace(
+            workspaceId,
+            result.text,
+            result.etag,
+            existing,
+          );
+          publishSnapshot(workspaceId, snapshot);
+          return snapshot;
+        }
+        // Manifest missing: fall back to legacy store.json if present, else empty missing
+        const legacyObj = await cfStoreGet(legacyKey);
+        if (legacyObj) {
+          const db = parseStore(legacyObj.text);
+          const snapshot = createSnapshot(db, legacyObj.etag, {
+            storageFormat: "legacy",
+            updatedAt: db.profile.updatedAt,
+          });
+          publishSnapshot(workspaceId, snapshot);
+          return snapshot;
+        }
+        const empty = createEmptyDatabase();
+        const snapshot = createSnapshot(empty, "missing", {
+          storageFormat: "missing",
+          updatedAt: empty.profile.updatedAt,
+        });
+        publishSnapshot(workspaceId, snapshot);
+        return snapshot;
+      }
+
+      // Existing is "legacy" or "missing": check manifest first in case another isolate migrated/created it
+      const manifestObj = await cfStoreGet(manifestKey);
+      if (manifestObj) {
+        const snapshot = await loadPartitionedWorkspace(
+          workspaceId,
+          manifestObj.text,
+          manifestObj.etag,
+          existing,
+        );
+        publishSnapshot(workspaceId, snapshot);
+        return snapshot;
+      }
+
+      const legacyResult = await cfStoreGetIfChanged(legacyKey, existing.fingerprint);
+      if (legacyResult.status === "unchanged") {
         getWorkspaceCache(workspaceId).lastCheckedAt = Date.now();
         return existing;
       }
-      if (result.status === "missing") {
+      if (legacyResult.status === "missing") {
         if (existing.fingerprint === "missing") {
           getWorkspaceCache(workspaceId).lastCheckedAt = Date.now();
           return existing;
         }
         const empty = createEmptyDatabase();
-        const snapshot = createSnapshot(empty, JSON.stringify(empty), "missing");
+        const snapshot = createSnapshot(empty, "missing", {
+          storageFormat: "missing",
+          updatedAt: empty.profile.updatedAt,
+        });
         publishSnapshot(workspaceId, snapshot);
         return snapshot;
       }
-      const db = parseStore(result.text);
-      const snapshot = createSnapshot(db, JSON.stringify(db), result.etag);
+      const db = parseStore(legacyResult.text);
+      const snapshot = createSnapshot(db, legacyResult.etag, {
+        storageFormat: "legacy",
+        updatedAt: db.profile.updatedAt,
+      });
       publishSnapshot(workspaceId, snapshot);
       return snapshot;
     }
@@ -739,7 +1705,7 @@ async function loadLatestSnapshot(workspaceId: string, force = false): Promise<S
       getWorkspaceCache(workspaceId).lastCheckedAt = Date.now();
       return existing;
     }
-    const snapshot = await loadSnapshotFromDisk(workspaceId, fingerprint);
+    const snapshot = await loadSnapshotFromDisk(workspaceId, fingerprint, existing);
     publishSnapshot(workspaceId, snapshot);
     return snapshot;
   })();
@@ -788,10 +1754,21 @@ export async function writeStore(workspaceId: string, db: OfferHuntDatabase): Pr
   const release = await acquireStoreLock(id, "write");
   try {
     const normalized = normalizeStore(db);
-    const { raw, branchJson } = serializeStore(normalized);
-    const fingerprint = await persistRaw(id, raw);
+    const now = Date.now();
+    const delta = buildPartitionedDelta(id, normalized, now, null, true);
+    const fingerprint = await persistPartitioned(id, delta, {
+      replacePrefix: getWorkspacePrefix(id),
+      cleanupLegacyOnLocal: true,
+    });
     if (fingerprint === null) throw new Error("档案正在被其他请求更新，请重试。");
-    publishSnapshot(id, createSnapshot(normalized, raw, fingerprint, branchJson));
+    publishSnapshot(
+      id,
+      createSnapshot(normalized, fingerprint, {
+        storageFormat: "partitioned",
+        updatedAt: now,
+        partitioned: delta.partitioned,
+      }),
+    );
   } finally {
     release();
   }
@@ -807,7 +1784,8 @@ export async function updateStore(
     for (let attempt = 0; attempt < 4; attempt++) {
       const cachedForWrite =
         attempt === 0 && usesR2Storage() ? getWorkspaceCache(id).snapshot : null;
-      const current = cachedForWrite ?? (await loadLatestSnapshot(id, attempt > 0));
+      const current = (cachedForWrite ??
+        (await loadLatestSnapshot(id, attempt > 0))) as InternalStoreSnapshot;
       const draft = createCowDraft(current.db);
       const returned = mutator(draft);
       const profileModified =
@@ -827,13 +1805,6 @@ export async function updateStore(
         } else {
           next.profile = sanitizedProfile;
         }
-      } else {
-        const nextProfile = { ...next.profile, updatedAt: now };
-        if (next === current.db) {
-          next = { ...next, profile: nextProfile };
-        } else {
-          next.profile = nextProfile;
-        }
       }
       if (
         next.materials !== current.db.materials ||
@@ -841,26 +1812,57 @@ export async function updateStore(
       ) {
         const normalizedMaterials = normalizeMaterials(next.materials, next.profile.avatarUrl);
         if (normalizedMaterials !== next.materials) {
-          next.materials = normalizedMaterials;
+          if (next === current.db) {
+            next = { ...next, materials: normalizedMaterials };
+          } else {
+            next.materials = normalizedMaterials;
+          }
         }
       }
       if (next.generatedResumes !== current.db.generatedResumes) {
         const normalizedResumes = normalizeGeneratedResumes(next.generatedResumes);
         if (normalizedResumes !== next.generatedResumes) {
-          next.generatedResumes = normalizedResumes;
+          if (next === current.db) {
+            next = { ...next, generatedResumes: normalizedResumes };
+          } else {
+            next.generatedResumes = normalizedResumes;
+          }
         }
       }
       if (next.offers !== current.db.offers) {
         const normalizedOffers = normalizeOffers(next.offers);
         if (normalizedOffers !== next.offers) {
-          next.offers = normalizedOffers;
+          if (next === current.db) {
+            next = { ...next, offers: normalizedOffers };
+          } else {
+            next.offers = normalizedOffers;
+          }
         }
       }
-      const currentInternal = current as InternalStoreSnapshot;
-      const { raw, branchJson } = serializeStore(next, current.db, currentInternal.branchJson);
-      const fingerprint = await persistRaw(id, raw, current.fingerprint);
+
+      const isLegacyMigration = current.storageFormat === "legacy";
+      const isFreshCreate = current.storageFormat === "missing";
+      const delta = buildPartitionedDelta(id, next, now, current, isLegacyMigration || isFreshCreate);
+
+      const fingerprint = await persistPartitioned(
+        id,
+        delta,
+        isLegacyMigration
+          ? {
+              onlyIfMissing: true,
+              legacyGuard: { key: getLegacyStoreKey(id), expectedEtag: current.fingerprint },
+              cleanupLegacyOnLocal: true,
+            }
+          : isFreshCreate
+            ? { onlyIfMissing: true }
+            : { expectedEtag: current.fingerprint },
+      );
       if (fingerprint === null) continue;
-      const snapshot = createSnapshot(next, raw, fingerprint, branchJson);
+      const snapshot = createSnapshot(next, fingerprint, {
+        storageFormat: "partitioned",
+        updatedAt: now,
+        partitioned: delta.partitioned,
+      });
       publishSnapshot(id, snapshot);
       return snapshot.db;
     }
@@ -875,15 +1877,15 @@ export async function deleteStore(workspaceId: string): Promise<OfferHuntDatabas
   const release = await acquireStoreLock(id, "write");
   try {
     if (usesR2Storage()) {
-      await cfStoreDelete(getR2StoreKey(id));
+      await cfStoreDeletePrefix(getWorkspacePrefix(id));
     } else {
-      await unlink(getLocalDbPath(id)).catch((err) => {
-        if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
-      });
+      await rm(getLocalWorkspaceDir(id), { recursive: true, force: true });
     }
     const empty = createEmptyDatabase();
-    const { raw, branchJson } = serializeStore(empty);
-    const snapshot = createSnapshot(empty, raw, "missing", branchJson);
+    const snapshot = createSnapshot(empty, "missing", {
+      storageFormat: "missing",
+      updatedAt: empty.profile.updatedAt,
+    });
     publishSnapshot(id, snapshot);
     return snapshot.db;
   } finally {
