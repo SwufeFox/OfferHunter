@@ -527,11 +527,22 @@ interface InternalStoreSnapshot extends StoreSnapshot {
   partitioned?: PartitionedCacheState;
 }
 
+const MAX_CACHED_BLOBS_PER_WORKSPACE = 64;
+
 interface WorkspaceCacheEntry {
   snapshot: StoreSnapshot | null;
   pending: { promise: Promise<StoreSnapshot> } | null;
   lastCheckedAt: number;
   cacheGeneration: number;
+  blobCache: Map<string, string>;
+}
+
+function setWorkspaceBlobCache(entry: WorkspaceCacheEntry, hash: string, value: string): void {
+  if (!entry.blobCache.has(hash) && entry.blobCache.size >= MAX_CACHED_BLOBS_PER_WORKSPACE) {
+    const oldestHash = entry.blobCache.keys().next().value;
+    if (oldestHash) entry.blobCache.delete(oldestHash);
+  }
+  entry.blobCache.set(hash, value);
 }
 
 type ResolvedStoreReadState =
@@ -588,7 +599,13 @@ function getWorkspaceCache(workspaceId: string): WorkspaceCacheEntry {
       const oldestKey = cache.byWorkspace.keys().next().value;
       if (oldestKey) cache.byWorkspace.delete(oldestKey);
     }
-    entry = { snapshot: null, pending: null, lastCheckedAt: 0, cacheGeneration: 0 };
+    entry = {
+      snapshot: null,
+      pending: null,
+      lastCheckedAt: 0,
+      cacheGeneration: 0,
+      blobCache: new Map(),
+    };
     cache.byWorkspace.set(workspaceId, entry);
   }
   return entry;
@@ -787,17 +804,26 @@ export async function resolveWorkspaceBlob(
   if (!hash) return undefined;
 
   const id = assertWorkspaceId(workspaceId);
-  const snapshot = getWorkspaceCache(id).snapshot as InternalStoreSnapshot | null;
+  const wsCache = getWorkspaceCache(id);
+  const cachedDirect = wsCache.blobCache.get(hash);
+  if (cachedDirect !== undefined) return cachedDirect;
+
+  const snapshot = wsCache.snapshot as InternalStoreSnapshot | null;
   const part = snapshot?.storageFormat === "partitioned" ? snapshot.partitioned : undefined;
   const cached = part?.blobCache.get(hash);
-  if (cached !== undefined) return cached;
+  if (cached !== undefined) {
+    setWorkspaceBlobCache(wsCache, hash, cached);
+    return cached;
+  }
 
   const bKey = getBlobKey(id, hash);
   const fetched = await fetchKeys(id, [bKey]);
   const entry = fetched.get(bKey);
   if (!entry) return undefined;
 
-  const latestSnapshot = getWorkspaceCache(id).snapshot as InternalStoreSnapshot | null;
+  const latestCache = getWorkspaceCache(id);
+  setWorkspaceBlobCache(latestCache, hash, entry.text);
+  const latestSnapshot = latestCache.snapshot as InternalStoreSnapshot | null;
   const latestPart =
     latestSnapshot?.storageFormat === "partitioned" ? latestSnapshot.partitioned : undefined;
   if (latestPart) {
@@ -2096,18 +2122,18 @@ async function resolveStoreReadState(workspaceId: string): Promise<ResolvedStore
 
   const pending = (async (): Promise<ResolvedStoreReadState> => {
     const currentCache = getWorkspaceCache(workspaceId);
-    const readGeneration = currentCache.generation;
+    const readGeneration = currentCache.cacheGeneration;
     const existing = currentCache.snapshot as InternalStoreSnapshot | null;
 
     const touchLastChecked = () => {
       const latest = getWorkspaceCache(workspaceId);
-      if (latest.generation === readGeneration && latest.snapshot === existing) {
+      if (latest.cacheGeneration === readGeneration && latest.snapshot === existing) {
         latest.lastCheckedAt = Date.now();
       }
     };
     const markSnapshotStale = () => {
       const latest = getWorkspaceCache(workspaceId);
-      if (latest.generation === readGeneration && latest.snapshot === existing) {
+      if (latest.cacheGeneration === readGeneration && latest.snapshot === existing) {
         latest.lastCheckedAt = 0;
       }
     };
@@ -2750,6 +2776,7 @@ export async function deleteStore(workspaceId: string): Promise<OfferHuntDatabas
       storageFormat: "missing",
       updatedAt: empty.profile.updatedAt,
     });
+    getWorkspaceCache(id).blobCache.clear();
     publishSnapshot(id, snapshot, { incrementGeneration: true });
     return snapshot.db;
   } finally {

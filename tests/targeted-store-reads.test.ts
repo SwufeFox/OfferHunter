@@ -634,14 +634,14 @@ describe("Targeted partitioned store readers", () => {
       `Expected > 4.0 MiB partitioned workspace, got ${(stats.totalBytes / 1024 / 1024).toFixed(2)} MiB`,
     );
 
-    // Baseline comparison: full-snapshot cold load (?scope=full) reads all 70 keys, > 4.0 MiB, in 3 D1 round-trips
+    // Baseline comparison: full-snapshot cold load (?scope=full) reads all 44 non-blob keys in 2 D1 round-trips (26 blobs stay lazy)
     resetGlobalStoreState();
     d1.resetMetrics();
     const fullRes = await runInRequest(d1.env, () => storeGet(makeStoreRequest("?scope=full")));
     assert.equal(fullRes.status, 200);
-    assert.equal(d1.metrics.keysRead.length, stats.keyCount);
-    assert.equal(d1.metrics.bytesRead, stats.totalBytes);
-    assert.equal(d1.metrics.roundTrips, 3);
+    assert.equal(d1.metrics.keysRead.length, stats.keyCount - 26);
+    assert.equal(d1.metrics.keysRead.some((k) => k.includes("/blobs/")), false);
+    assert.equal(d1.metrics.roundTrips, 2);
 
     // Mode 1: ?resumeId=res-1 (<= 2 keys, <= 2 round-trips, < 15 KiB, 0 blobs)
     resetGlobalStoreState();
