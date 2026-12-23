@@ -130,11 +130,21 @@ function restoreSiblingState(el: HTMLElement) {
   }
 }
 
-function syncOverlayInertness() {
-  if (typeof document === "undefined") return;
-  const top = overlayStack[overlayStack.length - 1];
+export function isOverlayInertnessExempt(el: {
+  tagName: string;
+  hasAttribute: (name: string) => boolean;
+}): boolean {
+  return (
+    IGNORED_BODY_TAGS.has(el.tagName) ||
+    el.hasAttribute("data-live-announcer-root") ||
+    el.hasAttribute("data-live-announcer")
+  );
+}
 
-  if (!top) {
+export function syncOverlayInertnessForRoot(activePortalRoot: HTMLElement | null) {
+  if (typeof document === "undefined") return;
+
+  if (!activePortalRoot) {
     for (const el of Array.from(savedSiblings.keys())) {
       restoreSiblingState(el);
     }
@@ -143,14 +153,19 @@ function syncOverlayInertness() {
 
   for (const child of Array.from(document.body.children)) {
     if (!(child instanceof HTMLElement)) continue;
-    if (IGNORED_BODY_TAGS.has(child.tagName)) continue;
+    if (isOverlayInertnessExempt(child)) continue;
 
-    if (child === top.portalRoot) {
+    if (child === activePortalRoot) {
       restoreSiblingState(child);
     } else {
       setSiblingInert(child);
     }
   }
+}
+
+function syncOverlayInertness() {
+  const top = overlayStack[overlayStack.length - 1];
+  syncOverlayInertnessForRoot(top?.portalRoot ?? null);
 }
 
 export function isTopOverlay(id: symbol): boolean {

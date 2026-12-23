@@ -26,7 +26,7 @@ import { ResumeEvidence } from "@/components/app/ResumeEvidence";
 import { ResumePreviewFrame } from "@/components/app/ResumePreviewFrame";
 import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
 import { AccessibleInput, AccessibleTextarea, FormField } from "@/components/ui/FormField";
-import { useAnnounce } from "@/components/ui/LiveAnnouncer";
+import { createStageAnnouncer, useAnnounce } from "@/components/ui/LiveAnnouncer";
 import { TactileStepSlider, type StepSliderOption } from "@/components/ui/TactileStepSlider";
 import {
   hydrateAvatarHtml,
@@ -333,12 +333,14 @@ const GENERATION_STAGES = [
   { minSec: 10, title: "单页排版", desc: "提炼亮点，收束为一页 A4…" },
 ] as const;
 
-function M3WavyProgress({
+export function M3WavyProgress({
   progress,
   color,
+  label,
 }: {
   progress: number;
   color: string;
+  label: string;
 }) {
   const { reducedMotion } = useMotionPreference();
   const pct = Math.max(8, Math.min(96, progress));
@@ -359,7 +361,7 @@ function M3WavyProgress({
     <div
       className="relative flex h-4 w-full items-center"
       role="progressbar"
-      aria-label="简历生成进度"
+      aria-label={label}
       aria-valuenow={Math.round(pct)}
       aria-valuemin={0}
       aria-valuemax={100}
@@ -417,7 +419,7 @@ function M3WavyProgress({
   );
 }
 
-function GeneratingResumeCanvas({
+export function GeneratingResumeCanvas({
   targetRole,
   elapsedSec,
   theme,
@@ -429,12 +431,25 @@ function GeneratingResumeCanvas({
   experienceTitles: string[];
 }) {
   const { reducedMotion } = useMotionPreference();
+  const announcePolite = useAnnounce("polite");
+  const stageAnnouncerRef = useRef<ReturnType<typeof createStageAnnouncer> | null>(null);
+  if (stageAnnouncerRef.current === null) {
+    stageAnnouncerRef.current = createStageAnnouncer(announcePolite);
+  }
   const t = THEMES[theme];
   const stageIdx = GENERATION_STAGES.reduce(
     (acc, stage, idx) => (elapsedSec >= stage.minSec ? idx : acc),
     0,
   );
   const current = GENERATION_STAGES[stageIdx]!;
+
+  useEffect(() => {
+    const message =
+      stageIdx === 0
+        ? `开始生成简历，${current.title}：${current.desc}`
+        : `${current.title}：${current.desc}`;
+    stageAnnouncerRef.current?.announceStage(`${stageIdx}:${current.title}`, message);
+  }, [stageIdx, current.title, current.desc]);
   // Smoothly approach 92% as elapsedSec increases
   const progressPct = Math.min(92, 18 + elapsedSec * 6.5);
   const pulseClass = reducedMotion ? "" : "animate-pulse";
@@ -487,7 +502,7 @@ function GeneratingResumeCanvas({
 
       {/* Material 3 Expressive Wavy Progress Bar */}
       <div className="mt-5 space-y-2">
-        <M3WavyProgress progress={progressPct} color={t.accent} />
+        <M3WavyProgress progress={progressPct} color={t.accent} label="简历生成进度" />
         <div className="flex items-center justify-between gap-2 text-[11px]">
           {GENERATION_STAGES.map((s, idx) => {
             const active = idx === stageIdx;
@@ -554,7 +569,7 @@ function GeneratingResumeCanvas({
   );
 }
 
-function DesigningOverlay({
+export function DesigningOverlay({
   elapsedSec,
   prompt,
   aiStages,
@@ -629,7 +644,7 @@ function DesigningOverlay({
         </div>
 
         <div className="mt-4">
-          <M3WavyProgress progress={progressPct} color="#5b4ce6" />
+          <M3WavyProgress progress={progressPct} color="#5b4ce6" label="简历视觉定制进度" />
         </div>
 
         {aiStages.length > 1 && (
@@ -724,6 +739,8 @@ export function ResumeBuilderView({
   const announcePolite = useAnnounce("polite");
   const announceAssertive = useAnnounce("assertive");
   const prevErrorRef = useRef<string | null>(null);
+  const prevAiEditErrorRef = useRef<string | null>(null);
+  const prevDesignErrorRef = useRef<string | null>(null);
 
   useEffect(() => {
     if (!prevErrorRef.current && error) {
@@ -731,6 +748,20 @@ export function ResumeBuilderView({
     }
     prevErrorRef.current = error;
   }, [error, announceAssertive]);
+
+  useEffect(() => {
+    if (aiEditError && aiEditError !== prevAiEditErrorRef.current) {
+      announceAssertive(aiEditError);
+    }
+    prevAiEditErrorRef.current = aiEditError;
+  }, [aiEditError, announceAssertive]);
+
+  useEffect(() => {
+    if (designError && designError !== prevDesignErrorRef.current) {
+      announceAssertive(designError);
+    }
+    prevDesignErrorRef.current = designError;
+  }, [designError, announceAssertive]);
 
   const AI_EDIT_PRESETS = [
     { label: "精简到一页", prompt: "在不丢失核心亮点的前提下，把全文精简压缩到标准单页 A4 最佳篇幅，去掉冗余措辞。" },
@@ -776,6 +807,7 @@ export function ResumeBuilderView({
     const controller = streams.start("ai-edit");
     setAiEditing(true);
     setAiEditError(null);
+    announcePolite("正在进行 AI 简历精修");
     lastAiPreviewFlushRef.current = 0;
     try {
       const res = await fetch("/api/edit-resume", {
@@ -810,6 +842,7 @@ export function ResumeBuilderView({
           return next;
         });
         if (!customInstruction) setAiEditPrompt("");
+        announcePolite("AI 简历精修已完成");
         return;
       }
 
@@ -877,6 +910,7 @@ export function ResumeBuilderView({
                     return next;
                   });
                   if (!customInstruction) setAiEditPrompt("");
+                  announcePolite("AI 简历精修已完成");
                 } else if (currentEvent === "error") {
                   setAiEditError(payload.error || "AI 精修失败，请重试。");
                 }
@@ -1099,7 +1133,11 @@ export function ResumeBuilderView({
 
   function handleStopBuild() {
     cancelStreamRaf();
+    const hadActiveController = streams.has("build");
     streams.abort("build");
+    if (hadActiveController) {
+      announcePolite("已停止生成简历");
+    }
     trackEvent("resume_aborted");
   }
 
@@ -1112,6 +1150,8 @@ export function ResumeBuilderView({
     setError(null);
     setViewMode("outline");
     setIsEditing(false);
+    announcePolite("开始生成定制简历");
+    let announcedStreamingContent = false;
 
     try {
       const res = await fetch("/api/build-resume", {
@@ -1160,6 +1200,10 @@ export function ResumeBuilderView({
             const parsed = JSON.parse(dataStr);
             if (controller.signal.aborted) break;
             if (evName === "delta" && parsed.text) {
+              if (!announcedStreamingContent) {
+                announcedStreamingContent = true;
+                announcePolite("正在输出简历内容");
+              }
               streamBufferRef.current += parsed.text;
               if (streamRafRef.current === null) {
                 streamRafRef.current = requestAnimationFrame(() => {
@@ -1178,6 +1222,7 @@ export function ResumeBuilderView({
                 );
               }
               if (parsed.id) setSelectedId(parsed.id);
+              announcePolite("定制简历已生成");
             } else if (evName === "error") {
               setError(parsed.message || "生成出错");
             }
@@ -1250,6 +1295,8 @@ export function ResumeBuilderView({
     setDesigning(true);
     setDesignStages([]);
     setDesignError(null);
+    announcePolite("开始定制简历视觉风格");
+    const stageAnnouncer = createStageAnnouncer(announcePolite);
     try {
       await streamPostSse<Partial<StoreMutationResult>>(
         "/api/design-resume",
@@ -1257,8 +1304,11 @@ export function ResumeBuilderView({
         {
           onTrace(ev) {
             if (controller.signal.aborted) return;
-            const stage = (ev as { stage?: string })?.stage;
-            if (stage) setDesignStages((prev) => [...prev, stage]);
+            const stage = (ev as { stage?: string })?.stage?.trim();
+            if (stage) {
+              setDesignStages((prev) => [...prev, stage]);
+              stageAnnouncer.announceStage(stage, stage);
+            }
           },
           onResult(data) {
             if (controller.signal.aborted) return;
@@ -1268,6 +1318,7 @@ export function ResumeBuilderView({
                 updatedAt: data.updatedAt,
               };
               onStoreUpdated((prev) => applyStoreMutation(prev, result));
+              announcePolite("简历视觉定制已完成");
             }
           },
           onError(msg) {
@@ -1293,6 +1344,7 @@ export function ResumeBuilderView({
     const controller = streams.start("design-visual");
     setDesigning(true);
     setDesignError(null);
+    announcePolite("正在重置简历视觉风格");
     try {
       const res = await fetch("/api/design-resume", {
         method: "POST",
@@ -1301,7 +1353,9 @@ export function ResumeBuilderView({
         signal: controller.signal,
       });
       if (controller.signal.aborted) return;
-      const data = (await res.json().catch(() => ({}))) as Partial<StoreMutationResult>;
+      const data = (await res.json().catch(() => ({}))) as Partial<StoreMutationResult> & {
+        error?: string;
+      };
       if (controller.signal.aborted) return;
       if (res.ok && data.patch && typeof data.updatedAt === "number") {
         const result: StoreMutationResult = {
@@ -1310,10 +1364,13 @@ export function ResumeBuilderView({
         };
         onStoreUpdated((prev) => applyStoreMutation(prev, result));
         setVisualPrompt("");
+        announcePolite("已恢复默认简历样式");
+      } else {
+        setDesignError(data.error || "重置视觉样式失败，请重试。");
       }
     } catch (err) {
       if (!isAbortError(err)) {
-        setDesignError("重置视觉样式失败，请重试。");
+        setDesignError("网络中断，重置视觉样式失败。");
       }
     } finally {
       if (streams.release("design-visual", controller)) {
