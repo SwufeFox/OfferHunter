@@ -55,6 +55,23 @@ export function getCloudRequestContext(): object | null {
   }
 }
 
+export function scheduleCloudBackgroundTask(task: Promise<unknown>): boolean {
+  const reqCtx = getCloudRequestContext() as {
+    ctx?: { waitUntil?: (promise: Promise<unknown>) => void };
+  } | null;
+  const execCtx = reqCtx?.ctx;
+  if (execCtx && typeof execCtx.waitUntil === "function") {
+    try {
+      execCtx.waitUntil(task);
+      return true;
+    } catch {
+      // Fall through to safe non-blocking handling
+    }
+  }
+  void task.catch(() => undefined);
+  return false;
+}
+
 function getCfEnv(): CfEnvBindings {
   try {
     return (getCloudflareContext().env ?? {}) as unknown as CfEnvBindings;
