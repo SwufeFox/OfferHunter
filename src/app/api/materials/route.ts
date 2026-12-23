@@ -48,21 +48,81 @@ const ALLOWED_EXTENSIONS: Record<string, MaterialFormat> = {
   gif: "image",
 };
 
-const IMAGE_MIME_BY_EXT: Record<string, string> = {
-  png: "image/png",
-  jpg: "image/jpeg",
-  jpeg: "image/jpeg",
-  webp: "image/webp",
-  gif: "image/gif",
-};
+const ALLOWED_IMAGE_MIMES = new Set<string>([
+  "image/png",
+  "image/jpeg",
+  "image/webp",
+  "image/gif",
+]);
+
+function normalizeMimeType(mime: string): string {
+  return mime.split(";")[0]?.trim().toLowerCase() ?? "";
+}
+
+function sniffRasterImageMime(buf: ArrayBuffer | Uint8Array): string | null {
+  const bytes = buf instanceof Uint8Array ? buf : new Uint8Array(buf);
+  if (
+    bytes.length >= 8 &&
+    bytes[0] === 0x89 &&
+    bytes[1] === 0x50 &&
+    bytes[2] === 0x4e &&
+    bytes[3] === 0x47 &&
+    bytes[4] === 0x0d &&
+    bytes[5] === 0x0a &&
+    bytes[6] === 0x1a &&
+    bytes[7] === 0x0a
+  ) {
+    return "image/png";
+  }
+  if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) {
+    return "image/jpeg";
+  }
+  if (
+    bytes.length >= 6 &&
+    bytes[0] === 0x47 && // G
+    bytes[1] === 0x49 && // I
+    bytes[2] === 0x46 && // F
+    bytes[3] === 0x38 && // 8
+    (bytes[4] === 0x37 || bytes[4] === 0x39) && // 7 or 9
+    bytes[5] === 0x61 // a
+  ) {
+    return "image/gif";
+  }
+  if (
+    bytes.length >= 12 &&
+    bytes[0] === 0x52 && // R
+    bytes[1] === 0x49 && // I
+    bytes[2] === 0x46 && // F
+    bytes[3] === 0x46 && // F
+    bytes[8] === 0x57 && // W
+    bytes[9] === 0x45 && // E
+    bytes[10] === 0x42 && // B
+    bytes[11] === 0x50 // P
+  ) {
+    return "image/webp";
+  }
+  return null;
+}
 
 function detectFormat(file: File): MaterialFormat | null {
   const ext = file.name.split(".").pop()?.toLowerCase() ?? "";
-  if (ext && ALLOWED_EXTENSIONS[ext]) return ALLOWED_EXTENSIONS[ext];
-  if (file.type.startsWith("image/")) {
-    if (["image/png", "image/jpeg", "image/webp", "image/gif"].includes(file.type)) {
+  const normalizedType = normalizeMimeType(file.type);
+  if (ext && ALLOWED_EXTENSIONS[ext]) {
+    const format = ALLOWED_EXTENSIONS[ext];
+    if (format === "image") {
+      if (
+        normalizedType &&
+        normalizedType !== "application/octet-stream" &&
+        !ALLOWED_IMAGE_MIMES.has(normalizedType)
+      ) {
+        return null;
+      }
       return "image";
     }
+    return format;
+  }
+  if (ALLOWED_IMAGE_MIMES.has(normalizedType)) {
+    return "image";
   }
   return null;
 }
@@ -144,11 +204,11 @@ async function parseFileContent(
   const buf = await file.arrayBuffer();
 
   if (format === "image") {
-    const ext = file.name.split(".").pop()?.toLowerCase() ?? "";
-    const mime =
-      (file.type && file.type.startsWith("image/") ? file.type : IMAGE_MIME_BY_EXT[ext]) ||
-      "image/png";
-    const dataUrl = `data:${mime};base64,${Buffer.from(buf).toString("base64")}`;
+    const sniffedMime = sniffRasterImageMime(buf);
+    if (!sniffedMime || !ALLOWED_IMAGE_MIMES.has(sniffedMime)) {
+      throw new Error("图片文件内容无效或格式不受支持，仅支持有效的 PNG / JPG / WebP / GIF 图片");
+    }
+    const dataUrl = `data:${sniffedMime};base64,${Buffer.from(buf).toString("base64")}`;
     const storedDataUrl = file.size <= 450 * 1024 ? dataUrl : undefined;
     try {
       const { text, isPortrait } = await extractTextFromImage(file, dataUrl);
