@@ -10,7 +10,9 @@ import { guardApiRequest } from "@/lib/security/access";
 import {
   buildAvatarMediaUrl,
   deleteStore,
-  getStoreSnapshot,
+  getStoreMedia,
+  getStoreOffer,
+  getStoreResume,
   projectClientOffer,
   projectClientProfile,
   projectClientResume,
@@ -94,24 +96,26 @@ export async function GET(request: Request) {
     const id = url.searchParams.get("id")?.trim();
 
     if (media) {
-      const snapshot = await getStoreSnapshot(guard.workspaceId);
       if (media === "avatar") {
-        return mediaResponse(snapshot.db.profile.avatarUrl, {
+        const avatarDataUrl = await getStoreMedia(guard.workspaceId, { kind: "avatar" });
+        return mediaResponse(avatarDataUrl, {
           request,
           workspaceCookie: guard.workspaceCookie,
         });
       }
       if (media === "material" && id) {
-        const material = snapshot.db.materials.find((m) => m.id === id);
-        const resolved = resolveMaterialImageUrl(material?.dataUrl, snapshot.db.profile.avatarUrl);
-        return mediaResponse(resolved, {
+        const materialDataUrl = await getStoreMedia(guard.workspaceId, { kind: "material", id });
+        return mediaResponse(materialDataUrl, {
           request,
           workspaceCookie: guard.workspaceCookie,
         });
       }
       if (media === "offer-thumbnail" && id) {
-        const offer = snapshot.db.offers.find((o) => o.id === id);
-        return mediaResponse(offer?.aestheticDna.website?.thumbnail, {
+        const thumbnailDataUrl = await getStoreMedia(guard.workspaceId, {
+          kind: "offer-thumbnail",
+          id,
+        });
+        return mediaResponse(thumbnailDataUrl, {
           request,
           workspaceCookie: guard.workspaceCookie,
         });
@@ -126,8 +130,7 @@ export async function GET(request: Request) {
     const field = url.searchParams.get("field")?.trim();
 
     if (resumeId) {
-      const snapshot = await getStoreSnapshot(guard.workspaceId);
-      const resume = snapshot.db.generatedResumes.find((r) => r.id === resumeId);
+      const resume = await getStoreResume(guard.workspaceId, resumeId);
       if (!resume) {
         return NextResponse.json(
           { error: "未找到对应的简历版本。" },
@@ -148,8 +151,7 @@ export async function GET(request: Request) {
 
     const offerId = url.searchParams.get("offerId")?.trim();
     if (offerId) {
-      const snapshot = await getStoreSnapshot(guard.workspaceId);
-      const offer = snapshot.db.offers.find((o) => o.id === offerId);
+      const offer = await getStoreOffer(guard.workspaceId, offerId);
       if (!offer) {
         return NextResponse.json(
           { error: "未找到对应的岗位记录。" },
