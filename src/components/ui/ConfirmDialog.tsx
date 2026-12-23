@@ -1,6 +1,6 @@
 "use client";
 
-import { useRef } from "react";
+import { useRef, type RefObject } from "react";
 import { AlertTriangle } from "lucide-react";
 import { AccessibleDialog } from "@/components/ui/AccessibleDialog";
 
@@ -12,6 +12,7 @@ interface ConfirmDialogProps {
   cancelLabel?: string;
   destructive?: boolean;
   busy?: boolean;
+  fallbackFocusRef?: RefObject<HTMLElement | null>;
   onConfirm: () => void | Promise<void>;
   onCancel: () => void;
 }
@@ -24,6 +25,7 @@ export function ConfirmDialog({
   cancelLabel = "取消",
   destructive = true,
   busy = false,
+  fallbackFocusRef,
   onConfirm,
   onCancel,
 }: ConfirmDialogProps) {
@@ -37,6 +39,7 @@ export function ConfirmDialog({
       hasDescription={Boolean(description)}
       busy={busy}
       initialFocusRef={cancelButtonRef}
+      fallbackFocusRef={fallbackFocusRef}
       backdropClassName="fixed inset-0 z-50 flex items-center justify-center bg-black/35 p-4 backdrop-blur-[2px]"
       panelClassName="w-full max-w-sm rounded-[24px] border border-[var(--md-sys-color-outline-variant)]/70 bg-white p-6 shadow-xl"
       backdropMotionProps={{

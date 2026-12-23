@@ -217,6 +217,8 @@ export function OfferHuntWorkspace({
   const [detailTab, setDetailTab] = useState<DetailTab>("resume");
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [pendingDeleteOffer, setPendingDeleteOffer] = useState<StoredOfferRecord | null>(null);
+  const [deletingOffer, setDeletingOffer] = useState(false);
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
   const [celebrateKey, setCelebrateKey] = useState<number | null>(null);
   const [importingToBuilder, setImportingToBuilder] = useState(false);
   const [importJdOpen, setImportJdOpen] = useState(false);
@@ -605,6 +607,7 @@ export function OfferHuntWorkspace({
         }}
       >
         <input
+          ref={searchInputRef}
           name="query"
           aria-label="搜索岗位"
           value={query}
@@ -1174,6 +1177,7 @@ export function OfferHuntWorkspace({
                     );
                   })()}
                   <button
+                    key={selectedOffer.id}
                     type="button"
                     aria-label="移除该岗位"
                     onClick={() => setPendingDeleteOffer(selectedOffer)}
@@ -1674,10 +1678,16 @@ export function OfferHuntWorkspace({
         title={`移除 ${pendingDeleteOffer?.company ?? ""} 的投递记录？`}
         description="移除后将一并删除对应的定制简历和备注。"
         confirmLabel="移除"
+        busy={deletingOffer}
+        fallbackFocusRef={searchInputRef}
         onCancel={() => setPendingDeleteOffer(null)}
-        onConfirm={() => {
-          if (pendingDeleteOffer) {
-            void onDeleteOffer(pendingDeleteOffer.id);
+        onConfirm={async () => {
+          if (!pendingDeleteOffer || deletingOffer) return;
+          setDeletingOffer(true);
+          try {
+            await onDeleteOffer(pendingDeleteOffer.id);
+          } finally {
+            setDeletingOffer(false);
             setPendingDeleteOffer(null);
             setMobileDetailOpen(false);
           }

@@ -896,6 +896,7 @@ export function ResumeBuilderView({
   }, [focusResumeId, onFocusResumeConsumed]);
   const [isEditing, setIsEditing] = useState(false);
   const editor = useRef<HTMLTextAreaElement>(null);
+  const roleInputRef = useRef<HTMLInputElement | null>(null);
   const iframeRef = useRef<HTMLIFrameElement>(null);
   const abortRef = useRef<AbortController | null>(null);
   const streamRafRef = useRef<number | null>(null);
@@ -1544,6 +1545,7 @@ export function ResumeBuilderView({
             {(controlProps) => (
               <input
                 {...controlProps}
+                ref={roleInputRef}
                 name="role"
                 value={targetRole}
                 disabled={streaming}
@@ -2186,6 +2188,7 @@ export function ResumeBuilderView({
         title="删除这个简历版本？"
         description="对应的本地修改也会一并移除，但不会影响你的个人档案和素材库。"
         confirmLabel="删除"
+        fallbackFocusRef={roleInputRef}
         onCancel={() => setPendingDeleteId(null)}
         onConfirm={() => {
           if (pendingDeleteId) void handleDelete(pendingDeleteId);

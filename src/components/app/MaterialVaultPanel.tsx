@@ -73,6 +73,7 @@ export function MaterialVaultPanel({
   onStoreUpdated,
 }: MaterialVaultPanelProps) {
   const inputRef = useRef<HTMLInputElement>(null);
+  const uploadDropzoneRef = useRef<HTMLDivElement | null>(null);
   const [uploading, setUploading] = useState(false);
   const [dragging, setDragging] = useState(false);
   const [addingNote, setAddingNote] = useState(false);
@@ -263,6 +264,7 @@ export function MaterialVaultPanel({
 
       {/* Expressive M3 Drag-and-Drop Surface */}
       <div
+        ref={uploadDropzoneRef}
         role="button"
         tabIndex={0}
         onDragOver={(e) => {
@@ -486,6 +488,7 @@ export function MaterialVaultPanel({
         title="从素材库删除这份素材？"
         description="删除后将不再参与后续的简历点评和生成。"
         confirmLabel="删除"
+        fallbackFocusRef={uploadDropzoneRef}
         onCancel={() => setPendingDeleteId(null)}
         onConfirm={() => {
           if (pendingDeleteId) void confirmDeleteMaterial(pendingDeleteId);
