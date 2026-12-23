@@ -297,9 +297,13 @@ export function MaterialVaultPanel({
           }`}
         >
           {uploading ? (
-            <md-circular-progress indeterminate style={{ width: "20px", height: "20px" }} />
+            <md-circular-progress
+              indeterminate
+              aria-hidden="true"
+              style={{ width: "20px", height: "20px" }}
+            />
           ) : (
-            <CloudUpload className="size-5" />
+            <CloudUpload aria-hidden="true" className="size-5" />
           )}
         </div>
         <div className="relative z-10 space-y-0.5">
