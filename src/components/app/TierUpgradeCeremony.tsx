@@ -125,7 +125,7 @@ export function TierUpgradeCeremony({
             {/* Semantic keyboard-focusable dismiss button */}
             <button
               type="button"
-              aria-label={`关闭 OfferHunt ${copy.wordmark} 升级提示`}
+              aria-label={`跳过 OfferHunt ${copy.wordmark} 升级提示`}
               onClick={(e) => {
                 e.stopPropagation();
                 handleDismiss();

@@ -66,9 +66,8 @@ export function FeedbackAndPrivacyBar({ currentView }: FeedbackAndPrivacyBarProp
             <button
               type="button"
               aria-pressed={reducedMotion}
-              aria-label={reducedMotion ? "恢复页面动画" : "暂停页面动画"}
               onClick={toggleReducedMotion}
-              className={`inline-flex items-center gap-1 rounded-full px-1.5 py-0.5 font-medium transition-colors hover:bg-[var(--md-sys-color-surface-container)] ${
+              className={`compact-target-tight gap-1 rounded-full px-1.5 font-medium transition-colors hover:bg-[var(--md-sys-color-surface-container)] ${
                 reducedMotion
                   ? "text-[var(--md-sys-color-primary)]"
                   : "text-[var(--md-sys-color-on-surface-variant)]"
