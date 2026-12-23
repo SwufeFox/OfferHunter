@@ -1,6 +1,6 @@
 "use client";
 
-import { useId, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import { Check, Copy, Crown, KeyRound, LogOut, Sparkles, Users, X, Zap } from "lucide-react";
 import type { AccountSnapshot } from "@/components/app/TierBadgeButton";
@@ -52,8 +52,17 @@ export function AccountTierModal({
       return null;
     }
   });
+  const pricingStatusRef = useRef<HTMLSpanElement | null>(null);
+  const shouldFocusPricingStatusRef = useRef(false);
+
+  useEffect(() => {
+    if (!pricingVote || !shouldFocusPricingStatusRef.current) return;
+    shouldFocusPricingStatusRef.current = false;
+    pricingStatusRef.current?.focus({ preventScroll: true });
+  }, [pricingVote]);
 
   function handlePricingVote(price: string) {
+    shouldFocusPricingStatusRef.current = true;
     setPricingVote(price);
     announcePolite(`已记录你的意向（${price}），正式上线将送早鸟 5 折。`);
     try {
@@ -829,7 +838,12 @@ export function AccountTierModal({
             {/* Lightweight 1-click pricing willingness poll */}
             <div className="mt-4 flex flex-wrap items-center justify-between gap-2 rounded-2xl bg-slate-50 px-4 py-2.5 text-xs text-slate-600">
               {pricingVote ? (
-                <span className="text-slate-600">
+                <span
+                  ref={pricingStatusRef}
+                  role="status"
+                  tabIndex={-1}
+                  className="rounded-md text-slate-600"
+                >
                   已记录你的意向（{pricingVote}），正式上线将送早鸟 5 折。
                 </span>
               ) : (

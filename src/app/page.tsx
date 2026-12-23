@@ -490,9 +490,8 @@ export default function OfferHuntApp() {
                 <motion.span
                   animate={{ rotate: sparkSpin }}
                   whileHover={{ scale: 1.06 }}
-                  whileTap={{ scale: 0.94 }}
                   transition={{ type: "spring", stiffness: 420, damping: 24 }}
-                  className="inline-flex shrink-0 rounded-[9px] shadow-[0_2px_8px_rgba(9,9,11,0.16)]"
+                  className="inline-flex shrink-0 rounded-[9px] shadow-[0_2px_8px_rgba(9,9,11,0.16)] transition-transform group-active:scale-95"
                 >
                   <GeminiSpark className="size-6 sm:size-[30px]" />
                 </motion.span>

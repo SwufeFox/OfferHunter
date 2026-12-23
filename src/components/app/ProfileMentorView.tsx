@@ -978,7 +978,13 @@ export function ProfileMentorView({
         <header className="sr-only shrink-0 items-center justify-between gap-2 lg:not-sr-only lg:flex lg:min-h-14 lg:px-8 lg:py-2">
           <h2 className="text-base font-semibold">建档对话</h2>
         </header>
-        <div ref={conversation} className="short-vh-flow min-h-0 flex-1 overflow-y-auto px-5 sm:px-8">
+        <div
+          ref={conversation}
+          tabIndex={0}
+          role="region"
+          aria-label="建档对话滚动区域"
+          className="short-vh-flow min-h-0 flex-1 overflow-y-auto px-5 focus-visible:-outline-offset-2 sm:px-8"
+        >
           <div className="short-vh-flow-inner mx-auto flex min-h-full max-w-[44rem] flex-col gap-5 py-5">
             <div
               role="log"
@@ -1174,7 +1180,14 @@ export function ProfileMentorView({
             >
               {answeringQuestion && (
                 <div className="mb-2 flex items-start gap-2 rounded-xl bg-[var(--md-sys-color-surface-container-low)] px-3 py-2 text-xs leading-relaxed">
-                  <span className="max-h-16 flex-1 overflow-auto">{answeringQuestion}</span>
+                  <span
+                    tabIndex={0}
+                    role="region"
+                    aria-label="正在回复的问题"
+                    className="max-h-16 flex-1 overflow-auto rounded-md focus-visible:-outline-offset-2"
+                  >
+                    {answeringQuestion}
+                  </span>
                   <button
                     type="button"
                     onClick={() => setAnsweringQuestion(null)}
