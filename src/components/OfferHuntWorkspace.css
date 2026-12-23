@@ -1,0 +1,20 @@
+/* @lazy-scope radar */
+/* Scoped Tailwind utilities for lazy-loaded OfferHuntWorkspace chunk (no Preflight) */
+@layer theme, base, components, utilities;
+@import "tailwindcss/theme.css" layer(theme);
+@import "tailwindcss/utilities.css" layer(utilities) source(none);
+
+@source "./OfferHuntWorkspace.tsx";
+@source "./app/ImportJdDrawer.tsx";
+@source "./app/ResumeEvidence.tsx";
+@source "./app/ResumePreviewFrame.tsx";
+@source "./app/WebsiteStyle.tsx";
+@source "./app/DeferredMotionConfig.tsx";
+@source "./ui/AccessibleControls.tsx";
+@source "./ui/AgentStageTimeline.tsx";
+@source "./ui/DinoRunnerGame.tsx";
+@source "./ui/ElapsedTimer.tsx";
+@source "./ui/FormField.tsx";
+@source "./ui/StepStatusIndicator.tsx";
+@source "./ui/Tabs.tsx";
+@source "./ui/TactileStepSlider.tsx";

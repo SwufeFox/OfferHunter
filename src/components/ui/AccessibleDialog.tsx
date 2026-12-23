@@ -488,6 +488,7 @@ export interface AccessibleDialogProps {
   backdropClassName?: string;
   /** Visual styling overrides for the panel (width, border, surface, padding). */
   panelClassName?: string;
+  cssScope?: string;
   children: ReactNode | ((ids: AccessibleDialogIds) => ReactNode);
 }
 
@@ -503,6 +504,7 @@ export function AccessibleDialog({
   fallbackFocusRef,
   backdropClassName = ACCESSIBLE_DIALOG_DEFAULT_BACKDROP_CLASS,
   panelClassName = ACCESSIBLE_DIALOG_DEFAULT_PANEL_CLASS,
+  cssScope,
   children,
 }: AccessibleDialogProps) {
   const titleId = useId();
@@ -555,7 +557,7 @@ export function AccessibleDialog({
       : children;
 
   return createPortal(
-    <div ref={portalHostRef} data-accessible-dialog-root="">
+    <div ref={portalHostRef} data-accessible-dialog-root="" data-css-scope={cssScope}>
       {open && (
         <div
           className={composeAccessibleDialogBackdropClassName(backdropClassName)}
