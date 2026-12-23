@@ -25,6 +25,11 @@ import {
 } from "../components/ui/StepStatusIndicator.tsx";
 import { AgentTracePanel } from "../components/AgentTracePanel.tsx";
 import { AgentStageTimeline } from "../components/ui/AgentStageTimeline.tsx";
+import {
+  formatHuntCompletionAnnouncement,
+  HUNT_STOPPED_ANNOUNCEMENT,
+} from "../components/OfferHuntWorkspace.tsx";
+import { createAbortableStreamsManager } from "../lib/client/use-abortable-streams.ts";
 
 function createFakeScheduler() {
   let nextId = 1;
@@ -432,5 +437,87 @@ describe("ResumeBuilderView progress bar accessible labels", () => {
 
     assert.match(html, /role="progressbar"[^>]*aria-label="简历视觉定制进度"/);
     assert.doesNotMatch(html, /aria-label="简历生成进度"/);
+  });
+});
+
+describe("OfferHuntWorkspace hunt live announcements", () => {
+  it("formats non-zero hunt completion messages with the discovered count", () => {
+    const message = formatHuntCompletionAnnouncement(5);
+    assert.match(message, /5/);
+    assert.match(message, /岗位搜索已完成/);
+    assert.notEqual(message, formatHuntCompletionAnnouncement(0));
+  });
+
+  it("formats zero-result and non-positive hunt completion messages consistently", () => {
+    const zeroMessage = formatHuntCompletionAnnouncement(0);
+    assert.match(zeroMessage, /未找到匹配岗位/);
+    assert.equal(formatHuntCompletionAnnouncement(-2), zeroMessage);
+    assert.equal(formatHuntCompletionAnnouncement(Number.NaN), zeroMessage);
+  });
+
+  it("announces hunt stop only when an active 'hunt' stream controller exists", () => {
+    const streams = createAbortableStreamsManager();
+    const announcements: string[] = [];
+
+    const stopHunt = () => {
+      const hadActiveController = streams.has("hunt");
+      streams.abort("hunt");
+      if (hadActiveController) {
+        announcements.push(HUNT_STOPPED_ANNOUNCEMENT);
+      }
+    };
+
+    // Inactive stream: stopping must not emit an announcement
+    stopHunt();
+    assert.deepEqual(announcements, []);
+
+    // Active stream: stopping aborts controller and emits stop announcement once
+    const controller = streams.start("hunt");
+    assert.equal(controller.signal.aborted, false);
+    stopHunt();
+    assert.equal(controller.signal.aborted, true);
+    assert.deepEqual(announcements, [HUNT_STOPPED_ANNOUNCEMENT]);
+
+    // Subsequent stop after abort: no duplicate announcement
+    stopHunt();
+    assert.deepEqual(announcements, [HUNT_STOPPED_ANNOUNCEMENT]);
+  });
+
+  it("coalesces final SSE trace and hunt completion announcement within POLITE_COALESCE_MS", () => {
+    const fake = createFakeScheduler();
+    const updates: Array<{ politeness: string; text: string }> = [];
+    const controller = createLiveAnnouncerController(
+      (politeness, text) => updates.push({ politeness, text }),
+      { coalesceMs: POLITE_COALESCE_MS, scheduler: fake.scheduler },
+    );
+
+    const completionMessage = formatHuntCompletionAnnouncement(3);
+
+    // /api/hunt emits a final '完成' trace immediately before the 'result' event
+    controller.announce("已发现 3 个机会，点选公司逐家生成", "polite");
+    controller.announce(completionMessage, "polite");
+
+    assert.equal(fake.pendingTimeoutCount(), 1);
+    fake.flushTimeouts();
+    fake.flushAnimationFrames();
+
+    assert.deepEqual(updates, [
+      { politeness: "polite", text: "" },
+      { politeness: "polite", text: completionMessage },
+    ]);
+
+    // Consecutive hunt returning the same count still clears and re-announces
+    controller.announce(completionMessage, "polite");
+    fake.flushTimeouts();
+    fake.flushAnimationFrames();
+
+    assert.deepEqual(updates, [
+      { politeness: "polite", text: "" },
+      { politeness: "polite", text: completionMessage },
+      { politeness: "polite", text: "" },
+      { politeness: "polite", text: completionMessage },
+    ]);
+
+    controller.dispose();
   });
 });
