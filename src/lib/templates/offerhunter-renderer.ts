@@ -1,5 +1,9 @@
 import { AVATAR_PLACEHOLDER, hasAvatarSource } from "@/lib/avatar-placeholder";
-import { sanitizeResumeCss } from "@/lib/resume-html";
+import {
+  detectDocumentLanguage,
+  sanitizeResumeCss,
+  type ResumeDocumentLanguage,
+} from "@/lib/resume-html";
 import type { EmployerAestheticDNA, ResumeHeaderProposal, TailoredProject } from "@/lib/types";
 
 function escHtml(s: string): string {
@@ -31,6 +35,7 @@ export interface RenderResumeInput {
   projects: TailoredProject[];
   sectionTitle?: string;
   aesthetic?: EmployerAestheticDNA;
+  lang?: ResumeDocumentLanguage;
 }
 
 function readableInk(ink: string, paper: string) {
@@ -82,7 +87,7 @@ function resumeStyles(dna?: EmployerAestheticDNA) {
     header { position:relative; color:${ink}; background:${paper}; text-align:left; padding:${isDarkHeader ? "24px 28px 22px" : paper.toLowerCase() === "#ffffff" ? `0 0 ${gap + 2}px` : `${gap + 8}px ${gap + 12}px`}; border-radius:${radius}px; border-bottom:${isDarkHeader ? `3px solid ${accent}` : rule}; display:flex; align-items:flex-start; justify-content:space-between; gap:20px; overflow:hidden }
     header .header-main { flex:1; min-width:0; position:relative; z-index:1 }
     header .header-avatar { width:72px; height:88px; object-fit:cover; border-radius:${Math.min(12, Math.max(2, radius))}px; border:1px solid ${isDarkHeader ? "rgba(255,255,255,0.22)" : `${title}26`}; flex-shrink:0; position:relative; z-index:1 }
-    h1,h2,h4,.project-title { font-family:${family}${headingFont}; font-weight:${design?.headingWeight ?? 700}; margin:0; line-height:1.22 }
+    h1,h2,h3,h4,.project-title { font-family:${family}${headingFont}; font-weight:${design?.headingWeight ?? 700}; margin:0; line-height:1.22 }
     h1 { font-size:${Math.min(28, Math.max(19, (design?.titleScale ?? 2.1) * 10))}pt; letter-spacing:-0.025em; margin-bottom:8px }
     header p { margin:4px 0; font-size:9.3pt; line-height:1.48 }
     header .highlight { font-weight:600; font-size:9.8pt; opacity:${isDarkHeader ? "0.95" : "1"}; margin-bottom:7px }
@@ -124,11 +129,25 @@ export function applyCustomCssToOfferHtml(html: string, customCss: string): stri
 
 export function renderOfferHunterHtml(input: RenderResumeInput): string {
   const sampleText = [
+    input.header.name,
+    input.header.targetRole,
     input.header.highlight,
-    ...input.projects.flatMap((p) => [p.title, p.situation, p.result]),
-  ].join(" ");
-  const zhCount = (sampleText.match(/[\u4e00-\u9fa5]/g) ?? []).length;
-  const isEnglish = zhCount < 6 && /[a-zA-Z]{10,}/.test(sampleText);
+    input.header.oneLineIntro,
+    input.header.education,
+    input.sectionTitle,
+    ...input.projects.flatMap((p) => [
+      p.title,
+      p.contextLine,
+      p.situation,
+      p.task,
+      ...p.action,
+      p.result,
+    ]),
+  ]
+    .filter(Boolean)
+    .join(" ");
+  const lang = detectDocumentLanguage(sampleText, input.lang);
+  const isEnglish = lang === "en";
 
   const linksHtml = input.header.links
     .map((l) => {
@@ -149,7 +168,7 @@ export function renderOfferHunterHtml(input: RenderResumeInput): string {
       (p) => `
       <article class="resume-project">
         <div class="proj-head">
-          <h4 class="project-title">${escHtml(p.title)}</h4>
+          <h3 class="project-title">${escHtml(p.title)}</h3>
           <span class="employer">${escHtml(p.contextLine)}</span>
         </div>
         <ul class="star">
@@ -165,11 +184,11 @@ export function renderOfferHunterHtml(input: RenderResumeInput): string {
     .join("\n");
 
   const avatarHtml = hasAvatarSource(input.header.avatarUrl)
-    ? `<img class="header-avatar" src="${AVATAR_PLACEHOLDER}" alt="${escHtml(input.header.name)}" />`
+    ? `<img class="header-avatar" src="${AVATAR_PLACEHOLDER}" alt="${escHtml(input.header.name || (isEnglish ? "Avatar" : "头像"))}" />`
     : "";
 
   return `<!doctype html>
-<html lang="zh-CN">
+<html lang="${lang}">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
