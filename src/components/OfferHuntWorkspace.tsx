@@ -1626,7 +1626,7 @@ export const OfferHuntWorkspace = memo(function OfferHuntWorkspace({
                               href={selectedOffer.sourceUrl}
                               target="_blank"
                               rel="noreferrer"
-                              aria-label={`打开 ${selectedOffer.company} ${selectedOffer.role} 投递页（在新窗口打开）`}
+                              aria-label={`打开投递页：${selectedOffer.company} ${selectedOffer.role}（在新窗口打开）`}
                               className="compact-target-tight shrink-0 rounded-md text-[var(--md-sys-color-primary)] hover:underline"
                             >
                               打开投递页 <span aria-hidden="true">↗</span>
