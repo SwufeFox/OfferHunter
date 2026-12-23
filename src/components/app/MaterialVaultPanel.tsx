@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import {
   AlertCircle,
   Braces,
@@ -17,6 +17,7 @@ import {
   X,
 } from "lucide-react";
 import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
+import { useMaterialElements } from "@/components/material/MaterialProvider";
 import { AccessibleInput, AccessibleTextarea, FormField } from "@/components/ui/FormField";
 import { useAnnounce } from "@/components/ui/LiveAnnouncer";
 import { resolveMaterialImageUrl } from "@/lib/avatar-placeholder";
@@ -67,13 +68,25 @@ function formatMeta(item: ClientMaterialItem): string {
   return `${(item.sizeBytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
+const MATERIAL_VAULT_ELEMENTS = [
+  "md-outlined-button",
+  "md-filled-tonal-button",
+  "md-text-button",
+  "md-icon-button",
+  "md-circular-progress",
+  "md-ripple",
+  "md-divider",
+] as const;
+
 export function MaterialVaultPanel({
   materials,
   avatarUrl,
   onStoreUpdated,
 }: MaterialVaultPanelProps) {
+  useMaterialElements(MATERIAL_VAULT_ELEMENTS);
   const inputRef = useRef<HTMLInputElement>(null);
   const uploadDropzoneRef = useRef<HTMLDivElement | null>(null);
+  const noteFormId = useId();
   const [uploading, setUploading] = useState(false);
   const [dragging, setDragging] = useState(false);
   const [addingNote, setAddingNote] = useState(false);
@@ -232,6 +245,8 @@ export function MaterialVaultPanel({
         <div className="flex items-center gap-2">
           <md-outlined-button
             type="button"
+            aria-expanded={addingNote ? "true" : "false"}
+            aria-controls={addingNote ? noteFormId : undefined}
             onClick={() => setAddingNote((v) => !v)}
           >
             <span slot="icon" className="inline-flex items-center">
@@ -320,7 +335,10 @@ export function MaterialVaultPanel({
 
       {/* Inline Scattered Note Composer */}
       {addingNote && (
-        <div className="space-y-3 rounded-[20px] bg-[var(--md-sys-color-surface-container-low)] p-4">
+        <div
+          id={noteFormId}
+          className="space-y-3 rounded-[20px] bg-[var(--md-sys-color-surface-container-low)] p-4"
+        >
           <div className="flex items-center gap-2 text-xs font-semibold text-[var(--md-sys-color-on-surface)]">
             <StickyNote className="size-4 text-[var(--md-sys-color-primary)]" />
             记一条零散素材

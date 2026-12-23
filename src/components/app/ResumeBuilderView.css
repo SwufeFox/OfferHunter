@@ -1,0 +1,14 @@
+/* @lazy-scope builder */
+/* Scoped Tailwind utilities for lazy-loaded ResumeBuilderView chunk (no Preflight) */
+@layer theme, base, components, utilities;
+@import "tailwindcss/theme.css" layer(theme);
+@import "tailwindcss/utilities.css" layer(utilities) source(none);
+
+@source "./ResumeBuilderView.tsx";
+@source "./ResumeEvidence.tsx";
+@source "./ResumePreviewFrame.tsx";
+@source "./DeferredMotionConfig.tsx";
+@source "../ui/AccessibleControls.tsx";
+@source "../ui/ElapsedTimer.tsx";
+@source "../ui/FormField.tsx";
+@source "../ui/TactileStepSlider.tsx";

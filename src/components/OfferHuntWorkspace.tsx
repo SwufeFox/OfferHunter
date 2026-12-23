@@ -16,7 +16,10 @@ import {
   Trash2,
   Undo2,
 } from "lucide-react";
-import { applyMaterialDynamicSeed } from "@/components/material/MaterialProvider";
+import {
+  applyMaterialDynamicSeed,
+  useMaterialElements,
+} from "@/components/material/MaterialProvider";
 import { DeferredMotionConfig } from "@/components/app/DeferredMotionConfig";
 import { ImportJdDrawer } from "@/components/app/ImportJdDrawer";
 import { ResumeEvidence } from "@/components/app/ResumeEvidence";
@@ -52,7 +55,7 @@ import {
   type StoreUpdater,
 } from "@/lib/store-mutations";
 import { trackEvent } from "@/lib/telemetry/client";
-import type { OfferHuntReport, ProgressStepEvent, RunSummary } from "@/lib/types";
+import type { ProgressStepEvent } from "@/lib/types";
 
 type CompanyScale = "all" | "startup" | "bigtech";
 type DetailTab = "resume" | "boss" | "email" | "playbook";
@@ -108,6 +111,16 @@ const STAGE_DISPLAY_ORDER: readonly OfferStage[] = [
   "greeted",
   "saved",
 ];
+
+export const HUNT_STOPPED_ANNOUNCEMENT = "已停止岗位搜索";
+
+export function formatHuntCompletionAnnouncement(discoveredCount: number): string {
+  const count = Number.isFinite(discoveredCount) ? Math.max(0, Math.floor(discoveredCount)) : 0;
+  if (count > 0) {
+    return `岗位搜索已完成，共发现 ${count} 个匹配机会`;
+  }
+  return "岗位搜索已完成，未找到匹配岗位";
+}
 
 export function sortOffersByOrderAndTime<T extends StoredOfferRecord>(list: readonly T[]): T[] {
   return [...list].sort((a, b) => {
@@ -345,6 +358,8 @@ interface OfferHuntWorkspaceProps {
   onDeleteOffer: (id: string) => Promise<void>;
 }
 
+const OFFER_HUNT_MATERIAL_ELEMENTS = ["md-ripple"] as const;
+
 export const OfferHuntWorkspace = memo(function OfferHuntWorkspace({
   active = true,
   store,
@@ -360,6 +375,7 @@ export const OfferHuntWorkspace = memo(function OfferHuntWorkspace({
   onUpdateOffer,
   onDeleteOffer,
 }: OfferHuntWorkspaceProps) {
+  useMaterialElements(OFFER_HUNT_MATERIAL_ELEMENTS);
   const isUltra = userTier === "ultra";
   const [running, setRunning] = useState(false);
   const [tailoringIds, setTailoringIds] = useState<string[]>([]);
@@ -457,9 +473,13 @@ export const OfferHuntWorkspace = memo(function OfferHuntWorkspace({
   );
 
   const handleStopHunt = useCallback(() => {
+    const hadActiveController = streams.has("hunt");
     streams.abort("hunt");
+    if (hadActiveController) {
+      announcePolite(HUNT_STOPPED_ANNOUNCEMENT);
+    }
     trackEvent("hunt_aborted");
-  }, [streams]);
+  }, [streams, announcePolite]);
 
   const handleToggleImportJd = useCallback(() => {
     setImportJdOpen((v) => !v);
@@ -476,8 +496,6 @@ export const OfferHuntWorkspace = memo(function OfferHuntWorkspace({
       try {
         await streamPostSse<
           Partial<StoreMutationResult> & {
-            report: OfferHuntReport | null;
-            summary: RunSummary;
             searchSessionId?: string;
           }
         >(
@@ -490,31 +508,36 @@ export const OfferHuntWorkspace = memo(function OfferHuntWorkspace({
             },
             onResult(data) {
               if (controller.signal.aborted) return;
+              let discoveredCount = 0;
               if (data.patch && typeof data.updatedAt === "number") {
                 const result: StoreMutationResult = {
                   patch: data.patch,
                   updatedAt: data.updatedAt,
                 };
                 onStoreUpdated((prev) => applyStoreMutation(prev, result));
-                const nextOffers =
-                  data.patch.action === "hunt_results" ? data.patch.offers : store.offers;
+                const upsertedOffers =
+                  data.patch.action === "hunt_results" ? data.patch.upsertedOffers : [];
+                discoveredCount = upsertedOffers.length;
+                const candidateOffers =
+                  upsertedOffers.length > 0 ? upsertedOffers : store.offers;
                 const nextSessionId =
                   data.searchSessionId ??
-                  nextOffers.find((o) => o.searchSessionId)?.searchSessionId ??
+                  candidateOffers.find((o) => o.searchSessionId)?.searchSessionId ??
                   null;
                 const sessionOffers = nextSessionId
-                  ? nextOffers.filter((o) => o.searchSessionId === nextSessionId)
-                  : nextOffers;
+                  ? candidateOffers.filter((o) => o.searchSessionId === nextSessionId)
+                  : candidateOffers;
                 const first =
                   sessionOffers.find((o) => !o.isAlternate) ??
                   sessionOffers[0] ??
-                  nextOffers[0];
+                  candidateOffers[0];
                 setSelectedOfferId(first?.id ?? null);
                 setDetailTab("resume");
                 if (first?.aestheticDna.primaryColor) {
                   applyMaterialDynamicSeed(first.aestheticDna.primaryColor);
                 }
               }
+              announcePolite(formatHuntCompletionAnnouncement(discoveredCount));
             },
             onError(msg) {
               if (controller.signal.aborted) return;
@@ -533,7 +556,7 @@ export const OfferHuntWorkspace = memo(function OfferHuntWorkspace({
         }
       }
     },
-    [hasData, running, onStoreUpdated, streams, store.offers],
+    [hasData, running, onStoreUpdated, streams, store.offers, announcePolite],
   );
 
   const handleSearchSubmit = useCallback(
@@ -1626,7 +1649,7 @@ export const OfferHuntWorkspace = memo(function OfferHuntWorkspace({
                               href={selectedOffer.sourceUrl}
                               target="_blank"
                               rel="noreferrer"
-                              aria-label={`打开 ${selectedOffer.company} ${selectedOffer.role} 投递页（在新窗口打开）`}
+                              aria-label={`打开投递页：${selectedOffer.company} ${selectedOffer.role}（在新窗口打开）`}
                               className="compact-target-tight shrink-0 rounded-md text-[var(--md-sys-color-primary)] hover:underline"
                             >
                               打开投递页 <span aria-hidden="true">↗</span>

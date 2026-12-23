@@ -53,7 +53,10 @@ export function StepStatusIndicator({
     ) : status === "done" ? (
       <CheckCircle2 aria-hidden="true" className="h-3.5 w-3.5 shrink-0 text-emerald-700" />
     ) : (
-      <Circle aria-hidden="true" className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+      <Circle
+        aria-hidden="true"
+        className="h-3.5 w-3.5 shrink-0 text-[var(--app-color-icon-muted)]"
+      />
     );
 
   return (

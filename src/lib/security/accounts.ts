@@ -39,6 +39,61 @@ export interface PublicAccount {
 }
 
 const ACCOUNTS_DIR = path.join(process.cwd(), ".offerhunt-data", "accounts");
+const ACCOUNT_CACHE_MAX_ENTRIES = 512;
+export const ACCOUNT_CACHE_TTL_MS = 30_000;
+
+interface AccountCacheEntry {
+  record: Readonly<AccountRecord>;
+  expiresAt: number;
+}
+
+export interface GetAccountOptions {
+  bypassCache?: boolean;
+}
+
+function getAccountCache(): Map<string, AccountCacheEntry> {
+  const holder = globalThis as typeof globalThis & {
+    __offerhuntAccountCache?: Map<string, AccountCacheEntry>;
+  };
+  return (holder.__offerhuntAccountCache ??= new Map());
+}
+
+function getCachedAccount(id: string, now = Date.now()): AccountRecord | null {
+  const cache = getAccountCache();
+  const entry = cache.get(id);
+  if (!entry) return null;
+  if (entry.expiresAt <= now) {
+    cache.delete(id);
+    return null;
+  }
+  return { ...entry.record };
+}
+
+function setCachedAccount(account: AccountRecord, now = Date.now()): void {
+  const cache = getAccountCache();
+  if (cache.has(account.id)) {
+    cache.delete(account.id);
+  } else if (cache.size >= ACCOUNT_CACHE_MAX_ENTRIES) {
+    for (const [key, entry] of cache) {
+      if (entry.expiresAt <= now) {
+        cache.delete(key);
+      }
+    }
+    while (cache.size >= ACCOUNT_CACHE_MAX_ENTRIES) {
+      const oldestKey = cache.keys().next().value;
+      if (!oldestKey) break;
+      cache.delete(oldestKey);
+    }
+  }
+  cache.set(account.id, {
+    record: Object.freeze({ ...account }),
+    expiresAt: now + ACCOUNT_CACHE_TTL_MS,
+  });
+}
+
+export function resetAccountCache(): void {
+  getAccountCache().clear();
+}
 
 export type AccountTokenPurpose = "oh_acct" | "oh_tier";
 
@@ -111,16 +166,43 @@ export async function getAccountByEmail(email: string): Promise<AccountRecord | 
   return readJsonFile<AccountRecord>(`by-email/${emailKey(email)}.json`);
 }
 
-export async function getAccountById(id: string): Promise<AccountRecord | null> {
+export async function getAccountById(
+  id: string,
+  options?: GetAccountOptions,
+): Promise<AccountRecord | null> {
   if (!/^[a-z0-9]{16,48}$/.test(id)) return null;
-  return readJsonFile<AccountRecord>(`by-id/${id}.json`);
+  const useCache = usesR2Storage();
+  const bypassCache = options?.bypassCache === true;
+  if (useCache && !bypassCache) {
+    const cached = getCachedAccount(id);
+    if (cached) return cached;
+  }
+  const record = await readJsonFile<AccountRecord>(`by-id/${id}.json`);
+  if (useCache) {
+    if (!record) {
+      getAccountCache().delete(id);
+    } else if (!bypassCache) {
+      setCachedAccount(record);
+    }
+  }
+  return record;
 }
 
 async function saveAccount(account: AccountRecord): Promise<void> {
-  await Promise.all([
-    writeJsonFile(`by-id/${account.id}.json`, account),
-    writeJsonFile(`by-email/${emailKey(account.email)}.json`, account),
-  ]);
+  try {
+    await Promise.all([
+      writeJsonFile(`by-id/${account.id}.json`, account),
+      writeJsonFile(`by-email/${emailKey(account.email)}.json`, account),
+    ]);
+  } catch (err) {
+    if (usesR2Storage()) {
+      getAccountCache().delete(account.id);
+    }
+    throw err;
+  }
+  if (usesR2Storage()) {
+    setCachedAccount(account);
+  }
 }
 
 export function toPublicAccount(account: AccountRecord): PublicAccount {
@@ -187,7 +269,7 @@ export async function updateAccountTier(
   accountId: string,
   tier: UserTier,
 ): Promise<AccountRecord | null> {
-  const account = await getAccountById(accountId);
+  const account = await getAccountById(accountId, { bypassCache: true });
   if (!account) return null;
   account.tier = tier;
   account.updatedAt = Date.now();

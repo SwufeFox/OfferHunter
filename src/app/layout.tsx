@@ -1,7 +1,6 @@
 import type { Metadata, Viewport } from "next";
 import { JetBrains_Mono, Newsreader, Roboto_Flex } from "next/font/google";
 import { MotionPreferenceProvider } from "@/components/app/MotionPreferenceProvider";
-import { MaterialProvider } from "@/components/material/MaterialProvider";
 import { LiveAnnouncerProvider } from "@/components/ui/LiveAnnouncer";
 import "./globals.css";
 
@@ -22,12 +21,14 @@ const newsreader = Newsreader({
   subsets: ["latin"],
   variable: "--font-editorial-serif",
   display: "swap",
+  preload: false,
 });
 
 const jetbrainsMono = JetBrains_Mono({
   subsets: ["latin"],
   variable: "--font-mono-code",
   display: "swap",
+  preload: false,
 });
 
 export const metadata: Metadata = {
@@ -55,11 +56,9 @@ export default function RootLayout({
       className={`${robotoFlex.variable} ${newsreader.variable} ${jetbrainsMono.variable} scroll-smooth`}
     >
       <body className="min-h-dvh antialiased">
-        <MaterialProvider>
-          <MotionPreferenceProvider>
-            <LiveAnnouncerProvider>{children}</LiveAnnouncerProvider>
-          </MotionPreferenceProvider>
-        </MaterialProvider>
+        <MotionPreferenceProvider>
+          <LiveAnnouncerProvider>{children}</LiveAnnouncerProvider>
+        </MotionPreferenceProvider>
       </body>
     </html>
   );

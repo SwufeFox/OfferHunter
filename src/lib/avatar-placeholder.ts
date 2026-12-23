@@ -57,11 +57,17 @@ function isSafeAvatarSrc(avatarUrl?: string | null): avatarUrl is string {
   );
 }
 
+const BLOB_REF_AVATAR_RE = /^offerhunt-blob:\/\/[a-f0-9]+$/i;
+
+function isBlobRefAvatar(avatarUrl?: string | null): boolean {
+  return typeof avatarUrl === "string" && BLOB_REF_AVATAR_RE.test(avatarUrl);
+}
+
 /**
- * Returns true if the supplied avatar URL is a valid image source or placeholder token.
+ * Returns true if the supplied avatar URL is a valid image source, externalized blob reference, or placeholder token.
  */
 export function hasAvatarSource(avatarUrl?: string | null): boolean {
-  return avatarUrl === AVATAR_PLACEHOLDER || isSafeAvatarSrc(avatarUrl);
+  return avatarUrl === AVATAR_PLACEHOLDER || isBlobRefAvatar(avatarUrl) || isSafeAvatarSrc(avatarUrl);
 }
 
 /**

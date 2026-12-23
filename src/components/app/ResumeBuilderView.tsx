@@ -35,6 +35,7 @@ import { DeferredMotionConfig } from "@/components/app/DeferredMotionConfig";
 import { useMotionPreference } from "@/components/app/MotionPreferenceProvider";
 import { ResumeEvidence } from "@/components/app/ResumeEvidence";
 import { ResumePreviewFrame } from "@/components/app/ResumePreviewFrame";
+import { useMaterialElements } from "@/components/material/MaterialProvider";
 import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
 import { ElapsedTimer } from "@/components/ui/ElapsedTimer";
 import { AccessibleInput, AccessibleTextarea, FormField } from "@/components/ui/FormField";
@@ -180,44 +181,44 @@ function renderOutlineLine(
 
   if (line.startsWith("# ") && !line.startsWith("##")) {
     return (
-      <h1
+      <h2
         key={idx}
         className={`text-2xl font-bold tracking-tight text-[var(--md-sys-color-on-surface)] ${t.headingClass}`}
       >
         {line.slice(2)}
-      </h1>
+      </h2>
     );
   }
 
   if (line.startsWith("## ")) {
     return (
-      <h2
+      <h3
         key={idx}
         style={{ color: t.accent, borderColor: t.accent }}
         className={`mt-5 border-b-2 pb-1 text-base font-bold ${t.headingClass}`}
       >
         {line.slice(3)}
-      </h2>
+      </h3>
     );
   }
 
   if (line.startsWith("### ")) {
     return (
-      <h3
+      <h4
         key={idx}
         style={{ borderLeftColor: t.accent }}
         className="mt-3.5 rounded-r-md border-l-[3px] bg-[var(--md-sys-color-surface-container-low)] px-2.5 py-1 text-[13px] font-semibold text-[var(--md-sys-color-on-surface)]"
       >
         {line.slice(4)}
-      </h3>
+      </h4>
     );
   }
 
   if (line.startsWith("#### ")) {
     return (
-      <h4 key={idx} style={{ color: t.accent }} className="mt-2.5 text-[13.5px] font-bold">
+      <h5 key={idx} style={{ color: t.accent }} className="mt-2.5 text-[13.5px] font-bold">
         {line.slice(5)}
-      </h4>
+      </h5>
     );
   }
 
@@ -1065,6 +1066,12 @@ interface ResumeBuilderViewProps {
   onFocusResumeConsumed?: () => void;
 }
 
+const RESUME_BUILDER_MATERIAL_ELEMENTS = [
+  "md-filled-button",
+  "md-filled-tonal-button",
+  "md-icon-button",
+] as const;
+
 export const ResumeBuilderView = memo(function ResumeBuilderView({
   store,
   onStoreUpdated,
@@ -1073,6 +1080,7 @@ export const ResumeBuilderView = memo(function ResumeBuilderView({
   focusResumeId,
   onFocusResumeConsumed,
 }: ResumeBuilderViewProps) {
+  useMaterialElements(RESUME_BUILDER_MATERIAL_ELEMENTS);
   const [activeBuildRole, setActiveBuildRole] = useState(
     () => store.profile.targetRoles[0] ?? "",
   );

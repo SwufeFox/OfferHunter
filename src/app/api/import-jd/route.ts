@@ -1,5 +1,10 @@
 import { NextResponse } from "next/server";
-import { combineAbortSignal, getLlmTurnTimeoutMs, isTimeoutError } from "@/lib/abort-signal";
+import {
+  combineAbortSignal,
+  createRouteAbortController,
+  getLlmTurnTimeoutMs,
+  isTimeoutError,
+} from "@/lib/abort-signal";
 import { AGENT_SKILLS } from "@/lib/agents/skills";
 import { buildLlmHeaders, forkOpenAIMessages } from "@/lib/llm-session";
 import { indexResumeSources, materialLimits } from "@/lib/resume-evidence";
@@ -65,32 +70,72 @@ ${AGENT_SKILLS.OFFERHUNTER_BOSS_GREETING}
 
 const WEBSITE_STYLING_TIMEOUT_MS = 10_000;
 
+function getWebsiteStylingTimeoutMs(): number {
+  const raw = process.env.WEBSITE_STYLING_TIMEOUT_MS?.trim();
+  if (!raw) return WEBSITE_STYLING_TIMEOUT_MS;
+  const parsed = Number(raw);
+  if (!Number.isFinite(parsed) || parsed <= 0) return WEBSITE_STYLING_TIMEOUT_MS;
+  return Math.floor(parsed);
+}
+
 function normalizeCompanyName(name: string): string {
   return name.trim().toLowerCase().replace(/\s+/g, "");
+}
+
+function normalizeComparableUrl(rawUrl: string): string {
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return "";
+  try {
+    const parsed = new URL(/^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`);
+    const protocol = parsed.protocol.toLowerCase();
+    const host = parsed.host.toLowerCase().replace(/^www\./, "");
+    const pathname = parsed.pathname.replace(/\/+$/, "") || "/";
+    return `${protocol}//${host}${pathname}${parsed.search}`;
+  } catch {
+    return trimmed.toLowerCase().replace(/\/+$/, "");
+  }
 }
 
 async function inspectWebsiteWithTimeout(
   url: string,
   signal?: AbortSignal,
-  timeoutMs = WEBSITE_STYLING_TIMEOUT_MS,
+  timeoutMs = getWebsiteStylingTimeoutMs(),
 ): Promise<{ dna: ReturnType<typeof neutralAesthetic>; customCss: string | null }> {
+  signal?.throwIfAborted();
   const fallback = () => ({
     dna: neutralAesthetic(url, "使用标准清爽排版"),
     customCss: null as string | null,
   });
-  let timer: ReturnType<typeof setTimeout> | undefined;
+  const combinedSignal = combineAbortSignal(timeoutMs, signal);
+  let onAbort: (() => void) | undefined;
   try {
     return await Promise.race([
-      inspectEmployerWebsiteWithCss(url, { generateCss: true, signal }).catch(fallback),
+      inspectEmployerWebsiteWithCss(url, { generateCss: true, signal: combinedSignal }).catch(
+        (err) => {
+          if (signal?.aborted) throw err;
+          return fallback();
+        },
+      ),
       new Promise<{ dna: ReturnType<typeof neutralAesthetic>; customCss: string | null }>(
-        (resolve) => {
-          timer = setTimeout(() => resolve(fallback()), timeoutMs);
+        (resolve, reject) => {
+          onAbort = () => {
+            if (signal?.aborted) {
+              reject(signal.reason ?? new DOMException("Aborted", "AbortError"));
+            } else {
+              resolve(fallback());
+            }
+          };
+          if (combinedSignal.aborted) {
+            onAbort();
+          } else {
+            combinedSignal.addEventListener("abort", onAbort, { once: true });
+          }
         },
       ),
     ]);
   } finally {
-    if (timer !== undefined) {
-      clearTimeout(timer);
+    if (onAbort) {
+      combinedSignal.removeEventListener("abort", onAbort);
     }
   }
 }
@@ -140,6 +185,7 @@ export async function POST(req: Request) {
     return buildRunSlotBusyResponse(access.workspaceCookie);
   }
 
+  const speculativeAbort = createRouteAbortController(req.signal);
   try {
   const validJdUrl = jdUrl && URL.canParse(jdUrl) ? jdUrl : "";
 
@@ -169,11 +215,21 @@ export async function POST(req: Request) {
       ]
     : textBlock;
 
-  // Speculatively resolve company website concurrently with the primary LLM call when companyHint or jdUrl is available
+  // Speculatively resolve company website and chain visual inspection concurrently with the primary LLM call
   const speculativeCompanyUrlPromise =
     companyHint || validJdUrl
       ? resolveCompanyWebsiteUrl(companyHint, validJdUrl || undefined).catch(() => "")
       : null;
+  const speculativeVisualPromise = speculativeCompanyUrlPromise
+    ? speculativeCompanyUrlPromise
+        .then((resolvedUrl) => {
+          if (!resolvedUrl || speculativeAbort.signal.aborted) {
+            return null;
+          }
+          return inspectWebsiteWithTimeout(resolvedUrl, speculativeAbort.signal);
+        })
+        .catch(() => null)
+    : null;
 
   const upstream = await fetch(`${baseUrl}/chat/completions`, {
     method: "POST",
@@ -189,6 +245,7 @@ export async function POST(req: Request) {
   });
 
   if (!upstream.ok) {
+    speculativeAbort.abort();
     return NextResponse.json(
       { error: `JD 解析定制失败（HTTP ${upstream.status}），请重试。` },
       { status: 502 },
@@ -206,6 +263,7 @@ export async function POST(req: Request) {
   const s = raw.indexOf("{");
   const e = raw.lastIndexOf("}");
   if (s < 0 || e <= s) {
+    speculativeAbort.abort();
     return NextResponse.json({ error: "未能从 JD 解析出有效定制方案，请补充更完整的 JD 文本或截图。" }, { status: 422 });
   }
 
@@ -232,17 +290,18 @@ export async function POST(req: Request) {
   try {
     parsed = JSON.parse(raw.slice(s, e + 1));
   } catch {
+    speculativeAbort.abort();
     return NextResponse.json({ error: "定制方案 JSON 解析失败，请重试。" }, { status: 422 });
   }
 
   const company = (parsed.company || companyHint || "目标公司").trim();
   const role = (parsed.role || body.roleHint || db.profile.targetRoles[0] || "目标岗位").trim();
 
-  // Auto-resolve company homepage (reusing speculative lookup when possible) & inspect website visual language under 10s cap
+  // Auto-resolve company homepage & reuse speculative visual inspection when URLs match; abort & run bounded fallback otherwise
+  const speculativeUrl = speculativeCompanyUrlPromise ? await speculativeCompanyUrlPromise : "";
   let candidateCompanyUrl = parsed.companyUrl && URL.canParse(parsed.companyUrl) ? parsed.companyUrl : "";
   if (!candidateCompanyUrl) {
     if (speculativeCompanyUrlPromise) {
-      const speculativeUrl = await speculativeCompanyUrlPromise;
       const hintMatches =
         Boolean(companyHint) && normalizeCompanyName(company) === normalizeCompanyName(companyHint);
       if (hintMatches) {
@@ -260,12 +319,26 @@ export async function POST(req: Request) {
     }
   }
 
-  const visualResult = candidateCompanyUrl
-    ? await inspectWebsiteWithTimeout(candidateCompanyUrl, req.signal)
-    : {
-        dna: neutralAesthetic(jdUrl || "", "未识别到公司官网，可手动输入官网 URL 读取视觉风格"),
-        customCss: null as string | null,
-      };
+  const normalizedCandidateUrl = normalizeComparableUrl(candidateCompanyUrl);
+  const normalizedSpeculativeUrl = normalizeComparableUrl(speculativeUrl);
+  const speculativeMatched =
+    Boolean(speculativeVisualPromise) &&
+    Boolean(normalizedCandidateUrl) &&
+    normalizedCandidateUrl === normalizedSpeculativeUrl;
+
+  let visualResult: { dna: ReturnType<typeof neutralAesthetic>; customCss: string | null };
+  if (speculativeMatched && speculativeVisualPromise) {
+    visualResult =
+      (await speculativeVisualPromise) ?? (await inspectWebsiteWithTimeout(candidateCompanyUrl, req.signal));
+  } else {
+    speculativeAbort.abort();
+    visualResult = candidateCompanyUrl
+      ? await inspectWebsiteWithTimeout(candidateCompanyUrl, req.signal)
+      : {
+          dna: neutralAesthetic(jdUrl || "", "未识别到公司官网，可手动输入官网 URL 读取视觉风格"),
+          customCss: null as string | null,
+        };
+  }
 
   const header = {
     name: db.profile.name || "候选人",
@@ -365,6 +438,7 @@ export async function POST(req: Request) {
     { offerId },
   );
   } catch (err) {
+    speculativeAbort.abort();
     if (req.signal.aborted) {
       return new Response(null, { status: 499 });
     }
@@ -373,6 +447,7 @@ export async function POST(req: Request) {
     }
     throw err;
   } finally {
+    speculativeAbort.cleanup();
     releaseRunSlot();
   }
 }

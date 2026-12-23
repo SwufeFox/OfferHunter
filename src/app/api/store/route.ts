@@ -8,12 +8,17 @@ import { buildResumeDocumentHtml } from "@/lib/resume-html";
 import { createSampleDatabase } from "@/lib/sample-profile";
 import { guardApiRequest } from "@/lib/security/access";
 import {
+  areMediaValuesEqual,
   buildAvatarMediaUrl,
   deleteStore,
+  getStoreMedia,
+  getStoreOffer,
+  getStoreResume,
   getStoreSnapshot,
   projectClientOffer,
   projectClientProfile,
   projectClientResume,
+  resolveWorkspaceBlob,
   updateStore,
   writeStore,
   type GeneratedResumeRecord,
@@ -94,24 +99,26 @@ export async function GET(request: Request) {
     const id = url.searchParams.get("id")?.trim();
 
     if (media) {
-      const snapshot = await getStoreSnapshot(guard.workspaceId);
       if (media === "avatar") {
-        return mediaResponse(snapshot.db.profile.avatarUrl, {
+        const avatarDataUrl = await getStoreMedia(guard.workspaceId, { kind: "avatar" });
+        return mediaResponse(avatarDataUrl, {
           request,
           workspaceCookie: guard.workspaceCookie,
         });
       }
       if (media === "material" && id) {
-        const material = snapshot.db.materials.find((m) => m.id === id);
-        const resolved = resolveMaterialImageUrl(material?.dataUrl, snapshot.db.profile.avatarUrl);
-        return mediaResponse(resolved, {
+        const materialDataUrl = await getStoreMedia(guard.workspaceId, { kind: "material", id });
+        return mediaResponse(materialDataUrl, {
           request,
           workspaceCookie: guard.workspaceCookie,
         });
       }
       if (media === "offer-thumbnail" && id) {
-        const offer = snapshot.db.offers.find((o) => o.id === id);
-        return mediaResponse(offer?.aestheticDna.website?.thumbnail, {
+        const thumbnailDataUrl = await getStoreMedia(guard.workspaceId, {
+          kind: "offer-thumbnail",
+          id,
+        });
+        return mediaResponse(thumbnailDataUrl, {
           request,
           workspaceCookie: guard.workspaceCookie,
         });
@@ -126,8 +133,7 @@ export async function GET(request: Request) {
     const field = url.searchParams.get("field")?.trim();
 
     if (resumeId) {
-      const snapshot = await getStoreSnapshot(guard.workspaceId);
-      const resume = snapshot.db.generatedResumes.find((r) => r.id === resumeId);
+      const resume = await getStoreResume(guard.workspaceId, resumeId);
       if (!resume) {
         return NextResponse.json(
           { error: "未找到对应的简历版本。" },
@@ -148,8 +154,7 @@ export async function GET(request: Request) {
 
     const offerId = url.searchParams.get("offerId")?.trim();
     if (offerId) {
-      const snapshot = await getStoreSnapshot(guard.workspaceId);
-      const offer = snapshot.db.offers.find((o) => o.id === offerId);
+      const offer = await getStoreOffer(guard.workspaceId, offerId);
       if (!offer) {
         return NextResponse.json(
           { error: "未找到对应的岗位记录。" },
@@ -292,6 +297,29 @@ export async function POST(req: Request) {
         );
       }
     }
+    let preValidatedMaterialRef: string | undefined;
+    if (hasMaterialId) {
+      const snapshot = await getStoreSnapshot(wid);
+      const mat = snapshot.db.materials.find((m) => m.id === body.materialId);
+      const rawRef = resolveMaterialImageUrl(mat?.dataUrl, snapshot.db.profile.avatarUrl);
+      if (rawRef) {
+        const resolvedDataUrl = await resolveWorkspaceBlob(wid, rawRef);
+        const validation = validateRasterAvatarDataUrl(resolvedDataUrl);
+        if (!validation.ok) {
+          return NextResponse.json(
+            {
+              error:
+                validation.reason === "too_large"
+                  ? "头像图片过大，请使用不超过 5 MB 的 PNG、JPEG、WebP 或 GIF 图片。"
+                  : "头像仅支持 PNG、JPEG、WebP 或 GIF 格式的 Base64 图片。",
+            },
+            { status: validation.reason === "too_large" ? 413 : 400 },
+          );
+        }
+        preValidatedMaterialRef = rawRef;
+      }
+    }
+
     let matchedMaterialId: string | undefined;
     let cleared = true;
     let validationError: { status: 400 | 413; error: string } | null = null;
@@ -303,24 +331,26 @@ export async function POST(req: Request) {
         const mat = draft.materials.find((m) => m.id === body.materialId);
         const resolved = resolveMaterialImageUrl(mat?.dataUrl, prevAvatar);
         if (resolved) {
-          const validation = validateRasterAvatarDataUrl(resolved);
-          if (!validation.ok) {
-            validationError = {
-              status: validation.reason === "too_large" ? 413 : 400,
-              error:
-                validation.reason === "too_large"
-                  ? "头像图片过大，请使用不超过 5 MB 的 PNG、JPEG、WebP 或 GIF 图片。"
-                  : "头像仅支持 PNG、JPEG、WebP 或 GIF 格式的 Base64 图片。",
-            };
-            return;
+          if (resolved !== preValidatedMaterialRef) {
+            const validation = validateRasterAvatarDataUrl(resolved);
+            if (!validation.ok) {
+              validationError = {
+                status: validation.reason === "too_large" ? 413 : 400,
+                error:
+                  validation.reason === "too_large"
+                    ? "头像图片过大，请使用不超过 5 MB 的 PNG、JPEG、WebP 或 GIF 图片。"
+                    : "头像仅支持 PNG、JPEG、WebP 或 GIF 格式的 Base64 图片。",
+              };
+              return;
+            }
           }
           nextAvatar = resolved;
           matchedMaterialId = mat?.id;
         }
       } else if (typeof body.avatarUrl === "string" && body.avatarUrl.length > 0) {
         nextAvatar = body.avatarUrl;
-        const matched = draft.materials.find(
-          (m) => resolveMaterialImageUrl(m.dataUrl, prevAvatar) === nextAvatar,
+        const matched = draft.materials.find((m) =>
+          areMediaValuesEqual(resolveMaterialImageUrl(m.dataUrl, prevAvatar), nextAvatar),
         );
         if (matched) matchedMaterialId = matched.id;
       }

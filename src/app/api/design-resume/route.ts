@@ -13,7 +13,7 @@ import { acquireRunSlot, buildRunSlotBusyResponse } from "@/lib/security/rate-li
 import { recordBetaTokenUsage, type LlmUsagePayload } from "@/lib/security/beta-budget";
 import { hydrateAvatarHtml } from "@/lib/avatar-placeholder";
 import { buildResumeDocumentHtml, sanitizeResumeCss } from "@/lib/resume-html";
-import { projectClientResume, readStore, updateStore } from "@/lib/storage/db";
+import { projectClientResume, readStore, resolveWorkspaceBlob, updateStore } from "@/lib/storage/db";
 import { patchResponse } from "@/lib/storage/store-http";
 import { recordTelemetryEvent } from "@/lib/telemetry/events";
 import { captureWebsite, renderResumeForVisualCheck } from "@/lib/tools/website-capture";
@@ -332,13 +332,14 @@ export async function POST(req: Request) {
         // inspect DOM layout + screenshot with Vision model, and auto-fix any broken layout.
         if (isWebsiteCaptureSupported() && !routeAbort.signal.aborted) {
           send("trace", { stage: "正在渲染 A4 成品并视觉质检…" });
+          const resolvedAvatarUrl = await resolveWorkspaceBlob(wid, db.profile.avatarUrl);
           const candidateHtml = hydrateAvatarHtml(
             buildResumeDocumentHtml(targetResume.markdown, {
               title: `${targetResume.targetRole} - 定制简历`,
-              avatarUrl: db.profile.avatarUrl,
+              avatarUrl: resolvedAvatarUrl,
               customCss: cleanCss,
             }),
-            db.profile.avatarUrl,
+            resolvedAvatarUrl,
           );
           const check = await renderResumeForVisualCheck(candidateHtml, routeAbort.signal);
           if (check && !routeAbort.signal.aborted) {

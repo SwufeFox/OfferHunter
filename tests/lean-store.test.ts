@@ -507,21 +507,115 @@ describe("Conditional caching ETag matching and scoped mutations", () => {
     assert.equal(afterSaveMd.counts?.offers, 10);
     assert.equal(afterSaveMd.generatedResumes[0]?.markdown, "# Updated Resume");
 
-    // Hunt results updates offers and counts.offers
+    // Hunt results merges incrementally and preserves accurate unhydrated counts.offers
     const newOffer = projectClientOffer(makeOffer("offer-new", "<p>Hi</p>"));
     const afterHunt = applyStoreMutation(afterSaveMd, {
-      patch: { action: "hunt_results", offers: [newOffer], latestPlaybook: null },
+      patch: {
+        action: "hunt_results",
+        upsertedOffers: [newOffer],
+        totalOffersCount: 11,
+        latestPlaybook: null,
+      },
       updatedAt: 5003,
     });
     assert.equal(afterHunt.offers.length, 1);
-    assert.equal(afterHunt.counts?.offers, 1);
+    assert.equal(afterHunt.counts?.offers, 11);
 
-    // Deleting the offer decrements counts.offers to 0
+    // Deleting the offer decrements counts.offers to 10
     const afterDelete = applyStoreMutation(afterHunt, {
       patch: { action: "delete_offer", id: "offer-new" },
       updatedAt: 5004,
     });
     assert.equal(afterDelete.offers.length, 0);
-    assert.equal(afterDelete.counts?.offers, 0);
+    assert.equal(afterDelete.counts?.offers, 10);
+  });
+
+  it("applyStoreMutation merges incremental hunt_results in server order, updates duplicates in place, and handles empty deltas", () => {
+    const old1 = projectClientOffer(makeOffer("offer-old-1", "<p>Old 1</p>"), { includeBody: true });
+    const old2 = projectClientOffer(makeOffer("offer-old-2", "<p>Old 2</p>"), { includeBody: false });
+    const old3 = projectClientOffer(makeOffer("offer-old-3", "<p>Old 3</p>"), { includeBody: false });
+    const normalized = normalizeStore(makeBaseDb());
+    const boot = projectBootstrapStore(normalized);
+    const hydrated: ClientOfferHuntDatabase = {
+      profile: boot.profile,
+      materials: boot.materials,
+      dialog: boot.dialog,
+      generatedResumes: [],
+      offers: [old1, old2, old3],
+      latestPlaybook: null,
+      counts: { offers: 3, generatedResumes: 0 },
+    };
+
+    const newA = projectClientOffer(makeOffer("offer-new-a", "<p>New A</p>"), { includeBody: true });
+    const newB = projectClientOffer(makeOffer("offer-new-b", "<p>New B</p>"), { includeBody: false });
+    const updatedOld2 = projectClientOffer(
+      { ...makeOffer("offer-old-2", "<p>Updated Old 2</p>"), matchScore: 98, updatedAt: 6000 },
+      { includeBody: false },
+    );
+    const playbook = {
+      strategySummary: "Focus on S-tier AI roles",
+      dailyCadence: [],
+      channelTactics: [],
+      followUpRules: ["Follow up in 3 days"],
+      csvHeaders: [],
+      csvRows: [],
+    };
+
+    const afterMerge = applyStoreMutation(hydrated, {
+      patch: {
+        action: "hunt_results",
+        upsertedOffers: [newA, newB, updatedOld2],
+        totalOffersCount: 5,
+        latestPlaybook: playbook,
+      },
+      updatedAt: 6000,
+    });
+
+    // Newly added offers are prepended in server order; existing offer is updated in place
+    assert.deepEqual(
+      afterMerge.offers.map((o) => o.id),
+      ["offer-new-a", "offer-new-b", "offer-old-1", "offer-old-2", "offer-old-3"],
+    );
+    assert.equal(afterMerge.offers[3]?.matchScore, 98);
+    assert.equal(afterMerge.offers[3]?.updatedAt, 6000);
+    assert.equal(afterMerge.counts?.offers, 5);
+    assert.deepEqual(afterMerge.latestPlaybook, playbook);
+
+    // Duplicate-only hunt sends empty upsertedOffers and preserves existing offers intact
+    const afterDuplicateOnly = applyStoreMutation(afterMerge, {
+      patch: {
+        action: "hunt_results",
+        upsertedOffers: [],
+        totalOffersCount: 5,
+        latestPlaybook: playbook,
+      },
+      updatedAt: 6001,
+    });
+    assert.deepEqual(
+      afterDuplicateOnly.offers.map((o) => o.id),
+      ["offer-new-a", "offer-new-b", "offer-old-1", "offer-old-2", "offer-old-3"],
+    );
+    assert.equal(afterDuplicateOnly.counts?.offers, 5);
+
+    // Unhydrated store with 50 historical offers receives 2 new offers -> counts.offers === 52
+    const unhydrated: ClientOfferHuntDatabase = {
+      ...hydrated,
+      offers: [],
+      counts: { offers: 50, generatedResumes: 0 },
+    };
+    const afterUnhydrated = applyStoreMutation(unhydrated, {
+      patch: {
+        action: "hunt_results",
+        upsertedOffers: [newA, newB],
+        totalOffersCount: 52,
+        latestPlaybook: playbook,
+      },
+      updatedAt: 6002,
+    });
+    assert.deepEqual(
+      afterUnhydrated.offers.map((o) => o.id),
+      ["offer-new-a", "offer-new-b"],
+    );
+    assert.equal(afterUnhydrated.counts?.offers, 52);
   });
 });

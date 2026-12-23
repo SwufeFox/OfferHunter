@@ -34,6 +34,24 @@ function normalizeOfferUrl(url: string): string {
   return url.trim().replace(/#\d+$/, "").replace(/\/+$/, "").toLowerCase();
 }
 
+function pickLeadOfferId(
+  offers: readonly { id: string; isAlternate?: boolean; searchSessionId?: string }[],
+  searchSessionId?: string,
+): string | undefined {
+  const sessionId =
+    searchSessionId ??
+    offers.find((o) => o.searchSessionId)?.searchSessionId ??
+    null;
+  const sessionOffers = sessionId
+    ? offers.filter((o) => o.searchSessionId === sessionId)
+    : offers;
+  return (
+    sessionOffers.find((o) => !o.isAlternate) ??
+    sessionOffers[0] ??
+    offers[0]
+  )?.id;
+}
+
 export const runtime = "nodejs";
 export const maxDuration = 180;
 
@@ -199,7 +217,6 @@ export async function POST(req: Request) {
 
           // Primary: ChatGPT-style search paradigm (LLM plans queries -> DeepSeek Search -> divide-and-conquer LLM pick & extract, zero regexes)
           let picked: Array<{ raw: RawWebOffer; matchScore: number; gap: string; isAlternate?: boolean }> = [];
-          let usedQueries: string[] = [searchQuery];
 
           if (process.env.DEEPSEEK_API_KEY?.trim()) {
             const cgResult = await runChatGptStyleJobSearch({
@@ -224,7 +241,6 @@ export async function POST(req: Request) {
                 } satisfies ProgressStepEvent);
               },
             });
-            if (cgResult.queries.length > 0) usedQueries = cgResult.queries;
             picked = cgResult.picked;
           }
 
@@ -300,7 +316,9 @@ export async function POST(req: Request) {
           });
 
           if (routeAbort.signal.aborted) return;
+          let touchedOfferIds = new Set<string>();
           const updatedDb = await updateStore(wid, (draft) => {
+            const nextTouchedIds = new Set<string>();
             const freshOffers = discovered
               .filter((offer) => {
                 const normUrl = offer.sourceUrl ? normalizeOfferUrl(offer.sourceUrl) : "";
@@ -315,18 +333,28 @@ export async function POST(req: Request) {
                   return false;
                 });
               })
-              .map((offer) => ({
-                ...offer,
-                packageReady: false,
-                stage: "saved" as const,
-                notes: "",
-                savedAt: now,
-                updatedAt: now,
-                huntQuery: searchQuery,
-                searchSessionId: huntSalt,
-              }));
+              .map((offer) => {
+                nextTouchedIds.add(offer.id);
+                return {
+                  ...offer,
+                  packageReady: false,
+                  stage: "saved" as const,
+                  notes: "",
+                  savedAt: now,
+                  updatedAt: now,
+                  huntQuery: searchQuery,
+                  searchSessionId: huntSalt,
+                };
+              });
             draft.offers = [...freshOffers, ...draft.offers];
+            touchedOfferIds = nextTouchedIds;
           });
+
+          const touchedOffers = updatedDb.offers.filter((o) => touchedOfferIds.has(o.id));
+          const leadOfferId = pickLeadOfferId(touchedOffers, huntSalt);
+          const upsertedOffers = touchedOffers.map((o) =>
+            projectClientOffer(o, { includeBody: o.id === leadOfferId }),
+          );
 
           const summary: RunSummary = { turns: 1, durationMs: Date.now() - startedAt };
           send("trace", {
@@ -338,28 +366,10 @@ export async function POST(req: Request) {
           } satisfies ProgressStepEvent);
 
           send("result", {
-            report: {
-              candidateSummary: {
-                coreStrengths: currentDb.profile.skills.slice(0, 5),
-                targetRoles: currentDb.profile.targetRoles,
-                searchQueriesUsed: usedQueries,
-              },
-              discoveredOffers: discovered,
-              batchPlaybook: currentDb.latestPlaybook ?? {
-                strategySummary: "已发现匹配机会，请从左侧逐家点选并生成定制简历与打招呼话术。",
-                dailyCadence: [],
-                channelTactics: [],
-                followUpRules: [],
-                csvHeaders: [],
-                csvRows: [],
-              },
-            },
-            summary,
             patch: {
               action: "hunt_results",
-              offers: updatedDb.offers.map((o, idx) =>
-                projectClientOffer(o, { includeBody: idx === 0 }),
-              ),
+              upsertedOffers,
+              totalOffersCount: updatedDb.offers.length,
               latestPlaybook: updatedDb.latestPlaybook,
             },
             updatedAt: updatedDb.profile.updatedAt,
@@ -450,7 +460,9 @@ export async function POST(req: Request) {
         const packages = report.discoveredOffers.map((offer) => ({
           ...offer, evidence: sources.snapshot(offer.tailoredResume.markdown),
         }));
+        let touchedOfferIds = new Set<string>();
         const updatedDb = await updateStore(wid, (draft) => {
+          const nextTouchedIds = new Set<string>();
           for (const offer of packages) {
             const stableKey = `${offer.company.toLowerCase()}::${offer.role.toLowerCase()}`;
             const existingIdx = draft.offers.findIndex(
@@ -459,6 +471,7 @@ export async function POST(req: Request) {
             );
             if (existingIdx >= 0) {
               const prev = draft.offers[existingIdx]!;
+              nextTouchedIds.add(prev.id);
               draft.offers[existingIdx] = {
                 ...offer,
                 id: prev.id,
@@ -470,9 +483,11 @@ export async function POST(req: Request) {
                 huntQuery: searchQuery,
               };
             } else {
+              const newId = `off-${now}-${Math.random().toString(36).slice(2, 6)}`;
+              nextTouchedIds.add(newId);
               draft.offers.unshift({
                 ...offer,
-                id: `off-${now}-${Math.random().toString(36).slice(2, 6)}`,
+                id: newId,
                 packageReady: true,
                 stage: "saved",
                 notes: "",
@@ -483,7 +498,14 @@ export async function POST(req: Request) {
             }
           }
           draft.latestPlaybook = report.batchPlaybook;
+          touchedOfferIds = nextTouchedIds;
         });
+
+        const touchedOffers = updatedDb.offers.filter((o) => touchedOfferIds.has(o.id));
+        const leadOfferId = pickLeadOfferId(touchedOffers);
+        const upsertedOffers = touchedOffers.map((o) =>
+          projectClientOffer(o, { includeBody: o.id === leadOfferId }),
+        );
 
         const summary: RunSummary = {
           turns: result.turns,
@@ -499,13 +521,10 @@ export async function POST(req: Request) {
         } satisfies ProgressStepEvent);
 
         send("result", {
-          report,
-          summary,
           patch: {
             action: "hunt_results",
-            offers: updatedDb.offers.map((o, idx) =>
-              projectClientOffer(o, { includeBody: idx === 0 }),
-            ),
+            upsertedOffers,
+            totalOffersCount: updatedDb.offers.length,
             latestPlaybook: updatedDb.latestPlaybook,
           },
           updatedAt: updatedDb.profile.updatedAt,
