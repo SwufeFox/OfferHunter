@@ -305,6 +305,7 @@ export function AccountTierModal({
         role="dialog"
         hasDescription
         busy={busy}
+        cssScope="account-modal"
         backdropClassName="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-3 backdrop-blur-[3px] sm:p-5"
         panelClassName="max-h-[90dvh] w-full max-w-3xl overflow-y-auto rounded-[28px] border border-[var(--md-sys-color-outline-variant)]/80 bg-[var(--md-sys-color-surface)] p-5 shadow-2xl sm:p-7"
       >

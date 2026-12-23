@@ -442,6 +442,7 @@ export interface AccessibleDialogProps {
   fallbackFocusRef?: RefObject<HTMLElement | null>;
   backdropClassName?: string;
   panelClassName?: string;
+  cssScope?: string;
   children: ReactNode | ((ids: AccessibleDialogIds) => ReactNode);
 }
 
@@ -457,6 +458,7 @@ export function AccessibleDialog({
   fallbackFocusRef,
   backdropClassName = "fixed inset-0 z-50 flex items-center justify-center bg-black/35 p-4",
   panelClassName = "w-full max-w-md rounded-[24px] bg-white p-6 shadow-xl",
+  cssScope,
   children,
 }: AccessibleDialogProps) {
   const titleId = useId();
@@ -509,7 +511,7 @@ export function AccessibleDialog({
       : children;
 
   return createPortal(
-    <div ref={portalHostRef} data-accessible-dialog-root="">
+    <div ref={portalHostRef} data-accessible-dialog-root="" data-css-scope={cssScope}>
       {open && (
         <div
           className={`dialog-backdrop-enter ${backdropClassName}`}

@@ -99,7 +99,7 @@ export function TierUpgradeCeremony({
   if (!mounted) return null;
 
   return createPortal(
-    <div ref={portalHostRef} data-accessible-dialog-root="">
+    <div ref={portalHostRef} data-accessible-dialog-root="" data-css-scope="account-modal">
       <AnimatePresence>
         {tier && copy && (
           <motion.div

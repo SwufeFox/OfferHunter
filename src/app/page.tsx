@@ -31,10 +31,16 @@ function ViewLoadingFallback({ label }: { label: string }) {
 }
 
 const loadResumeBuilderView = () =>
-  import("@/components/app/ResumeBuilderView").then((m) => m.ResumeBuilderView);
+  Promise.all([
+    import("@/components/app/ResumeBuilderView"),
+    import("@/components/app/ResumeBuilderView.css"),
+  ]).then(([m]) => m.ResumeBuilderView);
 
 const loadOfferHuntWorkspace = () =>
-  import("@/components/OfferHuntWorkspace").then((m) => m.OfferHuntWorkspace);
+  Promise.all([
+    import("@/components/OfferHuntWorkspace"),
+    import("@/components/OfferHuntWorkspace.css"),
+  ]).then(([m]) => m.OfferHuntWorkspace);
 
 const ResumeBuilderView = dynamic(loadResumeBuilderView, {
   loading: () => <ViewLoadingFallback label="正在加载简历工作台" />,
@@ -45,12 +51,20 @@ const OfferHuntWorkspace = dynamic(loadOfferHuntWorkspace, {
 });
 
 const AccountTierModal = dynamic(
-  () => import("@/components/app/AccountTierModal").then((m) => m.AccountTierModal),
+  () =>
+    Promise.all([
+      import("@/components/app/AccountTierModal"),
+      import("@/components/app/AccountTierModal.css"),
+    ]).then(([m]) => m.AccountTierModal),
   { loading: () => null },
 );
 
 const InviteGateModal = dynamic(
-  () => import("@/components/app/InviteGateModal").then((m) => m.InviteGateModal),
+  () =>
+    Promise.all([
+      import("@/components/app/InviteGateModal"),
+      import("@/components/app/InviteGateModal.css"),
+    ]).then(([m]) => m.InviteGateModal),
   {
     loading: () => (
       <main role="status" className="flex h-dvh items-center justify-center">
@@ -468,12 +482,14 @@ export default function OfferHuntApp() {
 
   if (authRequired) {
     return (
-      <InviteGateModal
-        onUnlocked={() => {
-          setAuthRequired(false);
-          void bootstrap();
-        }}
-      />
+      <div data-css-scope="invite-gate">
+        <InviteGateModal
+          onUnlocked={() => {
+            setAuthRequired(false);
+            void bootstrap();
+          }}
+        />
+      </div>
     );
   }
 
@@ -571,7 +587,7 @@ export default function OfferHuntApp() {
 
                 <div {...tabPanelProps(1)} className={`${tabPanelProps(1).className} pb-6`}>
                   {mountedViews.builder && (
-                    <div className="mx-auto max-w-7xl">
+                    <div data-css-scope="builder" className="mx-auto max-w-7xl">
                       {scopeStatus.resumes === "loaded" ? (
                         <ResumeBuilderView
                           store={store}
@@ -597,7 +613,7 @@ export default function OfferHuntApp() {
 
                 <div {...tabPanelProps(2)} className={`${tabPanelProps(2).className} pb-6`}>
                   {mountedViews.radar && (
-                    <div className="mx-auto max-w-7xl">
+                    <div data-css-scope="radar" className="mx-auto max-w-7xl">
                       {scopeStatus.offers === "loaded" ? (
                         <OfferHuntWorkspace
                           active={view === "radar"}

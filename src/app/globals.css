@@ -1,4 +1,28 @@
-@import "tailwindcss";
+@import "tailwindcss" source(none);
+
+/* Scope root Tailwind scanning strictly to active initial-route files */
+@source "./layout.tsx";
+@source "./page.tsx";
+@source "./error.tsx";
+@source "./not-found.tsx";
+@source "../components/app/AppHeaderIslands.tsx";
+@source "../components/app/FeedbackAndPrivacyBar.tsx";
+@source "../components/app/MaterialVaultPanel.tsx";
+@source "../components/app/MotionPreferenceProvider.tsx";
+@source "../components/app/ProfileMentorView.tsx";
+@source "../components/app/TierBadgeButton.tsx";
+@source "../components/material/MaterialProvider.tsx";
+@source "../components/ui/AccessibleControls.tsx";
+@source "../components/ui/AccessibleDialog.tsx";
+@source "../components/ui/ConfirmDialog.tsx";
+@source "../components/ui/DynamicNavIcons.tsx";
+@source "../components/ui/ElapsedTimer.tsx";
+@source "../components/ui/FormField.tsx";
+@source "../components/ui/GeminiSpark.tsx";
+@source "../components/ui/LiveAnnouncer.tsx";
+@source "../components/ui/StepStatusIndicator.tsx";
+@source "../components/ui/Tabs.tsx";
+@source "../components/ui/TactileStepSlider.tsx";
 
 :root {
   /* Crisp Tailwind radius scale */
@@ -508,7 +532,8 @@ nav[aria-label="求职工作台"] button {
     box-shadow 120ms ease-out;
 }
 
-@media (prefers-reduced-motion: reduce) {
+/* Consolidated reduced-motion rules: respect both OS preference and explicit user toggle */
+:where(
   .gemini-spark-box:focus-within,
   .gemini-spark-box[data-active="true"],
   .tier-ultra-ring,
@@ -534,40 +559,17 @@ nav[aria-label="求职工作台"] button {
   .animate-spin,
   .animate-pulse,
   .animate-bounce,
-  .animate-ping {
+  .animate-ping
+) {
+  @media (prefers-reduced-motion: reduce) {
+    animation: none !important;
+    transition: none !important;
+  }
+
+  :root[data-reduce-motion="true"] & {
     animation: none;
     transition: none;
   }
-}
-
-:root[data-reduce-motion="true"] .gemini-spark-box:focus-within,
-:root[data-reduce-motion="true"] .gemini-spark-box[data-active="true"],
-:root[data-reduce-motion="true"] .tier-ultra-ring,
-:root[data-reduce-motion="true"] .tier-ultra-ring.tier-badge-enter,
-:root[data-reduce-motion="true"] .tier-badge-enter,
-:root[data-reduce-motion="true"] .logo-spark-spin,
-:root[data-reduce-motion="true"] .lucky-charm-toast,
-:root[data-reduce-motion="true"] .nav-pill-active,
-:root[data-reduce-motion="true"] .tab-panel-transition,
-:root[data-reduce-motion="true"] .nav-icon-svg,
-:root[data-reduce-motion="true"] .nav-icon-part,
-:root[data-reduce-motion="true"] .nav-icon-fill,
-:root[data-reduce-motion="true"] .nav-icon-opacity,
-:root[data-reduce-motion="true"] .nav-icon-doc-line-1,
-:root[data-reduce-motion="true"] .nav-icon-doc-line-2,
-:root[data-reduce-motion="true"] .nav-icon-briefcase-wiggle,
-:root[data-reduce-motion="true"] .dialog-backdrop-enter,
-:root[data-reduce-motion="true"] .dialog-panel-enter,
-:root[data-reduce-motion="true"] .slider-label-enter,
-:root[data-reduce-motion="true"] .slider-fill-transition,
-:root[data-reduce-motion="true"] .slider-stardust-twinkle,
-:root[data-reduce-motion="true"] .slider-thumb-transition,
-:root[data-reduce-motion="true"] .animate-spin,
-:root[data-reduce-motion="true"] .animate-pulse,
-:root[data-reduce-motion="true"] .animate-bounce,
-:root[data-reduce-motion="true"] .animate-ping {
-  animation: none;
-  transition: none;
 }
 
 * {

@@ -60,6 +60,22 @@ const jsTotalGz = jsEntries.reduce((sum, item) => sum + item.gzBytes, 0);
 
 const pageChunk = jsEntries.find((item) => item.file.includes("/app/page-"));
 
+const INITIAL_CSS_BUDGET_BYTES = 80 * 1024;
+
+// List async CSS chunks emitted under .next/static/css that are not in the initial / set
+const cssDir = path.join(nextDir, "static", "css");
+const asyncCssEntries = [];
+if (fs.existsSync(cssDir)) {
+  for (const name of fs.readdirSync(cssDir)) {
+    if (!name.endsWith(".css")) continue;
+    const relPath = `static/css/${name}`;
+    if (!initialSet.has(relPath)) {
+      asyncCssEntries.push(measureFile(relPath));
+    }
+  }
+}
+asyncCssEntries.sort((a, b) => b.rawBytes - a.rawBytes);
+
 // List async JS chunks emitted under .next/static/chunks that are not in the initial / set
 const chunksDir = path.join(nextDir, "static", "chunks");
 const asyncJsEntries = [];
@@ -79,7 +95,17 @@ console.log("\nInitial CSS chunks:");
 for (const entry of cssEntries) {
   console.log(`  - ${entry.file}: ${formatKb(entry.rawBytes)} raw (${formatKb(entry.gzBytes)} gzip)`);
 }
-console.log(`Initial CSS total: ${formatKb(cssTotalRaw)} raw (${formatKb(cssTotalGz)} gzip)`);
+const cssBudgetExceeded = cssTotalRaw > INITIAL_CSS_BUDGET_BYTES;
+console.log(
+  `Initial CSS total: ${formatKb(cssTotalRaw)} raw (${formatKb(cssTotalGz)} gzip) — budget ${formatKb(INITIAL_CSS_BUDGET_BYTES)} raw [${cssBudgetExceeded ? "FAIL" : "PASS"}]`,
+);
+
+if (asyncCssEntries.length > 0) {
+  console.log(`\nDeferred / async CSS chunks (${asyncCssEntries.length} total):`);
+  for (const entry of asyncCssEntries) {
+    console.log(`  - ${entry.file}: ${formatKb(entry.rawBytes)} raw (${formatKb(entry.gzBytes)} gzip)`);
+  }
+}
 
 console.log("\nInitial JS chunks:");
 for (const entry of jsEntries) {
@@ -96,4 +122,11 @@ if (pageChunk) {
 console.log(`\nDeferred / async JS chunks (${asyncJsEntries.length} total, top 10 by raw size):`);
 for (const entry of asyncJsEntries.slice(0, 10)) {
   console.log(`  - ${entry.file}: ${formatKb(entry.rawBytes)} raw (${formatKb(entry.gzBytes)} gzip)`);
+}
+
+if (cssBudgetExceeded) {
+  console.error(
+    `\nERROR: Initial CSS total (${formatKb(cssTotalRaw)} raw) exceeds the ${formatKb(INITIAL_CSS_BUDGET_BYTES)} raw budget by ${formatKb(cssTotalRaw - INITIAL_CSS_BUDGET_BYTES)}.`,
+  );
+  process.exit(1);
 }
