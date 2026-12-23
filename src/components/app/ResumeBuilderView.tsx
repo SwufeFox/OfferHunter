@@ -28,7 +28,11 @@ import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
 import { FormField } from "@/components/ui/FormField";
 import { useAnnounce } from "@/components/ui/LiveAnnouncer";
 import { TactileStepSlider, type StepSliderOption } from "@/components/ui/TactileStepSlider";
-import { hydrateAvatarHtml, resolveMaterialImageUrl } from "@/lib/avatar-placeholder";
+import {
+  hydrateAvatarHtml,
+  isSafeRasterAvatarDataUrl,
+  resolveMaterialImageUrl,
+} from "@/lib/avatar-placeholder";
 import { useAvatarPreviewUrl } from "@/lib/client/use-avatar-preview-url";
 import { buildResumeDocumentHtml } from "@/lib/resume-html";
 import { streamPostSse } from "@/lib/sse";
@@ -222,7 +226,7 @@ function buildPrintableResumeHtml(
     });
 
   const safeAvatar =
-    avatarUrl && avatarUrl.startsWith("data:image/")
+    avatarUrl && isSafeRasterAvatarDataUrl(avatarUrl)
       ? `<img class="avatar" src="${escapeHtml(avatarUrl)}" alt="头像" />`
       : "";
 
