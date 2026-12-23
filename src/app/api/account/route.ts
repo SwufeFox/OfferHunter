@@ -386,7 +386,9 @@ export async function POST(req: Request) {
 
   if (body.action === "claim_referral") {
     const acctCookie = readAccountCookie(req.headers);
-    const account = acctCookie ? await getAccountById(acctCookie.accountId) : null;
+    const account = acctCookie
+      ? await getAccountById(acctCookie.accountId, { bypassCache: true })
+      : null;
     if (!account) {
       return NextResponse.json(
         { error: "请先注册并登录账号后再完成邀请绑定。", code: "ACCOUNT_REQUIRED" },
@@ -425,7 +427,9 @@ export async function POST(req: Request) {
 
   if (body.action === "claim_referral_reward") {
     const acctCookie = readAccountCookie(req.headers);
-    const account = acctCookie ? await getAccountById(acctCookie.accountId) : null;
+    const account = acctCookie
+      ? await getAccountById(acctCookie.accountId, { bypassCache: true })
+      : null;
     if (!account) {
       return NextResponse.json(
         { error: "请先注册并登录账号后再领取邀请奖励。", code: "ACCOUNT_REQUIRED" },
