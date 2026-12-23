@@ -29,6 +29,53 @@ export interface OfferHuntAgentState {
   updatedAt: number;
 }
 
+export const INTERNAL_AGENT_HEADER = "x-offerhunt-agent-internal";
+export const MAX_ACTIVE_SCHEDULES = 20;
+export const MAX_COMPANY_LENGTH = 120;
+export const MAX_ROLE_LENGTH = 120;
+export const MAX_QUERY_LENGTH = 200;
+export const MAX_SCHEDULE_ID_LENGTH = 128;
+export const MAX_ACTIVE_STAGE_LENGTH = 120;
+export const MAX_LAST_ERROR_LENGTH = 500;
+
+const VALID_STATUSES = new Set<OfferHuntAgentState["status"]>([
+  "idle",
+  "mentoring",
+  "hunting",
+  "tailoring",
+]);
+
+const VALID_COMPANY_SCALES = new Set<"all" | "startup" | "bigtech">([
+  "all",
+  "startup",
+  "bigtech",
+]);
+
+function validateBoundedString(
+  value: unknown,
+  fieldName: string,
+  maxLength: number,
+  options: { required?: boolean } = {},
+): { ok: true; value: string } | { ok: false; error: string } {
+  if (value === undefined || value === null) {
+    if (options.required) {
+      return { ok: false, error: `缺少必填字段 ${fieldName}。` };
+    }
+    return { ok: true, value: "" };
+  }
+  if (typeof value !== "string") {
+    return { ok: false, error: `字段 ${fieldName} 必须为字符串。` };
+  }
+  if (value.length > maxLength) {
+    return { ok: false, error: `字段 ${fieldName} 长度不能超过 ${maxLength} 个字符。` };
+  }
+  const trimmed = value.trim();
+  if (options.required && !trimmed) {
+    return { ok: false, error: `缺少必填字段 ${fieldName}。` };
+  }
+  return { ok: true, value: trimmed };
+}
+
 /**
  * Per-workspace stateful Cloudflare Agent (Durable Object + SQLite + WebSocket sync).
  * Each OfferHunt workspaceId maps 1:1 to a durable OfferHuntAgent instance:
@@ -73,6 +120,62 @@ export class OfferHuntAgent extends Agent<Env, OfferHuntAgentState> {
       INSERT INTO agent_events (kind, detail, created_at)
       VALUES (${kind}, ${detail.slice(0, 240)}, ${now})
     `;
+  }
+
+  private async prepareScheduleSlot(
+    now: number,
+  ): Promise<
+    | { ok: true; keptReminders: AgentReminder[] }
+    | { ok: false; response: Response }
+  > {
+    const keptReminders = this.state.reminders.slice(0, MAX_ACTIVE_SCHEDULES - 1);
+    const evictedReminders = this.state.reminders.slice(MAX_ACTIVE_SCHEDULES - 1);
+
+    const activeSchedules = this.getSchedules();
+    const activeIds = new Set(activeSchedules.map((s) => s.id));
+    const evictableActiveCount = evictedReminders.filter((r) => activeIds.has(r.id)).length;
+
+    // If evicting the overflow reminders still wouldn't bring active schedules below the cap
+    // (for example, legacy orphaned schedules already fill or exceed the cap), fail with 429
+    // before mutating anything so users can recover via cancel_schedule / clear_alerts.
+    if (activeSchedules.length - evictableActiveCount >= MAX_ACTIVE_SCHEDULES) {
+      return {
+        ok: false,
+        response: Response.json(
+          { error: `定时任务数量已达上限（最多 ${MAX_ACTIVE_SCHEDULES} 个），请先取消部分提醒后再试。` },
+          { status: 429 },
+        ),
+      };
+    }
+
+    const cancelledIds = new Set<string>();
+    for (const evicted of evictedReminders) {
+      try {
+        await this.cancelSchedule(evicted.id);
+        cancelledIds.add(evicted.id);
+      } catch {
+        // Ignore already-fired or missing schedule IDs so cleanup is not blocked.
+      }
+    }
+
+    if (this.getSchedules().length >= MAX_ACTIVE_SCHEDULES) {
+      if (cancelledIds.size > 0) {
+        this.setState({
+          ...this.state,
+          reminders: this.state.reminders.filter((r) => !cancelledIds.has(r.id)),
+          updatedAt: now,
+        });
+      }
+      return {
+        ok: false,
+        response: Response.json(
+          { error: `定时任务数量已达上限（最多 ${MAX_ACTIVE_SCHEDULES} 个），请先取消部分提醒后再试。` },
+          { status: 429 },
+        ),
+      };
+    }
+
+    return { ok: true, keptReminders };
   }
 
   async onFollowUpDue(payload: {
@@ -134,46 +237,98 @@ export class OfferHuntAgent extends Agent<Env, OfferHuntAgentState> {
     }
 
     if (request.method === "POST") {
-      const body = (await request.json().catch(() => ({}))) as {
-        action?:
-          | "sync_status"
-          | "schedule_followup"
-          | "schedule_daily_hunt"
-          | "cancel_schedule"
-          | "clear_alerts";
-        workspaceId?: string;
-        status?: OfferHuntAgentState["status"];
-        activeStage?: string;
-        lastError?: string | null;
-        company?: string;
-        role?: string;
-        hoursDelay?: number;
-        query?: string;
-        companyScale?: "all" | "startup" | "bigtech";
-        scheduleId?: string;
-      };
+      const rawBody: unknown = await request.json().catch(() => null);
+      if (!rawBody || typeof rawBody !== "object" || Array.isArray(rawBody)) {
+        return Response.json({ error: "Invalid JSON body." }, { status: 400 });
+      }
+      const body = rawBody as Record<string, unknown>;
 
       const now = Date.now();
-      const wid = body.workspaceId || this.state.workspaceId || this.name;
+      const wid =
+        (typeof body.workspaceId === "string" && body.workspaceId.trim().slice(0, 64)) ||
+        this.state.workspaceId ||
+        this.name;
 
       if (body.action === "sync_status") {
+        if (request.headers.get(INTERNAL_AGENT_HEADER) !== "1") {
+          return Response.json({ error: "Forbidden" }, { status: 403 });
+        }
+
+        let nextStatus = this.state.status;
+        if (body.status !== undefined) {
+          if (
+            typeof body.status !== "string" ||
+            !VALID_STATUSES.has(body.status as OfferHuntAgentState["status"])
+          ) {
+            return Response.json({ error: "Invalid status." }, { status: 400 });
+          }
+          nextStatus = body.status as OfferHuntAgentState["status"];
+        }
+
+        let nextActiveStage = this.state.activeStage;
+        if (body.activeStage !== undefined) {
+          if (
+            typeof body.activeStage !== "string" ||
+            body.activeStage.length > MAX_ACTIVE_STAGE_LENGTH
+          ) {
+            return Response.json(
+              { error: `activeStage must be a string of at most ${MAX_ACTIVE_STAGE_LENGTH} chars.` },
+              { status: 400 },
+            );
+          }
+          nextActiveStage = body.activeStage;
+        }
+
+        let nextLastError = this.state.lastError;
+        if (body.lastError !== undefined) {
+          if (
+            body.lastError !== null &&
+            (typeof body.lastError !== "string" || body.lastError.length > MAX_LAST_ERROR_LENGTH)
+          ) {
+            return Response.json(
+              { error: `lastError must be null or a string of at most ${MAX_LAST_ERROR_LENGTH} chars.` },
+              { status: 400 },
+            );
+          }
+          nextLastError = body.lastError;
+        }
+
         this.setState({
           ...this.state,
           workspaceId: wid,
-          status: body.status ?? this.state.status,
-          activeStage: body.activeStage ?? this.state.activeStage,
-          lastError: body.lastError === undefined ? this.state.lastError : body.lastError,
+          status: nextStatus,
+          activeStage: nextActiveStage,
+          lastError: nextLastError,
           updatedAt: now,
         });
         return Response.json({ ok: true, state: this.state });
       }
 
       if (body.action === "schedule_followup") {
-        const company = (body.company ?? "").trim();
-        const role = (body.role ?? "").trim();
-        if (!company) {
-          return Response.json({ error: "缺少公司名称。" }, { status: 400 });
+        const companyResult = validateBoundedString(body.company, "company", MAX_COMPANY_LENGTH, {
+          required: true,
+        });
+        if (!companyResult.ok) {
+          return Response.json({ error: companyResult.error }, { status: 400 });
         }
+
+        const roleResult = validateBoundedString(body.role, "role", MAX_ROLE_LENGTH);
+        if (!roleResult.ok) {
+          return Response.json({ error: roleResult.error }, { status: 400 });
+        }
+
+        if (
+          body.hoursDelay !== undefined &&
+          (typeof body.hoursDelay !== "number" || !Number.isFinite(body.hoursDelay))
+        ) {
+          return Response.json({ error: "Invalid hoursDelay." }, { status: 400 });
+        }
+
+        const slot = await this.prepareScheduleSlot(now);
+        if (!slot.ok) return slot.response;
+
+        const company = companyResult.value;
+        const role = roleResult.value;
         const hours = Math.min(168, Math.max(1, Number(body.hoursDelay) || 24));
         const reminderId = `rem-${now}-${Math.random().toString(36).slice(2, 6)}`;
         const sched = await this.schedule(hours * 3600, "onFollowUpDue", {
@@ -194,15 +349,33 @@ export class OfferHuntAgent extends Agent<Env, OfferHuntAgentState> {
         this.setState({
           ...this.state,
           workspaceId: wid,
-          reminders: [reminder, ...this.state.reminders].slice(0, 20),
+          reminders: [reminder, ...slot.keptReminders],
           updatedAt: now,
         });
         return Response.json({ ok: true, reminder, state: this.state });
       }
 
       if (body.action === "schedule_daily_hunt") {
-        const query = (body.query ?? "").trim();
-        const companyScale = body.companyScale ?? "all";
+        const queryResult = validateBoundedString(body.query, "query", MAX_QUERY_LENGTH);
+        if (!queryResult.ok) {
+          return Response.json({ error: queryResult.error }, { status: 400 });
+        }
+
+        let companyScale: "all" | "startup" | "bigtech" = "all";
+        if (body.companyScale !== undefined) {
+          if (
+            typeof body.companyScale !== "string" ||
+            !VALID_COMPANY_SCALES.has(body.companyScale as "all" | "startup" | "bigtech")
+          ) {
+            return Response.json({ error: "Invalid companyScale." }, { status: 400 });
+          }
+          companyScale = body.companyScale as "all" | "startup" | "bigtech";
+        }
+
+        const slot = await this.prepareScheduleSlot(now);
+        if (!slot.ok) return slot.response;
+
+        const query = queryResult.value;
         const reminderId = `hunt-${now}-${Math.random().toString(36).slice(2, 6)}`;
         const sched = await this.schedule("0 9 * * *", "onDailyHuntTick", {
           reminderId,
@@ -221,17 +394,31 @@ export class OfferHuntAgent extends Agent<Env, OfferHuntAgentState> {
         this.setState({
           ...this.state,
           workspaceId: wid,
-          reminders: [reminder, ...this.state.reminders].slice(0, 20),
+          reminders: [reminder, ...slot.keptReminders],
           updatedAt: now,
         });
         return Response.json({ ok: true, reminder, state: this.state });
       }
 
-      if (body.action === "cancel_schedule" && body.scheduleId) {
-        await this.cancelSchedule(body.scheduleId);
+      if (body.action === "cancel_schedule") {
+        const scheduleIdResult = validateBoundedString(
+          body.scheduleId,
+          "scheduleId",
+          MAX_SCHEDULE_ID_LENGTH,
+          { required: true },
+        );
+        if (!scheduleIdResult.ok) {
+          return Response.json({ error: scheduleIdResult.error }, { status: 400 });
+        }
+
+        try {
+          await this.cancelSchedule(scheduleIdResult.value);
+        } catch {
+          // Allow removing stale/already-fired reminder entries even if cancelSchedule throws.
+        }
         this.setState({
           ...this.state,
-          reminders: this.state.reminders.filter((r) => r.id !== body.scheduleId),
+          reminders: this.state.reminders.filter((r) => r.id !== scheduleIdResult.value),
           updatedAt: now,
         });
         return Response.json({ ok: true, state: this.state });
