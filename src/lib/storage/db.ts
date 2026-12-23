@@ -197,12 +197,17 @@ export interface OffersStoreSlice {
 }
 
 function shortMediaVersion(value: string): string {
-  return createHash("sha1").update(value).digest("base64url").slice(0, 12);
+  return createHash("sha256").update(value, "utf-8").digest("hex").slice(0, 12);
 }
 
 export function buildAvatarMediaUrl(avatarUrl?: string | null): string | undefined {
   if (!avatarUrl) return undefined;
   if (avatarUrl.startsWith("/api/store?media=")) return avatarUrl;
+  if (isBlobRef(avatarUrl)) {
+    const hash = parseBlobHash(avatarUrl);
+    if (!hash) return undefined;
+    return `/api/store?media=avatar&v=${encodeURIComponent(hash.slice(0, 12))}`;
+  }
   if (!avatarUrl.startsWith("data:image/")) return undefined;
   return `/api/store?media=avatar&v=${shortMediaVersion(avatarUrl)}`;
 }
@@ -218,7 +223,10 @@ export function buildOfferThumbnailMediaUrl(id: string, version?: number | strin
 }
 
 export function projectClientProfile(profile: UserProfile): UserProfile {
-  if (!profile.avatarUrl || !profile.avatarUrl.startsWith("data:image/")) {
+  if (
+    !profile.avatarUrl ||
+    (!profile.avatarUrl.startsWith("data:image/") && !isBlobRef(profile.avatarUrl))
+  ) {
     return profile;
   }
   return {
@@ -270,7 +278,9 @@ export function projectClientOffer(
   const { includeBody = true } = options;
   const website = offer.aestheticDna.website;
   const nextWebsite =
-    website && website.thumbnail && website.thumbnail.startsWith("data:image/")
+    website &&
+    website.thumbnail &&
+    (website.thumbnail.startsWith("data:image/") || isBlobRef(website.thumbnail))
       ? {
           ...website,
           thumbnail: buildOfferThumbnailMediaUrl(offer.id, website.capturedAt || offer.updatedAt),
@@ -708,7 +718,7 @@ async function storeFingerprint(workspaceId: string): Promise<string> {
   }
 }
 
-function isBlobRef(value?: string | null): value is string {
+function isBlobRef(value?: string | null): value is `${typeof BLOB_REF_PREFIX}${string}` {
   return typeof value === "string" && value.startsWith(BLOB_REF_PREFIX);
 }
 
@@ -718,6 +728,64 @@ function parseBlobHash(ref: string): string {
 
 function isDataImageUrl(value?: string | null): value is string {
   return typeof value === "string" && value.startsWith("data:image/");
+}
+
+function hashDataImageUrl(value: string, blobHashByValue?: Map<string, string>): string {
+  const cached = blobHashByValue?.get(value);
+  if (cached) return cached;
+  return createHash("sha256").update(value, "utf-8").digest("hex");
+}
+
+export function areMediaValuesEqual(
+  a?: string | null,
+  b?: string | null,
+  blobHashByValue?: Map<string, string>,
+): boolean {
+  if (!a || !b) return false;
+  if (a === b) return true;
+  const aIsRef = isBlobRef(a);
+  const bIsRef = isBlobRef(b);
+  if (aIsRef === bIsRef) return false;
+  const refHash = parseBlobHash(aIsRef ? a : b);
+  const rawVal = aIsRef ? b : a;
+  if (!refHash || !isDataImageUrl(rawVal)) return false;
+  return hashDataImageUrl(rawVal, blobHashByValue) === refHash;
+}
+
+export async function resolveWorkspaceBlob(
+  workspaceId: string,
+  value?: string | null,
+): Promise<string | undefined> {
+  if (value == null) return undefined;
+  if (!isBlobRef(value)) return value;
+  const hash = parseBlobHash(value);
+  if (!hash) return undefined;
+
+  const id = assertWorkspaceId(workspaceId);
+  const snapshot = getWorkspaceCache(id).snapshot as InternalStoreSnapshot | null;
+  const part = snapshot?.storageFormat === "partitioned" ? snapshot.partitioned : undefined;
+  const cached = part?.blobCache.get(hash);
+  if (cached !== undefined) return cached;
+
+  const bKey = getBlobKey(id, hash);
+  const fetched = await fetchKeys(id, [bKey]);
+  const entry = fetched.get(bKey);
+  if (!entry) return undefined;
+
+  const latestSnapshot = getWorkspaceCache(id).snapshot as InternalStoreSnapshot | null;
+  const latestPart =
+    latestSnapshot?.storageFormat === "partitioned" ? latestSnapshot.partitioned : undefined;
+  if (latestPart) {
+    latestPart.blobCache.set(hash, entry.text);
+    latestPart.blobHashByValue.set(entry.text, hash);
+    latestPart.knownBlobHashes.add(hash);
+  }
+  if (part && part !== latestPart) {
+    part.blobCache.set(hash, entry.text);
+    part.blobHashByValue.set(entry.text, hash);
+    part.knownBlobHashes.add(hash);
+  }
+  return entry.text;
 }
 
 interface BlobWriteCollector {
@@ -1269,11 +1337,35 @@ export function sanitizeProfile(p: UserProfile): UserProfile {
   };
 }
 
-function normalizeMaterials(materials: MaterialItem[], avatarUrl?: string): MaterialItem[] {
+function normalizeMaterials(
+  materials: MaterialItem[],
+  avatarUrl?: string,
+  blobHashByValue?: Map<string, string>,
+): MaterialItem[] {
   if (!avatarUrl || materials.length === 0) return materials;
+  const avatarIsRef = isBlobRef(avatarUrl);
+  const avatarIsData = !avatarIsRef && isDataImageUrl(avatarUrl);
+  let avatarHash: string | undefined = avatarIsRef ? parseBlobHash(avatarUrl) : undefined;
+  const getAvatarHash = (): string | undefined => {
+    if (avatarHash !== undefined) return avatarHash;
+    if (!avatarIsData) return undefined;
+    avatarHash = hashDataImageUrl(avatarUrl, blobHashByValue);
+    return avatarHash;
+  };
+
   let changed = false;
   const next = materials.map((item) => {
-    if (item.dataUrl && item.dataUrl === avatarUrl) {
+    if (!item.dataUrl || item.dataUrl === AVATAR_PLACEHOLDER) return item;
+    let matches = item.dataUrl === avatarUrl;
+    if (!matches) {
+      if (avatarIsRef && avatarHash && isDataImageUrl(item.dataUrl)) {
+        matches = hashDataImageUrl(item.dataUrl, blobHashByValue) === avatarHash;
+      } else if (avatarIsData && isBlobRef(item.dataUrl)) {
+        const itemHash = parseBlobHash(item.dataUrl);
+        matches = Boolean(itemHash) && itemHash === getAvatarHash();
+      }
+    }
+    if (matches) {
       changed = true;
       return { ...item, dataUrl: AVATAR_PLACEHOLDER };
     }
@@ -1616,33 +1708,14 @@ async function loadPartitionedWorkspace(
     }
   }
 
-  // Fetch only blobs not already in blobCache
-  const missingBlobKeys: string[] = [];
-  const blobKeyToHash = new Map<string, string>();
+  // Record known blob hashes so buildPartitionedDelta() never re-uploads existing blobs,
+  // while keeping offerhunt-blob:// references unhydrated for lazy on-demand resolution.
   for (const hash of neededBlobHashes) {
     knownBlobHashes.add(hash);
-    if (!blobCache.has(hash)) {
-      const bKey = getBlobKey(workspaceId, hash);
-      missingBlobKeys.push(bKey);
-      blobKeyToHash.set(bKey, hash);
-    }
-  }
-  if (missingBlobKeys.length > 0) {
-    const fetchedBlobs = await fetchKeys(workspaceId, missingBlobKeys);
-    for (const [bKey, entry] of fetchedBlobs) {
-      const hash = blobKeyToHash.get(bKey);
-      if (hash) {
-        blobCache.set(hash, entry.text);
-        blobHashByValue.set(entry.text, hash);
-        knownBlobHashes.add(hash);
-      }
-    }
   }
 
-  // Hydrate newly fetched entities
-  const nextProfile = needProfile
-    ? hydrateProfileFromBlobs(profileRaw, blobCache)
-    : prevDb!.profile;
+  // Keep newly fetched entities unhydrated (offerhunt-blob://<sha256> refs stay intact)
+  const nextProfile = needProfile ? profileRaw : prevDb!.profile;
 
   let nextOffers: StoredOfferRecord[];
   if (offersUnchanged) {
@@ -1652,7 +1725,7 @@ async function loadPartitionedWorkspace(
     for (const id of nextManifest.offerOrder) {
       const newlyFetched = parsedNewOffers.get(id);
       if (newlyFetched) {
-        nextOffers.push(hydrateOfferFromBlobs(newlyFetched, blobCache));
+        nextOffers.push(newlyFetched);
       } else {
         const existingOffer = prevOfferById.get(id);
         if (existingOffer) nextOffers.push(existingOffer);
@@ -1668,7 +1741,7 @@ async function loadPartitionedWorkspace(
     for (const id of nextManifest.materialOrder) {
       const newlyFetched = parsedNewMats.get(id);
       if (newlyFetched) {
-        nextMaterials.push(hydrateMaterialFromBlobs(newlyFetched, blobCache));
+        nextMaterials.push(newlyFetched);
       } else {
         const existingMat = prevMatById.get(id);
         if (existingMat) nextMaterials.push(existingMat);
@@ -1964,7 +2037,51 @@ export async function writeStore(workspaceId: string, db: OfferHuntDatabase): Pr
   const id = assertWorkspaceId(workspaceId);
   const release = await acquireStoreLock(id, "write");
   try {
-    const normalized = normalizeStore(db);
+    let hydratedDb = db;
+    const neededHashes = new Set<string>();
+    collectBlobHashesFromProfile(hydratedDb.profile, neededHashes);
+    for (const mat of hydratedDb.materials) collectBlobHashesFromMaterial(mat, neededHashes);
+    for (const offer of hydratedDb.offers) collectBlobHashesFromOffer(offer, neededHashes);
+
+    if (neededHashes.size > 0) {
+      const existingSnapshot = getWorkspaceCache(id).snapshot as InternalStoreSnapshot | null;
+      const existingBlobCache =
+        existingSnapshot?.storageFormat === "partitioned"
+          ? existingSnapshot.partitioned?.blobCache
+          : undefined;
+      const resolvedBlobs = new Map<string, string>();
+      const missingKeys: string[] = [];
+      const keyToHash = new Map<string, string>();
+      for (const hash of neededHashes) {
+        const cached = existingBlobCache?.get(hash);
+        if (cached !== undefined) {
+          resolvedBlobs.set(hash, cached);
+        } else {
+          const bKey = getBlobKey(id, hash);
+          missingKeys.push(bKey);
+          keyToHash.set(bKey, hash);
+        }
+      }
+      if (missingKeys.length > 0) {
+        const fetched = await fetchKeys(id, missingKeys);
+        for (const [bKey, entry] of fetched) {
+          const hash = keyToHash.get(bKey);
+          if (hash) {
+            resolvedBlobs.set(hash, entry.text);
+          }
+        }
+      }
+      if (resolvedBlobs.size > 0) {
+        hydratedDb = {
+          ...hydratedDb,
+          profile: hydrateProfileFromBlobs(hydratedDb.profile, resolvedBlobs),
+          materials: hydratedDb.materials.map((m) => hydrateMaterialFromBlobs(m, resolvedBlobs)),
+          offers: hydratedDb.offers.map((o) => hydrateOfferFromBlobs(o, resolvedBlobs)),
+        };
+      }
+    }
+
+    const normalized = normalizeStore(hydratedDb);
     const now = Date.now();
     const delta = buildPartitionedDelta(id, normalized, now, null, true);
     const fingerprint = await persistPartitioned(id, delta, {
@@ -2021,7 +2138,11 @@ export async function updateStore(
         next.materials !== current.db.materials ||
         next.profile.avatarUrl !== current.db.profile.avatarUrl
       ) {
-        const normalizedMaterials = normalizeMaterials(next.materials, next.profile.avatarUrl);
+        const normalizedMaterials = normalizeMaterials(
+          next.materials,
+          next.profile.avatarUrl,
+          current.partitioned?.blobHashByValue,
+        );
         if (normalizedMaterials !== next.materials) {
           if (next === current.db) {
             next = { ...next, materials: normalizedMaterials };
