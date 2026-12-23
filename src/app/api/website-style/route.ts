@@ -1,5 +1,5 @@
 import { guardApiRequest, isWebsiteCaptureSupported } from "@/lib/security/access";
-import { readStore, updateStore } from "@/lib/storage/db";
+import { projectClientOffer, readStore, updateStore } from "@/lib/storage/db";
 import { patchResponse } from "@/lib/storage/store-http";
 import { recordTelemetryEvent } from "@/lib/telemetry/events";
 import { inspectEmployerWebsiteWithCss } from "@/lib/tools/employer-vision";
@@ -72,7 +72,7 @@ export async function POST(req: Request) {
     return Response.json({ error: "该投递记录已移除。" }, { status: 404 });
   }
   return patchResponse(
-    { action: "upsert_offer", offer: updatedOffer },
+    { action: "upsert_offer", offer: projectClientOffer(updatedOffer, { includeBody: true }) },
     updated.profile.updatedAt,
     guard.workspaceCookie,
   );

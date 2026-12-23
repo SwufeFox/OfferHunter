@@ -4,7 +4,7 @@ import { buildLlmHeaders, forkOpenAIMessages } from "@/lib/llm-session";
 import { indexResumeSources, materialLimits } from "@/lib/resume-evidence";
 import { guardApiRequest } from "@/lib/security/access";
 import { recordBetaTokenUsage, type LlmUsagePayload } from "@/lib/security/beta-budget";
-import { readStore, updateStore } from "@/lib/storage/db";
+import { projectClientOffer, readStore, updateStore } from "@/lib/storage/db";
 import { patchResponse } from "@/lib/storage/store-http";
 import {
   applyCustomCssToOfferHtml,
@@ -347,7 +347,7 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: "导入岗位保存失败，请重试。" }, { status: 500 });
   }
   return patchResponse(
-    { action: "upsert_offer", offer: createdOffer },
+    { action: "upsert_offer", offer: projectClientOffer(createdOffer, { includeBody: true }) },
     updated.profile.updatedAt,
     access.workspaceCookie,
     { offerId },

@@ -11,7 +11,7 @@ import {
   type OfferHuntState,
 } from "@/lib/programs/offer-hunter";
 import { guardApiRequest } from "@/lib/security/access";
-import { readStore, updateStore } from "@/lib/storage/db";
+import { projectClientOffer, readStore, updateStore } from "@/lib/storage/db";
 import { indexResumeSources, materialLimits } from "@/lib/resume-evidence";
 import { recordTelemetryEvent } from "@/lib/telemetry/events";
 import { neutralAesthetic } from "@/lib/tools/employer-vision";
@@ -342,7 +342,9 @@ export async function POST(req: Request) {
             summary,
             patch: {
               action: "hunt_results",
-              offers: updatedDb.offers,
+              offers: updatedDb.offers.map((o, idx) =>
+                projectClientOffer(o, { includeBody: idx === 0 }),
+              ),
               latestPlaybook: updatedDb.latestPlaybook,
             },
             updatedAt: updatedDb.profile.updatedAt,
@@ -480,7 +482,9 @@ export async function POST(req: Request) {
           summary,
           patch: {
             action: "hunt_results",
-            offers: updatedDb.offers,
+            offers: updatedDb.offers.map((o, idx) =>
+              projectClientOffer(o, { includeBody: idx === 0 }),
+            ),
             latestPlaybook: updatedDb.latestPlaybook,
           },
           updatedAt: updatedDb.profile.updatedAt,

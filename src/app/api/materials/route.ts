@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { buildLlmHeaders } from "@/lib/llm-session";
 import { guardApiRequest } from "@/lib/security/access";
 import {
+  buildAvatarMediaUrl,
   projectClientMaterial,
   readStore,
   updateStore,
@@ -489,12 +490,14 @@ export async function POST(req: Request) {
     .filter((m) => addedIds.has(m.id))
     .map(projectClientMaterial);
 
+  const clientAvatarUrl =
+    !hadAvatarBefore && db.profile.avatarUrl ? buildAvatarMediaUrl(db.profile.avatarUrl) : undefined;
   return patchResponse(
     {
       action: "add_materials",
       items: leanAddedItems,
       maxMaterials,
-      ...(!hadAvatarBefore && db.profile.avatarUrl ? { avatarUrl: db.profile.avatarUrl } : {}),
+      ...(clientAvatarUrl ? { avatarUrl: clientAvatarUrl } : {}),
     },
     db.profile.updatedAt,
     guard.workspaceCookie,

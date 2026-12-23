@@ -3,9 +3,10 @@ import type {
   ClientGeneratedResumeRecord,
   ClientMaterialItem,
   ClientOfferHuntDatabase,
+  ClientOfferRecord,
   MentorMessage,
   OfferStage,
-  StoredOfferRecord,
+  StoreCounts,
   UserProfile,
 } from "@/lib/storage/db";
 import type { BatchApplyPlaybook } from "@/lib/types";
@@ -46,10 +47,10 @@ export type StoreMutationPatch =
       maxMaterials?: number;
       avatarUrl?: string;
     }
-  | { action: "upsert_offer"; offer: StoredOfferRecord }
+  | { action: "upsert_offer"; offer: ClientOfferRecord }
   | {
       action: "tailor_offer";
-      offer: StoredOfferRecord;
+      offer: ClientOfferRecord;
       linkedResume?: ClientGeneratedResumeRecord;
     }
   | {
@@ -63,13 +64,13 @@ export type StoreMutationPatch =
   | {
       action: "edit_resume";
       resume: ClientGeneratedResumeRecord;
-      linkedOffer?: StoredOfferRecord;
+      linkedOffer?: ClientOfferRecord;
       preferences?: string[];
     }
   | { action: "mentor_turn"; profile: UserProfile; dialog: MentorMessage[] }
   | {
       action: "hunt_results";
-      offers: StoredOfferRecord[];
+      offers: ClientOfferRecord[];
       latestPlaybook: BatchApplyPlaybook | null;
     };
 
@@ -86,6 +87,13 @@ export type StoreUpdater = (
   next: ClientOfferHuntDatabase | ((prev: ClientOfferHuntDatabase) => ClientOfferHuntDatabase),
 ) => void;
 
+function readCounts(store: ClientOfferHuntDatabase): StoreCounts {
+  return {
+    offers: store.counts?.offers ?? store.offers.length,
+    generatedResumes: store.counts?.generatedResumes ?? store.generatedResumes.length,
+  };
+}
+
 function upsertResumeList(
   list: ClientGeneratedResumeRecord[],
   resume: ClientGeneratedResumeRecord,
@@ -100,9 +108,9 @@ function upsertResumeList(
 }
 
 function upsertOfferList(
-  list: StoredOfferRecord[],
-  offer: StoredOfferRecord,
-): StoredOfferRecord[] {
+  list: ClientOfferRecord[],
+  offer: ClientOfferRecord,
+): ClientOfferRecord[] {
   const existingIdx = list.findIndex((o) => o.id === offer.id);
   if (existingIdx >= 0) {
     return list.map((o, idx) => (idx === existingIdx ? offer : o));
@@ -116,6 +124,7 @@ export function applyStoreMutation(
   clientContext?: StoreMutationClientContext,
 ): ClientOfferHuntDatabase {
   const { patch, updatedAt } = result;
+  const prevCounts = readCounts(store);
   let next = store;
 
   if (patch.action === "update_offer") {
@@ -132,11 +141,30 @@ export function applyStoreMutation(
     });
     if (changed) next = { ...store, offers };
   } else if (patch.action === "delete_offer") {
-    next = { ...store, offers: store.offers.filter((offer) => offer.id !== patch.id) };
-  } else if (patch.action === "delete_generated_resume") {
+    const existed = store.offers.some((offer) => offer.id === patch.id);
+    const offers = store.offers.filter((offer) => offer.id !== patch.id);
+    const offersCount = existed
+      ? Math.max(offers.length, prevCounts.offers - 1)
+      : store.offers.length === 0
+        ? Math.max(0, prevCounts.offers - 1)
+        : prevCounts.offers;
     next = {
       ...store,
-      generatedResumes: store.generatedResumes.filter((resume) => resume.id !== patch.id),
+      offers,
+      counts: { ...prevCounts, offers: offersCount },
+    };
+  } else if (patch.action === "delete_generated_resume") {
+    const existed = store.generatedResumes.some((resume) => resume.id === patch.id);
+    const generatedResumes = store.generatedResumes.filter((resume) => resume.id !== patch.id);
+    const resumesCount = existed
+      ? Math.max(generatedResumes.length, prevCounts.generatedResumes - 1)
+      : store.generatedResumes.length === 0
+        ? Math.max(0, prevCounts.generatedResumes - 1)
+        : prevCounts.generatedResumes;
+    next = {
+      ...store,
+      generatedResumes,
+      counts: { ...prevCounts, generatedResumes: resumesCount },
     };
   } else if (patch.action === "clear_dialog") {
     next = { ...store, dialog: [] };
@@ -147,11 +175,15 @@ export function applyStoreMutation(
     let nextAvatar: string | undefined;
     if (patch.cleared) {
       nextAvatar = undefined;
+    } else if (patch.avatarUrl !== undefined && patch.avatarUrl) {
+      nextAvatar = patch.avatarUrl;
     } else if (patch.materialId) {
       const target = store.materials.find((m) => m.id === patch.materialId);
-      nextAvatar = resolveMaterialImageUrl(target?.dataUrl, prevAvatar);
-    } else if (patch.avatarUrl !== undefined) {
-      nextAvatar = patch.avatarUrl || undefined;
+      nextAvatar =
+        target?.imageUrl ??
+        resolveMaterialImageUrl(target?.dataUrl, prevAvatar) ??
+        clientContext?.avatarUrl ??
+        undefined;
     } else if (clientContext?.avatarUrl !== undefined) {
       nextAvatar = clientContext.avatarUrl || undefined;
     } else {
@@ -159,15 +191,25 @@ export function applyStoreMutation(
     }
 
     const materials = store.materials.map((m) => {
-      const resolved = resolveMaterialImageUrl(m.dataUrl, prevAvatar);
-      if (!resolved) return m;
-      if (nextAvatar && resolved === nextAvatar) {
-        return m.dataUrl === AVATAR_PLACEHOLDER ? m : { ...m, dataUrl: AVATAR_PLACEHOLDER };
+      if (m.dataUrl !== undefined) {
+        const resolved = resolveMaterialImageUrl(m.dataUrl, prevAvatar);
+        if (resolved) {
+          if (nextAvatar && (patch.materialId ? m.id === patch.materialId : resolved === nextAvatar)) {
+            return m.dataUrl === AVATAR_PLACEHOLDER && m.isAvatar
+              ? m
+              : { ...m, dataUrl: AVATAR_PLACEHOLDER, isAvatar: true };
+          }
+          if (m.dataUrl === AVATAR_PLACEHOLDER && prevAvatar) {
+            return { ...m, dataUrl: prevAvatar, isAvatar: false };
+          }
+        }
       }
-      if (m.dataUrl === AVATAR_PLACEHOLDER && prevAvatar) {
-        return { ...m, dataUrl: prevAvatar };
-      }
-      return m;
+      if (!m.hasImage && !m.imageUrl) return m;
+      const isNowAvatar = Boolean(
+        nextAvatar && (patch.materialId ? m.id === patch.materialId : m.imageUrl === nextAvatar),
+      );
+      if (Boolean(m.isAvatar) === isNowAvatar) return m;
+      return { ...m, isAvatar: isNowAvatar };
     });
 
     next = {
@@ -199,7 +241,7 @@ export function applyStoreMutation(
   } else if (patch.action === "save_resume_markdown") {
     const generatedResumes = store.generatedResumes.map((rec) =>
       rec.id === patch.id
-        ? { ...rec, markdown: patch.markdown, html: patch.html }
+        ? { ...rec, markdown: patch.markdown, html: patch.html, detailLoaded: true }
         : rec,
     );
     const offers = patch.sourceOfferId
@@ -212,6 +254,7 @@ export function applyStoreMutation(
                   markdown: patch.markdown,
                   html: patch.html,
                 },
+                detailLoaded: true,
                 ...(patch.offerUpdatedAt !== undefined ? { updatedAt: patch.offerUpdatedAt } : {}),
               }
             : offer,
@@ -219,9 +262,22 @@ export function applyStoreMutation(
       : store.offers;
     next = { ...store, generatedResumes, offers };
   } else if (patch.action === "upsert_generated_resume") {
+    const existed = store.generatedResumes.some((r) => r.id === patch.resume.id);
+    const generatedResumes = upsertResumeList(
+      store.generatedResumes,
+      patch.resume,
+      patch.maxResumes,
+    );
+    const rawCount = existed
+      ? Math.max(generatedResumes.length, prevCounts.generatedResumes)
+      : Math.max(generatedResumes.length, prevCounts.generatedResumes + 1);
+    const generatedResumesCount = patch.maxResumes
+      ? Math.min(patch.maxResumes, rawCount)
+      : rawCount;
     next = {
       ...store,
-      generatedResumes: upsertResumeList(store.generatedResumes, patch.resume, patch.maxResumes),
+      generatedResumes,
+      counts: { ...prevCounts, generatedResumes: generatedResumesCount },
     };
   } else if (patch.action === "set_preferences") {
     next = {
@@ -254,18 +310,47 @@ export function applyStoreMutation(
         : {}),
     };
   } else if (patch.action === "upsert_offer") {
+    const existed = store.offers.some((o) => o.id === patch.offer.id);
+    const offers = upsertOfferList(store.offers, patch.offer);
+    const offersCount = existed
+      ? Math.max(offers.length, prevCounts.offers)
+      : Math.max(offers.length, prevCounts.offers + 1);
     next = {
       ...store,
-      offers: upsertOfferList(store.offers, patch.offer),
+      offers,
+      counts: { ...prevCounts, offers: offersCount },
     };
   } else if (patch.action === "tailor_offer") {
+    const offerExisted = store.offers.some((o) => o.id === patch.offer.id);
     const offers = upsertOfferList(store.offers, patch.offer);
-    const generatedResumes = patch.linkedResume
-      ? upsertResumeList(store.generatedResumes, patch.linkedResume)
-      : store.generatedResumes;
-    next = { ...store, offers, generatedResumes };
+    const offersCount = offerExisted
+      ? Math.max(offers.length, prevCounts.offers)
+      : Math.max(offers.length, prevCounts.offers + 1);
+
+    let generatedResumes = store.generatedResumes;
+    let resumesCount = prevCounts.generatedResumes;
+    if (patch.linkedResume) {
+      const resumeExisted = store.generatedResumes.some((r) => r.id === patch.linkedResume!.id);
+      if (store.generatedResumes.length > 0 || prevCounts.generatedResumes === 0) {
+        generatedResumes = upsertResumeList(store.generatedResumes, patch.linkedResume);
+      }
+      resumesCount = resumeExisted
+        ? Math.max(generatedResumes.length, prevCounts.generatedResumes)
+        : Math.max(generatedResumes.length, prevCounts.generatedResumes + 1);
+    }
+
+    next = {
+      ...store,
+      offers,
+      generatedResumes,
+      counts: { offers: offersCount, generatedResumes: resumesCount },
+    };
   } else if (patch.action === "update_resume_design") {
+    const existed = store.generatedResumes.some((r) => r.id === patch.resume.id);
     const generatedResumes = upsertResumeList(store.generatedResumes, patch.resume);
+    const resumesCount = existed
+      ? Math.max(generatedResumes.length, prevCounts.generatedResumes)
+      : Math.max(generatedResumes.length, prevCounts.generatedResumes + 1);
     const offers =
       patch.linkedOfferId && patch.linkedOfferHtml !== undefined
         ? store.offers.map((offer) =>
@@ -287,19 +372,26 @@ export function applyStoreMutation(
       ...store,
       generatedResumes,
       offers,
+      counts: { ...prevCounts, generatedResumes: resumesCount },
       ...(patch.preferences !== undefined
         ? { profile: { ...store.profile, preferences: patch.preferences } }
         : {}),
     };
   } else if (patch.action === "edit_resume") {
+    const existed = store.generatedResumes.some((r) => r.id === patch.resume.id);
     const generatedResumes = upsertResumeList(store.generatedResumes, patch.resume);
-    const offers = patch.linkedOffer
-      ? upsertOfferList(store.offers, patch.linkedOffer)
-      : store.offers;
+    const resumesCount = existed
+      ? Math.max(generatedResumes.length, prevCounts.generatedResumes)
+      : Math.max(generatedResumes.length, prevCounts.generatedResumes + 1);
+    const offers =
+      patch.linkedOffer && store.offers.some((o) => o.id === patch.linkedOffer!.id)
+        ? upsertOfferList(store.offers, patch.linkedOffer)
+        : store.offers;
     next = {
       ...store,
       generatedResumes,
       offers,
+      counts: { ...prevCounts, generatedResumes: resumesCount },
       ...(patch.preferences !== undefined
         ? { profile: { ...store.profile, preferences: patch.preferences } }
         : {}),
@@ -315,6 +407,7 @@ export function applyStoreMutation(
       ...store,
       offers: patch.offers,
       latestPlaybook: patch.latestPlaybook,
+      counts: { ...prevCounts, offers: patch.offers.length },
     };
   }
 

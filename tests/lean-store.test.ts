@@ -11,7 +11,13 @@ import {
 import { buildResumeDocumentHtml } from "@/lib/resume-html";
 import {
   normalizeStore,
+  projectBootstrapStore,
+  projectClientOffer,
+  projectClientResume,
   projectLeanStore,
+  projectOffersStore,
+  projectResumesStore,
+  type ClientOfferHuntDatabase,
   type OfferHuntDatabase,
   type StoredOfferRecord,
 } from "@/lib/storage/db";
@@ -281,21 +287,28 @@ describe("Conditional caching ETag matching and scoped mutations", () => {
   it("applyStoreMutation handles set_avatar, reorder_offers, preferences, materials, and resume patches", () => {
     const initial = projectLeanStore(normalizeStore(makeBaseDb()));
 
-    // Clear avatar -> restores material dataUrl
+    // Clear avatar -> clears profile.avatarUrl and material isAvatar flag
     const cleared = applyStoreMutation(initial, {
       patch: { action: "set_avatar", cleared: true },
       updatedAt: 2000,
     });
     assert.equal(cleared.profile.avatarUrl, undefined);
-    assert.equal(cleared.materials[1]?.dataUrl, SAMPLE_AVATAR);
+    assert.equal(cleared.materials[1]?.hasImage, true);
+    assert.equal(cleared.materials[1]?.isAvatar, false);
+    assert.equal("dataUrl" in cleared.materials[1]!, false);
 
-    // Re-set avatar by materialId -> deduplicates material dataUrl back to placeholder
+    // Re-set avatar by materialId -> updates profile.avatarUrl and marks material as avatar
     const restored = applyStoreMutation(cleared, {
-      patch: { action: "set_avatar", cleared: false, materialId: "mat-img-1" },
+      patch: {
+        action: "set_avatar",
+        cleared: false,
+        materialId: "mat-img-1",
+        avatarUrl: "/api/store?media=avatar&v=test123",
+      },
       updatedAt: 2001,
     });
-    assert.equal(restored.profile.avatarUrl, SAMPLE_AVATAR);
-    assert.equal(restored.materials[1]?.dataUrl, AVATAR_PLACEHOLDER);
+    assert.equal(restored.profile.avatarUrl, "/api/store?media=avatar&v=test123");
+    assert.equal(restored.materials[1]?.isAvatar, true);
 
     // Toggle material
     const toggled = applyStoreMutation(restored, {
@@ -331,5 +344,178 @@ describe("Conditional caching ETag matching and scoped mutations", () => {
       updatedAt: 2005,
     });
     assert.deepEqual(prefsUpdated.profile.preferences, ["Pref A", "Pref B"]);
+  });
+
+  it("benchmark: scope=bootstrap stays < 50 KB with 5x450KB images, 20 resumes, and 30 offers with thumbnails", () => {
+    const imgMaterials = Array.from({ length: 5 }, (_, idx) => {
+      const rawBytes = randomBytes(450 * 1024);
+      const dataUrl = `data:image/jpeg;base64,${rawBytes.toString("base64")}`;
+      return {
+        id: `mat-img-${idx}`,
+        name: `certificate-${idx}.jpg`,
+        format: "image" as const,
+        sizeBytes: rawBytes.length,
+        extractedText: `OCR extracted text for certificate ${idx}`.repeat(20),
+        dataUrl,
+        enabled: true,
+        addedAt: 2000 + idx,
+      };
+    });
+
+    const thumbBytes = randomBytes(45 * 1024);
+    const thumbDataUrl = `data:image/jpeg;base64,${thumbBytes.toString("base64")}`;
+    const resumeHtml = `<!doctype html><html><body><img src="${AVATAR_PLACEHOLDER}" />${"<p>Detailed experience bullet with metrics.</p>".repeat(35)}</body></html>`;
+    const resumeMd = "# Alex Chen\n## Experience\n" + "- Led platform migration reducing p99 by 42%\n".repeat(25);
+    const resumeLatex = "\\documentclass{ctexart}\\begin{document}" + "\\item Work\n".repeat(100) + "\\end{document}";
+
+    const generatedResumes = Array.from({ length: 20 }, (_, idx) => ({
+      id: `res-${idx}`,
+      targetRole: `Staff Engineer ${idx}`,
+      style: "offerhunter" as const,
+      highlight: "Distributed Systems & Web Performance",
+      customCss: `.page { --accent: #0b57d0; } /* resume ${idx} */`.repeat(15),
+      html: resumeHtml,
+      markdown: resumeMd,
+      latex: resumeLatex,
+      createdAt: 3000 + idx,
+    }));
+
+    const offers = Array.from({ length: 30 }, (_, idx) => {
+      const offer = makeOffer(`offer-${idx}`, resumeHtml);
+      offer.aestheticDna.liveInspected = true;
+      offer.aestheticDna.website = {
+        capturedAt: 4000 + idx,
+        headingColor: "#111111",
+        thumbnail: thumbDataUrl,
+        alignment: "left",
+        density: "regular",
+        structure: "columns",
+        radius: 12,
+        headingWeight: 700,
+        titleScale: 1.2,
+        divider: "hairline",
+      };
+      return offer;
+    });
+
+    const populated = normalizeStore(
+      makeBaseDb({
+        profile: { ...makeBaseDb().profile, avatarUrl: imgMaterials[0]!.dataUrl },
+        materials: imgMaterials,
+        generatedResumes,
+        offers,
+      }),
+    );
+
+    const monolithicBytes = Buffer.byteLength(JSON.stringify(populated), "utf-8");
+    const bootstrapSlice = projectBootstrapStore(populated);
+    const bootstrapJson = JSON.stringify(bootstrapSlice);
+    const bootstrapBytes = Buffer.byteLength(bootstrapJson, "utf-8");
+
+    assert.ok(monolithicBytes > 4_000_000, `Expected monolithic > 4 MB, got ${monolithicBytes}`);
+    assert.ok(
+      bootstrapBytes < 50 * 1024,
+      `Expected bootstrap JSON < 50 KB, got ${(bootstrapBytes / 1024).toFixed(2)} KB`,
+    );
+    assert.equal(bootstrapJson.includes("data:image/"), false, "Bootstrap must contain zero inline data:image/ blobs");
+    assert.equal("offers" in bootstrapSlice, false, "Bootstrap must omit offers");
+    assert.equal("generatedResumes" in bootstrapSlice, false, "Bootstrap must omit generatedResumes");
+    assert.equal("latestPlaybook" in bootstrapSlice, false, "Bootstrap must omit latestPlaybook");
+    assert.deepEqual(bootstrapSlice.counts, { offers: 30, generatedResumes: 20 });
+    assert.equal(bootstrapSlice.materials.length, 5);
+    assert.equal(bootstrapSlice.materials[0]?.hasImage, true);
+    assert.ok(bootstrapSlice.materials[0]?.imageUrl?.startsWith("/api/store?media=material&id=mat-img-0"));
+    assert.equal("dataUrl" in bootstrapSlice.materials[0]!, false);
+
+    // Resumes scope defers non-selected bodies
+    const resumesSlice = projectResumesStore(populated, "res-3");
+    assert.equal(resumesSlice.generatedResumes.length, 20);
+    const selectedResume = resumesSlice.generatedResumes.find((r) => r.id === "res-3")!;
+    const deferredResume = resumesSlice.generatedResumes.find((r) => r.id === "res-0")!;
+    assert.equal(selectedResume.detailLoaded, true);
+    assert.ok(selectedResume.html.length > 0 && selectedResume.markdown.length > 0 && selectedResume.customCss);
+    assert.equal(deferredResume.detailLoaded, false);
+    assert.equal(deferredResume.html, "");
+    assert.equal(deferredResume.markdown, "");
+    assert.equal(deferredResume.customCss, undefined);
+
+    // Offers scope replaces thumbnails with media URLs and defers non-selected tailoredResume bodies
+    const offersSlice = projectOffersStore(populated, "offer-5");
+    const offersJson = JSON.stringify(offersSlice);
+    assert.equal(offersJson.includes("data:image/"), false, "Offers scope must contain zero inline data:image/ blobs");
+    const selectedOffer = offersSlice.offers.find((o) => o.id === "offer-5")!;
+    const deferredOffer = offersSlice.offers.find((o) => o.id === "offer-0")!;
+    assert.equal(selectedOffer.detailLoaded, true);
+    assert.ok(selectedOffer.tailoredResume.html.length > 0 && selectedOffer.tailoredResume.markdown.length > 0);
+    assert.ok(selectedOffer.aestheticDna.website?.thumbnail.startsWith("/api/store?media=offer-thumbnail&id=offer-5"));
+    assert.equal(deferredOffer.detailLoaded, false);
+    assert.equal(deferredOffer.tailoredResume.html, "");
+    assert.equal(deferredOffer.tailoredResume.markdown, "");
+    assert.ok(deferredOffer.aestheticDna.website?.thumbnail.startsWith("/api/store?media=offer-thumbnail&id=offer-0"));
+  });
+
+  it("applyStoreMutation maintains accurate counts and merges safely when resumes/offers slices are unhydrated", () => {
+    const normalized = normalizeStore(makeBaseDb());
+    const boot = projectBootstrapStore(normalized);
+    const unhydrated: ClientOfferHuntDatabase = {
+      profile: boot.profile,
+      materials: boot.materials,
+      dialog: boot.dialog,
+      generatedResumes: [],
+      offers: [],
+      latestPlaybook: null,
+      counts: { offers: 10, generatedResumes: 4 },
+    };
+
+    // Upserting a new resume when resumes slice is not yet loaded increments count cleanly
+    const importedResume = projectClientResume({
+      id: "from-offer-offer-99",
+      sourceOfferId: "offer-99",
+      targetRole: "Acme · Frontend",
+      style: "offerhunter",
+      highlight: "Speed",
+      html: "<p>Resume</p>",
+      markdown: "# Resume",
+      latex: "",
+      createdAt: 5000,
+    });
+    const afterImport = applyStoreMutation(unhydrated, {
+      patch: { action: "upsert_generated_resume", resume: importedResume, maxResumes: 12 },
+      updatedAt: 5001,
+    });
+    assert.equal(afterImport.counts?.generatedResumes, 5);
+    assert.equal(afterImport.counts?.offers, 10);
+
+    // Saving markdown on linked resume when offers slice is unhydrated does not crash or corrupt counts
+    const afterSaveMd = applyStoreMutation(afterImport, {
+      patch: {
+        action: "save_resume_markdown",
+        id: importedResume.id,
+        markdown: "# Updated Resume",
+        html: "<p>Updated</p>",
+        sourceOfferId: "offer-99",
+        offerUpdatedAt: 5002,
+      },
+      updatedAt: 5002,
+    });
+    assert.equal(afterSaveMd.counts?.offers, 10);
+    assert.equal(afterSaveMd.generatedResumes[0]?.markdown, "# Updated Resume");
+
+    // Hunt results updates offers and counts.offers
+    const newOffer = projectClientOffer(makeOffer("offer-new", "<p>Hi</p>"));
+    const afterHunt = applyStoreMutation(afterSaveMd, {
+      patch: { action: "hunt_results", offers: [newOffer], latestPlaybook: null },
+      updatedAt: 5003,
+    });
+    assert.equal(afterHunt.offers.length, 1);
+    assert.equal(afterHunt.counts?.offers, 1);
+
+    // Deleting the offer decrements counts.offers to 0
+    const afterDelete = applyStoreMutation(afterHunt, {
+      patch: { action: "delete_offer", id: "offer-new" },
+      updatedAt: 5004,
+    });
+    assert.equal(afterDelete.offers.length, 0);
+    assert.equal(afterDelete.counts?.offers, 0);
   });
 });

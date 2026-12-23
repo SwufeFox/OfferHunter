@@ -48,6 +48,7 @@ export function useAvatarPreviewUrl(dataUrl?: string | null): string | undefined
   }, [dataUrl]);
 
   if (!dataUrl) return undefined;
+  if (!dataUrl.startsWith("data:image/")) return dataUrl;
   if (blobState && blobState.source === dataUrl) return blobState.url;
   return dataUrl;
 }

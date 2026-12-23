@@ -5,7 +5,7 @@ import { indexResumeSources, materialLimits } from "@/lib/resume-evidence";
 import { buildResumeDocumentHtml } from "@/lib/resume-html";
 import { guardApiRequest } from "@/lib/security/access";
 import { recordBetaTokenUsage, type LlmUsagePayload } from "@/lib/security/beta-budget";
-import { projectClientResume, readStore, updateStore } from "@/lib/storage/db";
+import { projectClientOffer, projectClientResume, readStore, updateStore } from "@/lib/storage/db";
 
 export const runtime = "nodejs";
 export const maxDuration = 90;
@@ -180,7 +180,9 @@ export async function POST(req: Request) {
                 patch: {
                   action: "edit_resume",
                   resume: projectClientResume(editedRec),
-                  ...(linkedOffer ? { linkedOffer } : {}),
+                  ...(linkedOffer
+                    ? { linkedOffer: projectClientOffer(linkedOffer, { includeBody: true }) }
+                    : {}),
                   preferences: updated.profile.preferences ?? [],
                 },
                 updatedAt: updated.profile.updatedAt,

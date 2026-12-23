@@ -11,27 +11,31 @@ function escapeHtmlAttr(value: string): string {
     .replace(/"/g, "&quot;");
 }
 
-/**
- * Returns true if the supplied avatar URL is a valid image source or placeholder token.
- */
-export function hasAvatarSource(avatarUrl?: string | null): boolean {
+function isSafeAvatarSrc(avatarUrl?: string | null): avatarUrl is string {
   return Boolean(
     avatarUrl &&
       (avatarUrl.startsWith("data:image/") ||
         avatarUrl.startsWith("blob:") ||
-        avatarUrl === AVATAR_PLACEHOLDER),
+        avatarUrl.startsWith("/api/store?media=")),
   );
 }
 
 /**
+ * Returns true if the supplied avatar URL is a valid image source or placeholder token.
+ */
+export function hasAvatarSource(avatarUrl?: string | null): boolean {
+  return avatarUrl === AVATAR_PLACEHOLDER || isSafeAvatarSrc(avatarUrl);
+}
+
+/**
  * Replaces the deterministic avatar placeholder token in resume/offer HTML
- * with a live `blob:` URL (for iframe previews) or an inline `data:image/` URL
- * (for standalone HTML downloads and server-side Playwright rendering).
+ * with a live `blob:` URL, an authenticated `/api/store?media=` URL (for iframe previews),
+ * or an inline `data:image/` URL (for standalone HTML downloads and server-side Playwright rendering).
  * When no avatar URL is available, removes the placeholder `<img>` element cleanly.
  */
 export function hydrateAvatarHtml(html: string, avatarUrl?: string | null): string {
   if (!html || !html.includes(AVATAR_PLACEHOLDER)) return html;
-  if (avatarUrl && (avatarUrl.startsWith("data:image/") || avatarUrl.startsWith("blob:"))) {
+  if (isSafeAvatarSrc(avatarUrl)) {
     const safeUrl = escapeHtmlAttr(avatarUrl);
     return html.replaceAll(AVATAR_PLACEHOLDER, safeUrl);
   }
