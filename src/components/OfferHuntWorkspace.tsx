@@ -1570,7 +1570,7 @@ export function OfferHuntWorkspace({
                                         subject: selectedOffer.outreach.coldEmailSubject,
                                         body: selectedOffer.outreach.coldEmailBody,
                                       })}
-                                      className="font-medium text-[var(--md-sys-color-primary)] hover:underline"
+                                      className="compact-target-tight font-medium text-[var(--md-sys-color-primary)] hover:underline"
                                     >
                                       📧 {email}
                                     </a>
@@ -1582,7 +1582,7 @@ export function OfferHuntWorkspace({
                                     target="_blank"
                                     rel="noreferrer"
                                     aria-label={`打开 ${selectedOffer.company} ${selectedOffer.role} 原岗位页（在新窗口打开）`}
-                                    className="font-medium text-[var(--md-sys-color-primary)] hover:underline"
+                                    className="compact-target-tight font-medium text-[var(--md-sys-color-primary)] hover:underline"
                                   >
                                     原岗位页 <span aria-hidden="true">↗</span>
                                   </a>
@@ -1594,7 +1594,7 @@ export function OfferHuntWorkspace({
                                       target="_blank"
                                       rel="noreferrer"
                                       aria-label={`打开 ${selectedOffer.company} 公司官网（在新窗口打开）`}
-                                      className="font-medium text-[var(--md-sys-color-primary)] hover:underline"
+                                      className="compact-target-tight font-medium text-[var(--md-sys-color-primary)] hover:underline"
                                     >
                                       公司官网 <span aria-hidden="true">↗</span>
                                     </a>
@@ -1666,8 +1666,8 @@ export function OfferHuntWorkspace({
                                   href={selectedOffer.sourceUrl}
                                   target="_blank"
                                   rel="noreferrer"
-                                  aria-label={`打开 ${selectedOffer.company} 官网或招聘页（在新窗口打开）`}
-                                  className="text-[var(--md-sys-color-primary)] hover:underline"
+                                  aria-label={`打开官网 / 招聘页：${selectedOffer.company}（在新窗口打开）`}
+                                  className="compact-target-tight text-[var(--md-sys-color-primary)] hover:underline"
                                 >
                                   打开官网 / 招聘页 <span aria-hidden="true">↗</span>
                                 </a>
