@@ -65,6 +65,14 @@ ${AGENT_SKILLS.OFFERHUNTER_BOSS_GREETING}
 
 const WEBSITE_STYLING_TIMEOUT_MS = 10_000;
 
+function getWebsiteStylingTimeoutMs(): number {
+  const raw = process.env.WEBSITE_STYLING_TIMEOUT_MS?.trim();
+  if (!raw) return WEBSITE_STYLING_TIMEOUT_MS;
+  const parsed = Number(raw);
+  if (!Number.isFinite(parsed) || parsed <= 0) return WEBSITE_STYLING_TIMEOUT_MS;
+  return Math.floor(parsed);
+}
+
 function normalizeCompanyName(name: string): string {
   return name.trim().toLowerCase().replace(/\s+/g, "");
 }
@@ -72,26 +80,21 @@ function normalizeCompanyName(name: string): string {
 async function inspectWebsiteWithTimeout(
   url: string,
   signal?: AbortSignal,
-  timeoutMs = WEBSITE_STYLING_TIMEOUT_MS,
+  timeoutMs = getWebsiteStylingTimeoutMs(),
 ): Promise<{ dna: ReturnType<typeof neutralAesthetic>; customCss: string | null }> {
+  signal?.throwIfAborted();
   const fallback = () => ({
     dna: neutralAesthetic(url, "使用标准清爽排版"),
     customCss: null as string | null,
   });
-  let timer: ReturnType<typeof setTimeout> | undefined;
   try {
-    return await Promise.race([
-      inspectEmployerWebsiteWithCss(url, { generateCss: true, signal }).catch(fallback),
-      new Promise<{ dna: ReturnType<typeof neutralAesthetic>; customCss: string | null }>(
-        (resolve) => {
-          timer = setTimeout(() => resolve(fallback()), timeoutMs);
-        },
-      ),
-    ]);
-  } finally {
-    if (timer !== undefined) {
-      clearTimeout(timer);
-    }
+    return await inspectEmployerWebsiteWithCss(url, {
+      generateCss: true,
+      signal: combineAbortSignal(timeoutMs, signal),
+    });
+  } catch (err) {
+    if (signal?.aborted) throw err;
+    return fallback();
   }
 }
 

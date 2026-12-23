@@ -310,21 +310,6 @@ describe("POST /api/import-jd concurrency and 10s styling cap", () => {
       return store;
     };
 
-    // Track setTimeout/clearTimeout to verify timer cleanup when styling settles early
-    const origSetTimeout = globalThis.setTimeout;
-    const origClearTimeout = globalThis.clearTimeout;
-    const tenSecondTimers = new Set();
-    const clearedTimers = new Set();
-    globalThis.setTimeout = (fn, ms, ...args) => {
-      const id = origSetTimeout(fn, ms, ...args);
-      if (ms === 10_000) tenSecondTimers.add(id);
-      return id;
-    };
-    globalThis.clearTimeout = (id) => {
-      clearedTimers.add(id);
-      return origClearTimeout(id);
-    };
-
     const originalFetch = globalThis.fetch;
     globalThis.fetch = async (input) => {
       const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
@@ -373,15 +358,19 @@ describe("POST /api/import-jd concurrency and 10s styling cap", () => {
         "Expected resolveCompanyWebsiteUrl to start concurrently with /chat/completions",
       );
 
-      // Assert 10s fallback timer was created and cleared when styling settled early
-      assert.equal(tenSecondTimers.size, 1, "Expected a 10,000ms fallback timeout timer");
-      for (const id of tenSecondTimers) {
-        assert.ok(clearedTimers.has(id), "Expected 10,000ms fallback timer to be cleared on early settle");
-      }
+      // Assert a timeout-combined AbortSignal was passed and remained active on early settle
+      assert.notStrictEqual(
+        inspectCssOptions?.signal,
+        req.signal,
+        "Expected a timeout-combined AbortSignal distinct from req.signal",
+      );
+      assert.equal(
+        inspectCssOptions?.signal?.aborted,
+        false,
+        "Expected combined signal to remain non-aborted on early settle",
+      );
     } finally {
       globalThis.fetch = originalFetch;
-      globalThis.setTimeout = origSetTimeout;
-      globalThis.clearTimeout = origClearTimeout;
     }
   });
 
@@ -393,11 +382,23 @@ describe("POST /api/import-jd concurrency and 10s styling cap", () => {
     inspectPublicWorkImpl = async () => "";
     resolveCompanyWebsiteUrlImpl = async () => "https://slow-employer.com/";
 
-    // Simulate a 20,000ms styling call; unref timer so test exits cleanly
+    // Simulate a 20,000ms styling call (ref'd like an active socket) that respects opts.signal
     let slowTimer;
-    inspectEmployerWebsiteWithCssImpl = async (url) =>
-      new Promise((resolve) => {
+    let observedSignal;
+    inspectEmployerWebsiteWithCssImpl = async (url, opts) =>
+      new Promise((resolve, reject) => {
+        observedSignal = opts?.signal;
+        if (observedSignal?.aborted) {
+          reject(observedSignal.reason ?? new DOMException("Aborted", "AbortError"));
+          return;
+        }
+        const onAbort = () => {
+          if (slowTimer) clearTimeout(slowTimer);
+          reject(observedSignal.reason ?? new DOMException("Aborted", "AbortError"));
+        };
+        observedSignal?.addEventListener("abort", onAbort, { once: true });
         slowTimer = setTimeout(() => {
+          observedSignal?.removeEventListener("abort", onAbort);
           resolve({
             dna: {
               vibe: "should-not-win",
@@ -415,7 +416,6 @@ describe("POST /api/import-jd concurrency and 10s styling cap", () => {
             customCss: "body { background: red; }",
           });
         }, 20_000);
-        slowTimer.unref?.();
       });
 
     updateStoreImpl = async (_wid, mutator) => {
@@ -450,6 +450,8 @@ describe("POST /api/import-jd concurrency and 10s styling cap", () => {
       assert.equal(res.status, 200);
       // Must settle around 10,000ms, never waiting for the 20,000ms styling promise
       assert.ok(elapsed >= 9_800 && elapsed < 12_000, `Expected ~10s styling cap, got ${Math.round(elapsed)}ms`);
+      assert.equal(observedSignal?.aborted, true, "Expected downstream inspection signal to abort at 10s cap");
+      assert.equal(observedSignal?.reason?.name, "TimeoutError", "Expected downstream abort reason to be TimeoutError");
 
       const json = await res.json();
       assert.equal(json.patch?.action, "upsert_offer");
