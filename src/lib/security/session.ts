@@ -73,10 +73,42 @@ export function resolveWorkspaceSession(headers: HeaderLike | undefined): Worksp
   };
 }
 
-export function isSecureRequest(headers: HeaderLike | undefined): boolean {
+function extractTrustedForwardedProto(headers: HeaderLike | undefined): string | null {
   const forwardedProto = readHeaderValue(headers, "x-forwarded-proto");
-  if (forwardedProto) {
-    return forwardedProto.split(",")[0].trim().toLowerCase() === "https";
+  if (!forwardedProto) return null;
+
+  const protos = forwardedProto
+    .split(",")
+    .map((part) => part.trim().toLowerCase())
+    .filter(Boolean);
+  if (protos.length === 0) return null;
+
+  if (isCloudflareWorkersRuntime()) {
+    return protos[protos.length - 1] ?? null;
+  }
+
+  const proxyConfig = parseTrustedProxyConfig();
+  if (proxyConfig.mode === "none") {
+    return null;
+  }
+
+  if (proxyConfig.mode === "hops") {
+    const idx = Math.max(0, protos.length - proxyConfig.hops);
+    return protos[idx] ?? null;
+  }
+
+  const peerIp = readVerifiedPeerIp(headers);
+  if (!peerIp || !matchesTrustedCidrs(peerIp, proxyConfig.matchers)) {
+    return null;
+  }
+
+  return protos[protos.length - 1] ?? null;
+}
+
+export function isSecureRequest(headers: HeaderLike | undefined): boolean {
+  const proto = extractTrustedForwardedProto(headers);
+  if (proto) {
+    return proto === "https";
   }
   return process.env.NODE_ENV === "production";
 }
