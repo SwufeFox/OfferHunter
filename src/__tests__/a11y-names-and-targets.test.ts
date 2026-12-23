@@ -99,6 +99,18 @@ describe("OfferHuntWorkspace outreach links target size and label-in-name", () =
     assert.match(companyAnchor, /rel="noreferrer"/);
   });
 
+  it("applies compact-target-tight and aligns aria-label on Resume tab 打开投递页 link", () => {
+    const applyAnchor = findAnchor(/打开投递页 <span aria-hidden="true">↗<\/span>/, "打开投递页 link");
+    assert.match(applyAnchor, /className="[^"]*\bcompact-target-tight\b[^"]*"/);
+    const applyAriaLabel = applyAnchor.match(/aria-label=\{`([^`]+)`\}/)?.[1] ?? "";
+    assert.ok(
+      applyAriaLabel.startsWith("打开投递页"),
+      `Expected aria-label to start with "打开投递页", got: ${applyAriaLabel}`,
+    );
+    assert.match(applyAnchor, /target="_blank"/);
+    assert.match(applyAnchor, /rel="noreferrer"/);
+  });
+
   it("applies compact-target-tight and aligns aria-label on Email tab 打开官网 / 招聘页 link", () => {
     const applyAnchor = findAnchor(/打开官网 \/ 招聘页 <span aria-hidden="true">↗<\/span>/, "打开官网 / 招聘页 link");
     assert.match(applyAnchor, /className="[^"]*\bcompact-target-tight\b[^"]*"/);
@@ -109,5 +121,19 @@ describe("OfferHuntWorkspace outreach links target size and label-in-name", () =
     );
     assert.match(applyAnchor, /target="_blank"/);
     assert.match(applyAnchor, /rel="noreferrer"/);
+  });
+});
+
+describe("ResumeEvidence line-edit button label-in-name", () => {
+  it("starts line-edit button aria-label with visible text 编辑这一行 (WCAG 2.5.3 / G208)", () => {
+    const source = readSource("src/components/app/ResumeEvidence.tsx");
+    const buttons = Array.from(source.matchAll(/<button\b[\s\S]*?<\/button>/g), (m) => m[0]);
+    const editButton = buttons.find((button) => />\s*编辑这一行\s*<\/button>/.test(button));
+    assert.ok(editButton, "Expected line-edit button with 编辑这一行 visible label");
+    const ariaLabelTemplate = editButton.match(/aria-label=\{`([^`]+)`\}/)?.[1] ?? "";
+    assert.ok(
+      ariaLabelTemplate.startsWith("编辑这一行"),
+      `Expected line-edit button aria-label to start with "编辑这一行", got: ${ariaLabelTemplate}`,
+    );
   });
 });
