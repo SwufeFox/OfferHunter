@@ -300,26 +300,274 @@ nav[aria-label="求职工作台"] button {
   animation: gemini-spark-spin 5s linear infinite;
 }
 
+/* Initial-route CSS micro-interactions (replacing eager framer-motion) */
+@keyframes lucky-charm-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px) scale(0.92);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes nav-pill-in {
+  from {
+    opacity: 0.65;
+    transform: scale(0.94);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@keyframes tier-badge-in {
+  from {
+    opacity: 0.4;
+    transform: scale(0.94);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@keyframes dialog-backdrop-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes dialog-panel-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px) scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes nav-doc-line-sweep {
+  from {
+    stroke-dashoffset: 0.75;
+  }
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+
+@keyframes nav-briefcase-wiggle {
+  0% {
+    transform: scale(1.06) rotate(0deg);
+  }
+  33% {
+    transform: scale(1.06) rotate(-6deg);
+  }
+  66% {
+    transform: scale(1.06) rotate(4deg);
+  }
+  100% {
+    transform: scale(1.06) rotate(0deg);
+  }
+}
+
+@keyframes slider-label-in {
+  from {
+    opacity: 0;
+    transform: translateY(3px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes slider-stardust-twinkle {
+  0%,
+  100% {
+    opacity: 0.3;
+    transform: scale(0.85);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1.25);
+  }
+}
+
+.logo-spark-spin {
+  transform: rotate(var(--spark-rotate, 0deg)) scale(1);
+  transition: transform 320ms cubic-bezier(0.22, 1.25, 0.36, 1);
+}
+
+.group:hover .logo-spark-spin {
+  transform: rotate(var(--spark-rotate, 0deg)) scale(1.06);
+}
+
+.group:active .logo-spark-spin {
+  transform: rotate(var(--spark-rotate, 0deg)) scale(0.94);
+}
+
+.lucky-charm-toast {
+  animation: lucky-charm-in 240ms cubic-bezier(0.22, 1.2, 0.36, 1);
+}
+
+.nav-pill-active {
+  animation: nav-pill-in 200ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.tab-panel-transition {
+  transition: opacity 200ms ease-out, transform 260ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.nav-icon-svg {
+  transition: transform 240ms cubic-bezier(0.22, 1.25, 0.36, 1);
+}
+
+.nav-icon-part {
+  transform-box: fill-box;
+  transform-origin: center;
+  transition: transform 240ms cubic-bezier(0.22, 1.25, 0.36, 1), fill 220ms ease;
+}
+
+.nav-icon-fill {
+  transition: fill 220ms ease, fill-opacity 220ms ease;
+}
+
+.nav-icon-opacity {
+  transition: opacity 200ms ease;
+}
+
+.nav-icon-doc-line-1 {
+  stroke-dasharray: 1;
+  animation: nav-doc-line-sweep 350ms ease-out;
+}
+
+.nav-icon-doc-line-2 {
+  stroke-dasharray: 1;
+  animation: nav-doc-line-sweep 400ms ease-out 60ms backwards;
+}
+
+.nav-icon-briefcase-wiggle {
+  animation: nav-briefcase-wiggle 420ms ease-in-out;
+}
+
+.tier-badge-enter {
+  animation: tier-badge-in 220ms cubic-bezier(0.22, 1.2, 0.36, 1);
+}
+
+.tier-ultra-ring.tier-badge-enter {
+  animation:
+    gemini-spark-spin 5s linear infinite,
+    tier-badge-in 220ms cubic-bezier(0.22, 1.2, 0.36, 1);
+}
+
+.dialog-backdrop-enter {
+  animation: dialog-backdrop-in 150ms ease-out;
+}
+
+.dialog-panel-enter {
+  animation: dialog-panel-in 220ms cubic-bezier(0.22, 1.15, 0.36, 1);
+}
+
+.slider-label-enter {
+  animation: slider-label-in 140ms ease-out;
+}
+
+.slider-fill-transition {
+  transition: width 240ms cubic-bezier(0.22, 1.2, 0.36, 1);
+}
+
+.slider-fill-transition[data-dragging="true"] {
+  transition: width 30ms linear;
+}
+
+.slider-stardust-twinkle {
+  animation: slider-stardust-twinkle 2.2s ease-in-out infinite;
+}
+
+.slider-thumb-transition {
+  transition:
+    left 240ms cubic-bezier(0.22, 1.2, 0.36, 1),
+    width 200ms cubic-bezier(0.22, 1.2, 0.36, 1),
+    height 200ms cubic-bezier(0.22, 1.2, 0.36, 1),
+    box-shadow 200ms ease;
+}
+
+.slider-thumb-transition[data-dragging="true"] {
+  transition:
+    left 30ms linear,
+    width 120ms ease-out,
+    height 120ms ease-out,
+    box-shadow 120ms ease-out;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .gemini-spark-box:focus-within,
   .gemini-spark-box[data-active="true"],
   .tier-ultra-ring,
+  .tier-ultra-ring.tier-badge-enter,
+  .tier-badge-enter,
+  .logo-spark-spin,
+  .lucky-charm-toast,
+  .nav-pill-active,
+  .tab-panel-transition,
+  .nav-icon-svg,
+  .nav-icon-part,
+  .nav-icon-fill,
+  .nav-icon-opacity,
+  .nav-icon-doc-line-1,
+  .nav-icon-doc-line-2,
+  .nav-icon-briefcase-wiggle,
+  .dialog-backdrop-enter,
+  .dialog-panel-enter,
+  .slider-label-enter,
+  .slider-fill-transition,
+  .slider-stardust-twinkle,
+  .slider-thumb-transition,
   .animate-spin,
   .animate-pulse,
   .animate-bounce,
   .animate-ping {
     animation: none;
+    transition: none;
   }
 }
 
 :root[data-reduce-motion="true"] .gemini-spark-box:focus-within,
 :root[data-reduce-motion="true"] .gemini-spark-box[data-active="true"],
 :root[data-reduce-motion="true"] .tier-ultra-ring,
+:root[data-reduce-motion="true"] .tier-ultra-ring.tier-badge-enter,
+:root[data-reduce-motion="true"] .tier-badge-enter,
+:root[data-reduce-motion="true"] .logo-spark-spin,
+:root[data-reduce-motion="true"] .lucky-charm-toast,
+:root[data-reduce-motion="true"] .nav-pill-active,
+:root[data-reduce-motion="true"] .tab-panel-transition,
+:root[data-reduce-motion="true"] .nav-icon-svg,
+:root[data-reduce-motion="true"] .nav-icon-part,
+:root[data-reduce-motion="true"] .nav-icon-fill,
+:root[data-reduce-motion="true"] .nav-icon-opacity,
+:root[data-reduce-motion="true"] .nav-icon-doc-line-1,
+:root[data-reduce-motion="true"] .nav-icon-doc-line-2,
+:root[data-reduce-motion="true"] .nav-icon-briefcase-wiggle,
+:root[data-reduce-motion="true"] .dialog-backdrop-enter,
+:root[data-reduce-motion="true"] .dialog-panel-enter,
+:root[data-reduce-motion="true"] .slider-label-enter,
+:root[data-reduce-motion="true"] .slider-fill-transition,
+:root[data-reduce-motion="true"] .slider-stardust-twinkle,
+:root[data-reduce-motion="true"] .slider-thumb-transition,
 :root[data-reduce-motion="true"] .animate-spin,
 :root[data-reduce-motion="true"] .animate-pulse,
 :root[data-reduce-motion="true"] .animate-bounce,
 :root[data-reduce-motion="true"] .animate-ping {
   animation: none;
+  transition: none;
 }
 
 * {

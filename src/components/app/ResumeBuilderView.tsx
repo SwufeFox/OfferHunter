@@ -21,6 +21,7 @@ import {
   UserCircle2,
   UserX,
 } from "lucide-react";
+import { DeferredMotionConfig } from "@/components/app/DeferredMotionConfig";
 import { useMotionPreference } from "@/components/app/MotionPreferenceProvider";
 import { ResumeEvidence } from "@/components/app/ResumeEvidence";
 import { ResumePreviewFrame } from "@/components/app/ResumePreviewFrame";
@@ -1473,6 +1474,7 @@ export function ResumeBuilderView({
   }
 
   return (
+    <DeferredMotionConfig>
     <div className="space-y-3">
       <div className="rounded-[18px] bg-white p-3">
         <div className="flex flex-wrap items-end gap-2.5 sm:gap-3">
@@ -2132,5 +2134,6 @@ export function ResumeBuilderView({
         }}
       />
     </div>
+    </DeferredMotionConfig>
   );
 }

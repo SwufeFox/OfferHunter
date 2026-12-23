@@ -17,6 +17,7 @@ import {
   Undo2,
 } from "lucide-react";
 import { applyMaterialDynamicSeed } from "@/components/material/MaterialProvider";
+import { DeferredMotionConfig } from "@/components/app/DeferredMotionConfig";
 import { ImportJdDrawer } from "@/components/app/ImportJdDrawer";
 import { ResumeEvidence } from "@/components/app/ResumeEvidence";
 import { ResumePreviewFrame } from "@/components/app/ResumePreviewFrame";
@@ -639,6 +640,7 @@ export function OfferHuntWorkspace({
   }
 
   return (
+    <DeferredMotionConfig>
     <div className="space-y-3">
       <div className={mobileDetailOpen && selectedOffer ? "hidden lg:block" : "space-y-3"}>
       <form
@@ -1741,5 +1743,6 @@ export function OfferHuntWorkspace({
         }}
       />
     </div>
+    </DeferredMotionConfig>
   );
 }
