@@ -40,8 +40,8 @@ export function ConfirmDialog({
       busy={busy}
       initialFocusRef={cancelButtonRef}
       fallbackFocusRef={fallbackFocusRef}
-      backdropClassName="fixed inset-0 z-50 flex items-center justify-center bg-black/35 p-4 backdrop-blur-[2px]"
-      panelClassName="w-full max-w-sm rounded-[24px] border border-[var(--md-sys-color-outline-variant)]/70 bg-white p-6 shadow-xl"
+      backdropClassName="bg-black/35 p-2 backdrop-blur-[2px] sm:p-4"
+      panelClassName="w-full max-w-sm rounded-[24px] border border-[var(--md-sys-color-outline-variant)]/70 bg-white p-5 shadow-xl sm:p-6"
     >
       {({ titleId, descriptionId }) => (
         <>

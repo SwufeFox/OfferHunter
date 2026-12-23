@@ -98,8 +98,7 @@ export function FeedbackAndPrivacyBar({ currentView }: FeedbackAndPrivacyBarProp
         role="dialog"
         hasDescription
         busy={submitting}
-        backdropClassName="fixed inset-0 z-50 flex items-center justify-center bg-black/35 p-4"
-        panelClassName="w-full max-w-md rounded-[24px] bg-white p-6 shadow-xl"
+        panelClassName="w-full max-w-md rounded-[24px] bg-white p-5 shadow-xl sm:p-6"
       >
         {({ titleId, descriptionId }) => (
           <>
