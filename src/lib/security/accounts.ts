@@ -138,7 +138,6 @@ export async function registerAccount(input: {
   password: string;
   name?: string;
   currentWorkspaceId: string;
-  initialTier?: UserTier;
 }): Promise<{ ok: true; account: AccountRecord } | { ok: false; error: string }> {
   const email = normalizeEmail(input.email);
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
@@ -159,7 +158,7 @@ export async function registerAccount(input: {
     name: (input.name ?? "").trim().slice(0, 32) || email.split("@")[0] || "求职者",
     passwordHash: await hashPassword(input.password, salt),
     passwordSalt: salt,
-    tier: input.initialTier ?? getDefaultTier(),
+    tier: getDefaultTier(),
     workspaceId: input.currentWorkspaceId,
     createdAt: now,
     updatedAt: now,
@@ -225,6 +224,14 @@ export function buildGuestTierCookie(tier: UserTier, headers?: HeaderLike): stri
   });
 }
 
+export function buildClearGuestTierCookie(headers?: HeaderLike): string {
+  return buildCookieString(TIER_COOKIE_NAME, "", {
+    maxAge: 0,
+    secure: isSecureRequest(headers),
+    httpOnly: true,
+  });
+}
+
 export function readAccountCookie(
   headers: HeaderLike | undefined,
 ): { accountId: string; workspaceId: string; tier: UserTier } | null {
@@ -238,9 +245,12 @@ export function readAccountCookie(
   return { accountId, workspaceId, tier };
 }
 
-export function readEffectiveTier(headers: HeaderLike | undefined): UserTier {
+export async function readEffectiveTier(headers: HeaderLike | undefined): Promise<UserTier> {
   const acct = readAccountCookie(headers);
-  if (acct) return acct.tier;
+  if (acct) {
+    const account = await getAccountById(acct.accountId);
+    return account ? account.tier : getDefaultTier();
+  }
   const cookies = parseCookieHeader(readHeaderValue(headers, "cookie"));
   const guestTier = verifySignedToken(cookies[TIER_COOKIE_NAME], "oh_tier");
   if (isValidTier(guestTier)) return guestTier;

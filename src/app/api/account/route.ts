@@ -3,6 +3,7 @@ import {
   allowSelfTierSwitch,
   buildAccountSessionCookie,
   buildClearAccountCookie,
+  buildClearGuestTierCookie,
   buildGuestTierCookie,
   getAccountById,
   loginAccount,
@@ -35,7 +36,13 @@ import {
   getClientIp,
   resolveWorkspaceSession,
 } from "@/lib/security/session";
-import { getTierConfig, isValidTier, TIER_CONFIGS, type UserTier } from "@/lib/security/tiers";
+import {
+  getDefaultTier,
+  getTierConfig,
+  isValidTier,
+  TIER_CONFIGS,
+  type UserTier,
+} from "@/lib/security/tiers";
 import { recordTelemetryEvent } from "@/lib/telemetry/events";
 
 const TIER_RANK: Record<UserTier, number> = { free: 0, pro: 1, ultra: 2 };
@@ -135,7 +142,10 @@ async function buildAccountPayload(
     }
   }
 
-  const tier: UserTier = overrideTier ?? account?.tier ?? readEffectiveTier(req.headers);
+  const tier: UserTier =
+    overrideTier ??
+    account?.tier ??
+    (acctCookie ? getDefaultTier() : await readEffectiveTier(req.headers));
   const tierConfig = getTierConfig(tier);
   const referral = referralStats ? toPublicReferralSummary(referralStats) : undefined;
 
@@ -202,7 +212,6 @@ export async function POST(req: Request) {
   const acctCookie = readAccountCookie(req.headers);
   const guestSession = resolveWorkspaceSession(req.headers);
   const workspaceCookie = buildWorkspaceCookieHeader(guestSession, req.headers);
-  const currentTier = readEffectiveTier(req.headers);
 
   if (
     (body.action === "claim_referral" || body.action === "claim_referral_reward") &&
@@ -214,6 +223,15 @@ export async function POST(req: Request) {
 
   // Never block logout or tier upgrades behind tight IP rate limits (e.g. campus NAT WiFi).
   // Scope brute-force protection specifically to password login / registration / code redemption / referrals.
+  if (body.action === "register") {
+    const ipRl = await checkRateLimit(`acct:register:ip:${ip}`, 10, 60 * 60 * 1000);
+    if (!ipRl.allowed) {
+      return NextResponse.json(
+        { error: `当前网络注册过于频繁，请 ${ipRl.retryAfterSec} 秒后再试。` },
+        { status: 429, headers: { "Retry-After": String(ipRl.retryAfterSec) } },
+      );
+    }
+  }
   if (body.action === "login" || body.action === "register") {
     const emailBucket = normalizeEmail(body.email ?? "").slice(0, 80) || "anon";
     const rl = await checkRateLimit(`acct:${body.action}:${ip}:${emailBucket}`, 15, 5 * 60 * 1000);
@@ -264,7 +282,6 @@ export async function POST(req: Request) {
       password: body.password ?? "",
       name: body.name,
       currentWorkspaceId: guestSession.workspaceId,
-      initialTier: currentTier,
     });
     if (!result.ok) {
       return NextResponse.json({ error: result.error }, { status: 400 });
@@ -275,6 +292,7 @@ export async function POST(req: Request) {
       { headers: { "Cache-Control": "private, no-store" } },
     );
     res.headers.append("Set-Cookie", buildAccountSessionCookie(result.account, req.headers));
+    res.headers.append("Set-Cookie", buildClearGuestTierCookie(req.headers));
     return res;
   }
 
@@ -304,6 +322,7 @@ export async function POST(req: Request) {
       { headers: { "Cache-Control": "private, no-store" } },
     );
     res.headers.append("Set-Cookie", buildClearAccountCookie(req.headers));
+    res.headers.append("Set-Cookie", buildClearGuestTierCookie(req.headers));
     return res;
   }
 

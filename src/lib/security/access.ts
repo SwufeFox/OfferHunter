@@ -10,11 +10,11 @@ import {
   type HeaderLike,
   type WorkspaceSession,
 } from "./session";
-import { readAccountCookie, readEffectiveTier } from "./accounts";
+import { getAccountById, readAccountCookie, readEffectiveTier } from "./accounts";
 import { recordBetaAiCall } from "./beta-budget";
 import { checkRateLimit } from "./rate-limit";
 import { deriveSigningKey, safeEqual } from "./signing-secret";
-import { getTierConfig, type TierConfig, type UserTier } from "./tiers";
+import { getDefaultTier, getTierConfig, type TierConfig, type UserTier } from "./tiers";
 
 export const AUTH_COOKIE_NAME = "oh_auth";
 const AUTH_MAX_AGE_SECONDS = 60 * 60 * 24 * 30; // 30 days
@@ -149,17 +149,40 @@ export function getRateLimitKeys(
   };
 }
 
+const AI_IP_CEILING_MULTIPLIER = 1.5;
+
+export function getAiIpCeilingLimits(tierConfig: TierConfig): {
+  shortLimit: number;
+  dailyLimit: number;
+} {
+  return {
+    shortLimit: Math.max(
+      tierConfig.aiPer10m,
+      Math.ceil(tierConfig.aiPer10m * AI_IP_CEILING_MULTIPLIER),
+    ),
+    dailyLimit: Math.max(
+      tierConfig.aiPerDay,
+      Math.ceil(tierConfig.aiPerDay * AI_IP_CEILING_MULTIPLIER),
+    ),
+  };
+}
+
 export async function guardApiRequest(
   req: Request,
   options: { rateLimit?: RateLimitProfile; requireAuth?: boolean } = {},
 ): Promise<GuardResult | GuardError> {
-  const acct = readAccountCookie(req.headers);
+  const acctCookie = readAccountCookie(req.headers);
+  const account = acctCookie ? await getAccountById(acctCookie.accountId) : null;
   const guestSession = resolveWorkspaceSession(req.headers);
-  const workspaceId = acct?.workspaceId ?? guestSession.workspaceId;
-  const session: WorkspaceSession = acct
-    ? { workspaceId: acct.workspaceId, isNew: false }
+  const workspaceId = account?.workspaceId ?? guestSession.workspaceId;
+  const session: WorkspaceSession = account
+    ? { workspaceId: account.workspaceId, isNew: false }
     : guestSession;
-  const tier = readEffectiveTier(req.headers);
+  const tier: UserTier = account
+    ? account.tier
+    : acctCookie
+      ? getDefaultTier()
+      : await readEffectiveTier(req.headers);
   const tierConfig = getTierConfig(tier);
   const ip = getClientIp(req.headers);
   const workspaceCookie = buildWorkspaceCookieHeader(session, req.headers);
@@ -183,7 +206,7 @@ export async function guardApiRequest(
     const cfg = getRateLimits(options.rateLimit, tierConfig);
     const { shortKey, dailyKey } = getRateLimitKeys(options.rateLimit, {
       ip,
-      accountId: acct?.accountId ?? null,
+      accountId: account?.id ?? null,
     });
     const shortCheck = await checkRateLimit(shortKey, cfg.shortLimit, cfg.shortWindowMs);
     if (!shortCheck.allowed) {
@@ -238,6 +261,61 @@ export async function guardApiRequest(
         };
       }
     }
+
+    if (options.rateLimit === "ai") {
+      const ipCeiling = getAiIpCeilingLimits(tierConfig);
+      const ipShortCheck = await checkRateLimit(
+        `ai:ip-ceiling:short:${ip}`,
+        ipCeiling.shortLimit,
+        cfg.shortWindowMs,
+      );
+      if (!ipShortCheck.allowed) {
+        return {
+          ok: false,
+          response: new Response(
+            JSON.stringify({
+              error: `当前网络 AI 请求过于频繁，请 ${ipShortCheck.retryAfterSec} 秒后重试。`,
+              code: "RATE_LIMITED",
+              tier,
+            }),
+            {
+              status: 429,
+              headers: {
+                "Content-Type": "application/json; charset=utf-8",
+                "Cache-Control": "private, no-store",
+                "Retry-After": String(ipShortCheck.retryAfterSec),
+              },
+            },
+          ),
+        };
+      }
+
+      const ipDailyCheck = await checkRateLimit(
+        `ai:ip-ceiling:day:${ip}`,
+        ipCeiling.dailyLimit,
+        24 * 60 * 60 * 1000,
+      );
+      if (!ipDailyCheck.allowed) {
+        return {
+          ok: false,
+          response: new Response(
+            JSON.stringify({
+              error: "当前网络今日 AI 使用额度已达上限，请明日再试。",
+              code: "DAILY_LIMIT_REACHED",
+              tier,
+            }),
+            {
+              status: 429,
+              headers: {
+                "Content-Type": "application/json; charset=utf-8",
+                "Cache-Control": "private, no-store",
+                "Retry-After": String(ipDailyCheck.retryAfterSec),
+              },
+            },
+          ),
+        };
+      }
+    }
   }
 
   if (options.rateLimit === "ai") {
@@ -248,7 +326,7 @@ export async function guardApiRequest(
     ok: true,
     session,
     workspaceId,
-    accountId: acct?.accountId ?? null,
+    accountId: account?.id ?? null,
     tier,
     tierConfig,
     ip,
