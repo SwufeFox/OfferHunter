@@ -192,7 +192,7 @@ export function renderOfferHunterHtml(input: RenderResumeInput): string {
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data: blob:;">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src 'self' data: blob:;">
   <title>${escHtml(input.header.name)} - ${escHtml(input.header.targetRole)}</title>
   <style>${resumeStyles(input.aesthetic)}</style>
 </head>

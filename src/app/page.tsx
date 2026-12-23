@@ -154,7 +154,10 @@ export default function OfferHuntApp() {
   const focusOfferRequestRef = useRef(focusOfferRequest);
   focusOfferRequestRef.current = focusOfferRequest;
 
+  const bootstrapEpochRef = useRef(0);
+
   const bootstrap = useCallback(async () => {
+    const epoch = ++bootstrapEpochRef.current;
     setLoadFailed(false);
     setScopeStatus({ bootstrap: "loading", resumes: "idle", offers: "idle" });
     inFlightScopesRef.current = {};
@@ -165,6 +168,7 @@ export default function OfferHuntApp() {
         fetch("/api/store?scope=bootstrap"),
         fetch("/api/account").catch(() => null),
       ]);
+      if (bootstrapEpochRef.current !== epoch) return;
 
       if (authRes.ok) {
         const authData = (await authRes.json()) as {
@@ -172,6 +176,7 @@ export default function OfferHuntApp() {
           authenticated?: boolean;
           features?: { websiteCapture?: boolean };
         };
+        if (bootstrapEpochRef.current !== epoch) return;
         if (typeof authData.features?.websiteCapture === "boolean") {
           setWebsiteCaptureSupported(authData.features.websiteCapture);
         }
@@ -188,6 +193,7 @@ export default function OfferHuntApp() {
       }
       if (!storeRes.ok) throw new Error();
       const slice = (await storeRes.json()) as BootstrapStoreSlice;
+      if (bootstrapEpochRef.current !== epoch) return;
       setStore({
         profile: slice.profile,
         materials: slice.materials,
@@ -201,6 +207,7 @@ export default function OfferHuntApp() {
       let acctData: AccountSnapshot | null = null;
       if (acctRes?.ok) {
         acctData = (await acctRes.json()) as AccountSnapshot;
+        if (bootstrapEpochRef.current !== epoch) return;
         setAccountSnapshot(acctData);
       }
       if (typeof window !== "undefined") {
@@ -262,6 +269,7 @@ export default function OfferHuntApp() {
       }
       trackEvent("app_loaded");
     } catch {
+      if (bootstrapEpochRef.current !== epoch) return;
       setScopeStatus((prev) => ({ ...prev, bootstrap: "error" }));
       setLoadFailed(true);
     }
@@ -273,6 +281,7 @@ export default function OfferHuntApp() {
     const existing = inFlightScopesRef.current[scope];
     if (existing) return existing;
 
+    const epoch = bootstrapEpochRef.current;
     setScopeStatus((prev) => ({ ...prev, [scope]: "loading" }));
     const query = selectedId
       ? `/api/store?scope=${scope}&selectedId=${encodeURIComponent(selectedId)}`
@@ -282,6 +291,7 @@ export default function OfferHuntApp() {
     task = (async () => {
       try {
         const res = await fetch(query);
+        if (bootstrapEpochRef.current !== epoch) return;
         if (res.status === 401) {
           setAuthRequired(true);
           return;
@@ -289,6 +299,7 @@ export default function OfferHuntApp() {
         if (!res.ok) throw new Error(`Failed to load scope ${scope}`);
         if (scope === "resumes") {
           const data = (await res.json()) as ResumesStoreSlice;
+          if (bootstrapEpochRef.current !== epoch) return;
           setStore((current) =>
             current
               ? {
@@ -303,6 +314,7 @@ export default function OfferHuntApp() {
           );
         } else {
           const data = (await res.json()) as OffersStoreSlice;
+          if (bootstrapEpochRef.current !== epoch) return;
           setStore((current) =>
             current
               ? {
@@ -320,6 +332,7 @@ export default function OfferHuntApp() {
         }
         setScopeStatus((prev) => ({ ...prev, [scope]: "loaded" }));
       } catch {
+        if (bootstrapEpochRef.current !== epoch) return;
         setScopeStatus((prev) => ({ ...prev, [scope]: "error" }));
       } finally {
         if (inFlightScopesRef.current[scope] === task) {
@@ -335,6 +348,24 @@ export default function OfferHuntApp() {
   useEffect(() => {
     void bootstrap();
   }, [bootstrap]);
+
+  // Reload the active lazy view scope whenever bootstrap() resets scopes to idle (e.g. account switch or invite unlock)
+  useEffect(() => {
+    if (!store || authRequired || scopeStatus.bootstrap !== "loaded") return;
+    if (view === "builder" && scopeStatus.resumes === "idle") {
+      void ensureScopeLoaded("resumes");
+    } else if (view === "radar" && scopeStatus.offers === "idle") {
+      void ensureScopeLoaded("offers");
+    }
+  }, [
+    store,
+    authRequired,
+    scopeStatus.bootstrap,
+    scopeStatus.resumes,
+    scopeStatus.offers,
+    view,
+    ensureScopeLoaded,
+  ]);
 
   useEffect(() => {
     if (typeof window === "undefined" || typeof window.matchMedia !== "function") return;
@@ -597,6 +628,7 @@ export default function OfferHuntApp() {
                   <div className="short-vh-flow mx-auto h-full max-w-7xl">
                     <ProfileMentorView
                       store={store}
+                      active={view === "mentor"}
                       onStoreUpdated={updateStoreState}
                       onGoToBuilder={handleGoToBuilder}
                       resetSignal={workspaceResetSignal}

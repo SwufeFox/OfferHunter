@@ -49,6 +49,7 @@ interface AccountCacheEntry {
 
 export interface GetAccountOptions {
   bypassCache?: boolean;
+  minUpdatedAt?: number;
 }
 
 function getAccountCache(): Map<string, AccountCacheEntry> {
@@ -56,6 +57,28 @@ function getAccountCache(): Map<string, AccountCacheEntry> {
     __offerhuntAccountCache?: Map<string, AccountCacheEntry>;
   };
   return (holder.__offerhuntAccountCache ??= new Map());
+}
+
+function getAccountGenerations(): Map<string, number> {
+  const holder = globalThis as typeof globalThis & {
+    __offerhuntAccountGenerations?: Map<string, number>;
+  };
+  return (holder.__offerhuntAccountGenerations ??= new Map());
+}
+
+function getAccountGeneration(id: string): number {
+  return getAccountGenerations().get(id) ?? 0;
+}
+
+function bumpAccountGeneration(id: string): number {
+  const gens = getAccountGenerations();
+  const next = (gens.get(id) ?? 0) + 1;
+  if (!gens.has(id) && gens.size >= ACCOUNT_CACHE_MAX_ENTRIES * 2) {
+    const oldest = gens.keys().next().value;
+    if (oldest) gens.delete(oldest);
+  }
+  gens.set(id, next);
+  return next;
 }
 
 function getCachedAccount(id: string, now = Date.now()): AccountRecord | null {
@@ -91,8 +114,25 @@ function setCachedAccount(account: AccountRecord, now = Date.now()): void {
   });
 }
 
+function refreshExistingCachedAccount(account: AccountRecord, now = Date.now()): void {
+  const cache = getAccountCache();
+  const existing = cache.get(account.id);
+  if (!existing) return;
+  if (existing.expiresAt <= now) {
+    cache.delete(account.id);
+    return;
+  }
+  if (account.updatedAt >= existing.record.updatedAt) {
+    cache.set(account.id, {
+      record: Object.freeze({ ...account }),
+      expiresAt: existing.expiresAt,
+    });
+  }
+}
+
 export function resetAccountCache(): void {
   getAccountCache().clear();
+  getAccountGenerations().clear();
 }
 
 export type AccountTokenPurpose = "oh_acct" | "oh_tier";
@@ -173,34 +213,44 @@ export async function getAccountById(
   if (!/^[a-z0-9]{16,48}$/.test(id)) return null;
   const useCache = usesR2Storage();
   const bypassCache = options?.bypassCache === true;
+  const minUpdatedAt = options?.minUpdatedAt;
   if (useCache && !bypassCache) {
     const cached = getCachedAccount(id);
-    if (cached) return cached;
+    if (cached && (minUpdatedAt === undefined || cached.updatedAt >= minUpdatedAt)) {
+      return cached;
+    }
   }
+  const readGeneration = useCache ? getAccountGeneration(id) : 0;
   const record = await readJsonFile<AccountRecord>(`by-id/${id}.json`);
-  if (useCache) {
+  if (useCache && getAccountGeneration(id) === readGeneration) {
     if (!record) {
       getAccountCache().delete(id);
     } else if (!bypassCache) {
       setCachedAccount(record);
+    } else {
+      refreshExistingCachedAccount(record);
     }
   }
   return record;
 }
 
 async function saveAccount(account: AccountRecord): Promise<void> {
+  const useCache = usesR2Storage();
+  const writeGeneration = useCache ? bumpAccountGeneration(account.id) : 0;
   try {
     await Promise.all([
       writeJsonFile(`by-id/${account.id}.json`, account),
       writeJsonFile(`by-email/${emailKey(account.email)}.json`, account),
     ]);
   } catch (err) {
-    if (usesR2Storage()) {
+    if (useCache) {
+      bumpAccountGeneration(account.id);
       getAccountCache().delete(account.id);
     }
     throw err;
   }
-  if (usesR2Storage()) {
+  if (useCache && getAccountGeneration(account.id) === writeGeneration) {
+    bumpAccountGeneration(account.id);
     setCachedAccount(account);
   }
 }
@@ -272,13 +322,14 @@ export async function updateAccountTier(
   const account = await getAccountById(accountId, { bypassCache: true });
   if (!account) return null;
   account.tier = tier;
-  account.updatedAt = Date.now();
+  account.updatedAt = Math.max(Date.now(), account.updatedAt + 1);
   await saveAccount(account);
   return account;
 }
 
 export function buildAccountSessionCookie(account: AccountRecord, headers?: HeaderLike): string {
-  const payload = `${account.id}:${account.workspaceId}:${account.tier}`;
+  const updatedAt = Number.isFinite(account.updatedAt) ? Math.floor(account.updatedAt) : 0;
+  const payload = `${account.id}:${account.workspaceId}:${account.tier}:${updatedAt}`;
   return buildCookieString(
     ACCOUNT_COOKIE_NAME,
     signToken(payload, "oh_acct", ACCOUNT_COOKIE_MAX_AGE),
@@ -316,21 +367,30 @@ export function buildClearGuestTierCookie(headers?: HeaderLike): string {
 
 export function readAccountCookie(
   headers: HeaderLike | undefined,
-): { accountId: string; workspaceId: string; tier: UserTier } | null {
+): { accountId: string; workspaceId: string; tier: UserTier; updatedAt?: number } | null {
   const cookies = parseCookieHeader(readHeaderValue(headers, "cookie"));
   const verified = verifySignedToken(cookies[ACCOUNT_COOKIE_NAME], "oh_acct");
   if (!verified) return null;
   const parts = verified.split(":");
-  if (parts.length !== 3) return null;
-  const [accountId, workspaceId, tier] = parts;
+  if (parts.length !== 3 && parts.length !== 4) return null;
+  const [accountId, workspaceId, tier, rawUpdatedAt] = parts;
   if (!accountId || !workspaceId || !isValidTier(tier)) return null;
-  return { accountId, workspaceId, tier };
+  let updatedAt: number | undefined;
+  if (rawUpdatedAt !== undefined) {
+    if (!/^\d+$/.test(rawUpdatedAt)) return null;
+    const parsed = Number.parseInt(rawUpdatedAt, 10);
+    if (!Number.isSafeInteger(parsed)) return null;
+    updatedAt = parsed;
+  }
+  return updatedAt !== undefined
+    ? { accountId, workspaceId, tier, updatedAt }
+    : { accountId, workspaceId, tier };
 }
 
 export async function readEffectiveTier(headers: HeaderLike | undefined): Promise<UserTier> {
   const acct = readAccountCookie(headers);
   if (acct) {
-    const account = await getAccountById(acct.accountId);
+    const account = await getAccountById(acct.accountId, { minUpdatedAt: acct.updatedAt });
     return account ? account.tier : getDefaultTier();
   }
   const cookies = parseCookieHeader(readHeaderValue(headers, "cookie"));

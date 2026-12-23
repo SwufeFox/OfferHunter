@@ -14,9 +14,14 @@ interface BucketState {
   expiresAt: number;
 }
 
+interface ActiveRunSlot {
+  token: symbol;
+  expiresAt: number;
+}
+
 interface LocalRateLimitState {
   buckets: Map<string, BucketState>;
-  activeRuns: Map<string, number>;
+  activeRuns: Map<string, ActiveRunSlot[]>;
   lastPrunedAt: number;
 }
 
@@ -318,20 +323,36 @@ export async function peekRateLimitCount(key: string, windowMs: number): Promise
  * Prevents a single workspace from stacking concurrent long-running LLM/Agent calls.
  * Auto-expires after ttlMs in case a request terminates unexpectedly.
  */
-export function acquireRunSlot(workspaceId: string, ttlMs = 190_000): (() => void) | null {
+export function acquireRunSlot(
+  workspaceId: string,
+  ttlMs = 190_000,
+  maxConcurrent = 1,
+): (() => void) | null {
   const store = getLocalState();
   const now = Date.now();
-  const existing = store.activeRuns.get(workspaceId);
-  if (existing && existing > now) {
+  const cap = Math.max(1, Math.floor(maxConcurrent));
+  const current = (store.activeRuns.get(workspaceId) ?? []).filter((slot) => slot.expiresAt > now);
+  if (current.length >= cap) {
+    if (current.length > 0) {
+      store.activeRuns.set(workspaceId, current);
+    } else {
+      store.activeRuns.delete(workspaceId);
+    }
     return null;
   }
-  const expiresAt = now + ttlMs;
-  store.activeRuns.set(workspaceId, expiresAt);
+  const slot: ActiveRunSlot = { token: Symbol("run-slot"), expiresAt: now + ttlMs };
+  current.push(slot);
+  store.activeRuns.set(workspaceId, current);
   let released = false;
   return () => {
     if (released) return;
     released = true;
-    if (store.activeRuns.get(workspaceId) === expiresAt) {
+    const active = store.activeRuns.get(workspaceId);
+    if (!active) return;
+    const remaining = active.filter((item) => item.token !== slot.token && item.expiresAt > Date.now());
+    if (remaining.length > 0) {
+      store.activeRuns.set(workspaceId, remaining);
+    } else {
       store.activeRuns.delete(workspaceId);
     }
   };

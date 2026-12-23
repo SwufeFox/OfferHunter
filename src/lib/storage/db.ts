@@ -15,6 +15,7 @@ import {
   cfStoreGetMany,
   createRevisionToken,
   getCloudRequestContext,
+  getCloudStorageMode,
   usesCloudStorage,
 } from "@/lib/storage/cf-store";
 import {
@@ -202,7 +203,7 @@ export interface OffersStoreSlice {
 
 const BLOB_REF_PREFIX = "offerhunt-blob://";
 
-function isBlobRef(value?: string | null): value is `${typeof BLOB_REF_PREFIX}${string}` {
+export function isBlobRef(value?: string | null): value is `${typeof BLOB_REF_PREFIX}${string}` {
   return typeof value === "string" && value.startsWith(BLOB_REF_PREFIX);
 }
 
@@ -534,15 +535,44 @@ interface WorkspaceCacheEntry {
   pending: { promise: Promise<StoreSnapshot> } | null;
   lastCheckedAt: number;
   cacheGeneration: number;
+  snapshotVersion: number;
   blobCache: Map<string, string>;
 }
 
 function setWorkspaceBlobCache(entry: WorkspaceCacheEntry, hash: string, value: string): void {
-  if (!entry.blobCache.has(hash) && entry.blobCache.size >= MAX_CACHED_BLOBS_PER_WORKSPACE) {
+  if (entry.blobCache.has(hash)) {
+    entry.blobCache.delete(hash);
+  } else if (entry.blobCache.size >= MAX_CACHED_BLOBS_PER_WORKSPACE) {
     const oldestHash = entry.blobCache.keys().next().value;
     if (oldestHash) entry.blobCache.delete(oldestHash);
   }
   entry.blobCache.set(hash, value);
+}
+
+function setPartitionedBlobCache(
+  target: { blobCache: Map<string, string>; blobHashByValue: Map<string, string> },
+  hash: string,
+  value: string,
+): void {
+  if (target.blobCache.has(hash)) {
+    const prevValue = target.blobCache.get(hash);
+    if (prevValue !== undefined && prevValue !== value) {
+      target.blobHashByValue.delete(prevValue);
+    }
+    target.blobCache.delete(hash);
+  } else {
+    while (target.blobCache.size >= MAX_CACHED_BLOBS_PER_WORKSPACE) {
+      const oldestHash = target.blobCache.keys().next().value;
+      if (!oldestHash) break;
+      const oldestValue = target.blobCache.get(oldestHash);
+      target.blobCache.delete(oldestHash);
+      if (oldestValue !== undefined) {
+        target.blobHashByValue.delete(oldestValue);
+      }
+    }
+  }
+  target.blobCache.set(hash, value);
+  target.blobHashByValue.set(value, hash);
 }
 
 type ResolvedStoreReadState =
@@ -554,6 +584,7 @@ interface StoreCacheState {
   snapshotsByDb: WeakMap<OfferHuntDatabase, StoreSnapshot>;
   requestPending: WeakMap<object, Map<string, Promise<StoreSnapshot>>>;
   requestManifestPending: WeakMap<object, Map<string, Promise<ResolvedStoreReadState>>>;
+  r2WriteQueues: Map<string, Promise<void>>;
 }
 
 function getStoreCache(): StoreCacheState {
@@ -563,10 +594,36 @@ function getStoreCache(): StoreCacheState {
     snapshotsByDb: new WeakMap(),
     requestPending: new WeakMap(),
     requestManifestPending: new WeakMap(),
+    r2WriteQueues: new Map(),
   });
   cache.requestPending ??= new WeakMap();
   cache.requestManifestPending ??= new WeakMap();
+  cache.r2WriteQueues ??= new Map();
   return cache;
+}
+
+/**
+ * Serializes same-isolate R2 writes per workspace without blocking concurrent cloud reads
+ * or creating local filesystem lock entries, preventing non-atomic R2 entity puts from racing.
+ */
+async function withR2WriteSerialization<T>(workspaceId: string, fn: () => Promise<T>): Promise<T> {
+  const queues = getStoreCache().r2WriteQueues;
+  const previous = queues.get(workspaceId) ?? Promise.resolve();
+  let releaseNext!: () => void;
+  const current = new Promise<void>((resolve) => {
+    releaseNext = resolve;
+  });
+  const tail = previous.then(() => current);
+  queues.set(workspaceId, tail);
+  await previous;
+  try {
+    return await fn();
+  } finally {
+    releaseNext();
+    if (queues.get(workspaceId) === tail) {
+      queues.delete(workspaceId);
+    }
+  }
 }
 
 function getRequestManifestPendingMap(
@@ -604,6 +661,7 @@ function getWorkspaceCache(workspaceId: string): WorkspaceCacheEntry {
       pending: null,
       lastCheckedAt: 0,
       cacheGeneration: 0,
+      snapshotVersion: 0,
       blobCache: new Map(),
     };
     cache.byWorkspace.set(workspaceId, entry);
@@ -827,13 +885,11 @@ export async function resolveWorkspaceBlob(
   const latestPart =
     latestSnapshot?.storageFormat === "partitioned" ? latestSnapshot.partitioned : undefined;
   if (latestPart) {
-    latestPart.blobCache.set(hash, entry.text);
-    latestPart.blobHashByValue.set(entry.text, hash);
+    setPartitionedBlobCache(latestPart, hash, entry.text);
     latestPart.knownBlobHashes.add(hash);
   }
   if (part && part !== latestPart) {
-    part.blobCache.set(hash, entry.text);
-    part.blobHashByValue.set(entry.text, hash);
+    setPartitionedBlobCache(part, hash, entry.text);
     part.knownBlobHashes.add(hash);
   }
   return entry.text;
@@ -854,8 +910,7 @@ function externalizeDataUrl(
   let hash = collector.blobHashByValue.get(value);
   if (!hash) {
     hash = createHash("sha256").update(value, "utf-8").digest("hex");
-    collector.blobHashByValue.set(value, hash);
-    collector.blobCache.set(hash, value);
+    setPartitionedBlobCache(collector, hash, value);
   }
   if (!collector.knownBlobHashes.has(hash) && !collector.pendingByHash.has(hash)) {
     collector.pendingByHash.set(hash, value);
@@ -1274,17 +1329,42 @@ function createSnapshot(
 function publishSnapshot(
   workspaceId: string,
   snapshot: StoreSnapshot,
-  options?: { expectedGeneration?: number; incrementGeneration?: boolean },
+  options?: {
+    expectedGeneration?: number;
+    expectedSnapshotVersion?: number;
+    expectedWriteGeneration?: number;
+    incrementGeneration?: boolean;
+    isWrite?: boolean;
+  },
 ): void {
   const cache = getWorkspaceCache(workspaceId);
+  if (
+    options?.expectedWriteGeneration !== undefined &&
+    cache.cacheGeneration !== options.expectedWriteGeneration
+  ) {
+    // Another write committed on this isolate while our write was in flight; avoid reverting
+    // cache.snapshot to an older state and mark stale so the next read revalidates storage.
+    cache.lastCheckedAt = 0;
+    return;
+  }
   if (
     options?.expectedGeneration !== undefined &&
     cache.cacheGeneration !== options.expectedGeneration
   ) {
     return;
   }
-  if (options?.incrementGeneration) {
+  if (
+    options?.expectedSnapshotVersion !== undefined &&
+    cache.snapshotVersion !== options.expectedSnapshotVersion
+  ) {
+    return;
+  }
+  const fingerprintChanged = cache.snapshot?.fingerprint !== snapshot.fingerprint;
+  if (options?.isWrite || options?.incrementGeneration) {
     cache.cacheGeneration += 1;
+    cache.snapshotVersion += 1;
+  } else if (fingerprintChanged) {
+    cache.snapshotVersion += 1;
   }
   cache.snapshot = snapshot;
   cache.lastCheckedAt = Date.now();
@@ -1971,19 +2051,29 @@ async function loadLatestSnapshot(workspaceId: string, force = false): Promise<S
     }
   }
 
-  const readGeneration = getWorkspaceCache(workspaceId).cacheGeneration;
+  const startCache = getWorkspaceCache(workspaceId);
+  const readGeneration = startCache.cacheGeneration;
+  const readSnapshotVersion = startCache.snapshotVersion;
+  const readPublishOpts = {
+    expectedGeneration: readGeneration,
+    expectedSnapshotVersion: readSnapshotVersion,
+  };
   const pending = (async () => {
     const existing = getWorkspaceCache(workspaceId).snapshot as InternalStoreSnapshot | null;
     const touchLastChecked = () => {
       const latestCache = getWorkspaceCache(workspaceId);
-      if (latestCache.cacheGeneration === readGeneration && latestCache.snapshot === existing) {
+      if (
+        latestCache.cacheGeneration === readGeneration &&
+        latestCache.snapshotVersion === readSnapshotVersion &&
+        latestCache.snapshot === existing
+      ) {
         latestCache.lastCheckedAt = Date.now();
       }
     };
     if (isCloud) {
       if (!existing || force) {
         const snapshot = await loadSnapshotFromDisk(workspaceId, "unknown", existing);
-        publishSnapshot(workspaceId, snapshot, { expectedGeneration: readGeneration });
+        publishSnapshot(workspaceId, snapshot, readPublishOpts);
         return snapshot;
       }
 
@@ -2003,7 +2093,7 @@ async function loadLatestSnapshot(workspaceId: string, force = false): Promise<S
             result.etag,
             existing,
           );
-          publishSnapshot(workspaceId, snapshot, { expectedGeneration: readGeneration });
+          publishSnapshot(workspaceId, snapshot, readPublishOpts);
           return snapshot;
         }
         // Manifest missing: fall back to legacy store.json if present, else empty missing
@@ -2014,7 +2104,7 @@ async function loadLatestSnapshot(workspaceId: string, force = false): Promise<S
             storageFormat: "legacy",
             updatedAt: db.profile.updatedAt,
           });
-          publishSnapshot(workspaceId, snapshot, { expectedGeneration: readGeneration });
+          publishSnapshot(workspaceId, snapshot, readPublishOpts);
           return snapshot;
         }
         const empty = createEmptyDatabase();
@@ -2022,7 +2112,7 @@ async function loadLatestSnapshot(workspaceId: string, force = false): Promise<S
           storageFormat: "missing",
           updatedAt: empty.profile.updatedAt,
         });
-        publishSnapshot(workspaceId, snapshot, { expectedGeneration: readGeneration });
+        publishSnapshot(workspaceId, snapshot, readPublishOpts);
         return snapshot;
       }
 
@@ -2035,7 +2125,7 @@ async function loadLatestSnapshot(workspaceId: string, force = false): Promise<S
           manifestObj.etag,
           existing,
         );
-        publishSnapshot(workspaceId, snapshot, { expectedGeneration: readGeneration });
+        publishSnapshot(workspaceId, snapshot, readPublishOpts);
         return snapshot;
       }
 
@@ -2054,7 +2144,7 @@ async function loadLatestSnapshot(workspaceId: string, force = false): Promise<S
           storageFormat: "missing",
           updatedAt: empty.profile.updatedAt,
         });
-        publishSnapshot(workspaceId, snapshot, { expectedGeneration: readGeneration });
+        publishSnapshot(workspaceId, snapshot, readPublishOpts);
         return snapshot;
       }
       const db = parseStore(legacyResult.text);
@@ -2062,7 +2152,7 @@ async function loadLatestSnapshot(workspaceId: string, force = false): Promise<S
         storageFormat: "legacy",
         updatedAt: db.profile.updatedAt,
       });
-      publishSnapshot(workspaceId, snapshot, { expectedGeneration: readGeneration });
+      publishSnapshot(workspaceId, snapshot, readPublishOpts);
       return snapshot;
     }
 
@@ -2072,7 +2162,7 @@ async function loadLatestSnapshot(workspaceId: string, force = false): Promise<S
       return existing;
     }
     const snapshot = await loadSnapshotFromDisk(workspaceId, fingerprint, existing);
-    publishSnapshot(workspaceId, snapshot, { expectedGeneration: readGeneration });
+    publishSnapshot(workspaceId, snapshot, readPublishOpts);
     return snapshot;
   })();
 
@@ -2123,17 +2213,30 @@ async function resolveStoreReadState(workspaceId: string): Promise<ResolvedStore
   const pending = (async (): Promise<ResolvedStoreReadState> => {
     const currentCache = getWorkspaceCache(workspaceId);
     const readGeneration = currentCache.cacheGeneration;
+    const readSnapshotVersion = currentCache.snapshotVersion;
+    const readPublishOpts = {
+      expectedGeneration: readGeneration,
+      expectedSnapshotVersion: readSnapshotVersion,
+    };
     const existing = currentCache.snapshot as InternalStoreSnapshot | null;
 
     const touchLastChecked = () => {
       const latest = getWorkspaceCache(workspaceId);
-      if (latest.cacheGeneration === readGeneration && latest.snapshot === existing) {
+      if (
+        latest.cacheGeneration === readGeneration &&
+        latest.snapshotVersion === readSnapshotVersion &&
+        latest.snapshot === existing
+      ) {
         latest.lastCheckedAt = Date.now();
       }
     };
     const markSnapshotStale = () => {
       const latest = getWorkspaceCache(workspaceId);
-      if (latest.cacheGeneration === readGeneration && latest.snapshot === existing) {
+      if (
+        latest.cacheGeneration === readGeneration &&
+        latest.snapshotVersion === readSnapshotVersion &&
+        latest.snapshot === existing
+      ) {
         latest.lastCheckedAt = 0;
       }
     };
@@ -2167,7 +2270,7 @@ async function resolveStoreReadState(workspaceId: string): Promise<ResolvedStore
               storageFormat: "legacy",
               updatedAt: db.profile.updatedAt,
             });
-            publishSnapshot(workspaceId, snapshot, { expectedGeneration: readGeneration });
+            publishSnapshot(workspaceId, snapshot, readPublishOpts);
             return { kind: "snapshot", snapshot };
           }
           const empty = createEmptyDatabase();
@@ -2175,7 +2278,7 @@ async function resolveStoreReadState(workspaceId: string): Promise<ResolvedStore
             storageFormat: "missing",
             updatedAt: empty.profile.updatedAt,
           });
-          publishSnapshot(workspaceId, snapshot, { expectedGeneration: readGeneration });
+          publishSnapshot(workspaceId, snapshot, readPublishOpts);
           return { kind: "snapshot", snapshot };
         }
 
@@ -2205,7 +2308,7 @@ async function resolveStoreReadState(workspaceId: string): Promise<ResolvedStore
             storageFormat: "missing",
             updatedAt: empty.profile.updatedAt,
           });
-          publishSnapshot(workspaceId, snapshot, { expectedGeneration: readGeneration });
+          publishSnapshot(workspaceId, snapshot, readPublishOpts);
           return { kind: "snapshot", snapshot };
         }
         const db = parseStore(legacyResult.text);
@@ -2213,7 +2316,7 @@ async function resolveStoreReadState(workspaceId: string): Promise<ResolvedStore
           storageFormat: "legacy",
           updatedAt: db.profile.updatedAt,
         });
-        publishSnapshot(workspaceId, snapshot, { expectedGeneration: readGeneration });
+        publishSnapshot(workspaceId, snapshot, readPublishOpts);
         return { kind: "snapshot", snapshot };
       }
 
@@ -2234,7 +2337,7 @@ async function resolveStoreReadState(workspaceId: string): Promise<ResolvedStore
           storageFormat: "legacy",
           updatedAt: db.profile.updatedAt,
         });
-        publishSnapshot(workspaceId, snapshot, { expectedGeneration: readGeneration });
+        publishSnapshot(workspaceId, snapshot, readPublishOpts);
         return { kind: "snapshot", snapshot };
       }
       const empty = createEmptyDatabase();
@@ -2242,7 +2345,7 @@ async function resolveStoreReadState(workspaceId: string): Promise<ResolvedStore
         storageFormat: "missing",
         updatedAt: empty.profile.updatedAt,
       });
-      publishSnapshot(workspaceId, snapshot, { expectedGeneration: readGeneration });
+      publishSnapshot(workspaceId, snapshot, readPublishOpts);
       return { kind: "snapshot", snapshot };
     }
 
@@ -2254,7 +2357,7 @@ async function resolveStoreReadState(workspaceId: string): Promise<ResolvedStore
     }
     if (fingerprint === "missing" || fingerprint.startsWith("legacy:")) {
       const snapshot = await loadSnapshotFromDisk(workspaceId, fingerprint, existing);
-      publishSnapshot(workspaceId, snapshot, { expectedGeneration: readGeneration });
+      publishSnapshot(workspaceId, snapshot, readPublishOpts);
       return { kind: "snapshot", snapshot };
     }
 
@@ -2275,7 +2378,7 @@ async function resolveStoreReadState(workspaceId: string): Promise<ResolvedStore
         storageFormat: "missing",
         updatedAt: empty.profile.updatedAt,
       });
-      publishSnapshot(workspaceId, snapshot, { expectedGeneration: readGeneration });
+      publishSnapshot(workspaceId, snapshot, readPublishOpts);
       return { kind: "snapshot", snapshot };
     }
   })();
@@ -2590,10 +2693,25 @@ export async function readStore(workspaceId: string): Promise<OfferHuntDatabase>
   return (await getStoreSnapshot(workspaceId)).db;
 }
 
+async function runSerializedWrite<T>(workspaceId: string, fn: () => Promise<T>): Promise<T> {
+  const mode = getCloudStorageMode();
+  if (mode === "d1") {
+    return fn();
+  }
+  if (mode === "r2") {
+    return withR2WriteSerialization(workspaceId, fn);
+  }
+  const release = await acquireStoreLock(workspaceId, "write");
+  try {
+    return await fn();
+  } finally {
+    release();
+  }
+}
+
 export async function writeStore(workspaceId: string, db: OfferHuntDatabase): Promise<void> {
   const id = assertWorkspaceId(workspaceId);
-  const release = usesR2Storage() ? null : await acquireStoreLock(id, "write");
-  try {
+  await runSerializedWrite(id, async () => {
     let hydratedDb = db;
     const neededHashes = new Set<string>();
     collectBlobHashesFromProfile(hydratedDb.profile, neededHashes);
@@ -2641,11 +2759,13 @@ export async function writeStore(workspaceId: string, db: OfferHuntDatabase): Pr
     const normalized = normalizeStore(hydratedDb);
     const now = Date.now();
     const delta = buildPartitionedDelta(id, normalized, now, null, true);
+    const writeGeneration = getWorkspaceCache(id).cacheGeneration;
     const fingerprint = await persistPartitioned(id, delta, {
       replacePrefix: getWorkspacePrefix(id),
       cleanupLegacyOnLocal: true,
     });
     if (fingerprint === null) throw new Error("档案正在被其他请求更新，请重试。");
+    getWorkspaceCache(id).blobCache.clear();
     publishSnapshot(
       id,
       createSnapshot(normalized, fingerprint, {
@@ -2653,11 +2773,9 @@ export async function writeStore(workspaceId: string, db: OfferHuntDatabase): Pr
         updatedAt: now,
         partitioned: delta.partitioned,
       }),
-      { incrementGeneration: true },
+      { expectedWriteGeneration: writeGeneration, isWrite: true },
     );
-  } finally {
-    release?.();
-  }
+  });
 }
 
 export async function updateStore(
@@ -2665,11 +2783,11 @@ export async function updateStore(
   mutator: (db: OfferHuntDatabase) => OfferHuntDatabase | void,
 ): Promise<OfferHuntDatabase> {
   const id = assertWorkspaceId(workspaceId);
-  const release = usesR2Storage() ? null : await acquireStoreLock(id, "write");
-  try {
+  return runSerializedWrite(id, async () => {
     for (let attempt = 0; attempt < 4; attempt++) {
+      const wsCache = getWorkspaceCache(id);
       const cachedForWrite =
-        attempt === 0 && usesR2Storage() ? getWorkspaceCache(id).snapshot : null;
+        attempt === 0 && usesR2Storage() && wsCache.lastCheckedAt > 0 ? wsCache.snapshot : null;
       const current = (cachedForWrite ??
         (await loadLatestSnapshot(id, attempt > 0))) as InternalStoreSnapshot;
       const draft = createCowDraft(current.db);
@@ -2733,6 +2851,7 @@ export async function updateStore(
       const isLegacyMigration = current.storageFormat === "legacy";
       const isFreshCreate = current.storageFormat === "missing";
       const delta = buildPartitionedDelta(id, next, now, current, isLegacyMigration || isFreshCreate);
+      const writeGeneration = getWorkspaceCache(id).cacheGeneration;
 
       const fingerprint = await persistPartitioned(
         id,
@@ -2753,19 +2872,17 @@ export async function updateStore(
         updatedAt: now,
         partitioned: delta.partitioned,
       });
-      publishSnapshot(id, snapshot, { incrementGeneration: true });
+      publishSnapshot(id, snapshot, { expectedWriteGeneration: writeGeneration, isWrite: true });
       return snapshot.db;
     }
     throw new Error("档案正在被其他请求更新，请重试。");
-  } finally {
-    release?.();
-  }
+  });
 }
 
 export async function deleteStore(workspaceId: string): Promise<OfferHuntDatabase> {
   const id = assertWorkspaceId(workspaceId);
-  const release = usesR2Storage() ? null : await acquireStoreLock(id, "write");
-  try {
+  return runSerializedWrite(id, async () => {
+    const writeGeneration = getWorkspaceCache(id).cacheGeneration;
     if (usesR2Storage()) {
       await cfStoreDeletePrefix(getWorkspacePrefix(id));
     } else {
@@ -2777,9 +2894,7 @@ export async function deleteStore(workspaceId: string): Promise<OfferHuntDatabas
       updatedAt: empty.profile.updatedAt,
     });
     getWorkspaceCache(id).blobCache.clear();
-    publishSnapshot(id, snapshot, { incrementGeneration: true });
+    publishSnapshot(id, snapshot, { expectedWriteGeneration: writeGeneration, isWrite: true });
     return snapshot.db;
-  } finally {
-    release?.();
-  }
+  });
 }

@@ -110,6 +110,7 @@ export interface MentorExternalTopic {
 
 interface ProfileMentorViewProps {
   store: ClientOfferHuntDatabase;
+  active?: boolean;
   onStoreUpdated: StoreUpdater;
   onGoToBuilder: () => void;
   resetSignal?: number;
@@ -530,6 +531,7 @@ const PROFILE_MENTOR_MATERIAL_ELEMENTS = ["md-linear-progress"] as const;
 
 export const ProfileMentorView = memo(function ProfileMentorView({
   store,
+  active = true,
   onStoreUpdated,
   onGoToBuilder,
   resetSignal,
@@ -637,7 +639,9 @@ export const ProfileMentorView = memo(function ProfileMentorView({
   const quickUploadRef = useRef<(files: FileList | File[]) => Promise<void>>(async () => {});
 
   useEffect(() => {
+    if (!active) return;
     function handleWindowPaste(e: ClipboardEvent) {
+      if (e.defaultPrevented) return;
       const items = Array.from(e.clipboardData?.items ?? []);
       const pastedFiles = items
         .filter((item) => item.kind === "file")
@@ -660,7 +664,7 @@ export const ProfileMentorView = memo(function ProfileMentorView({
     }
     window.addEventListener("paste", handleWindowPaste);
     return () => window.removeEventListener("paste", handleWindowPaste);
-  }, []);
+  }, [active]);
 
   function answer(question: string) {
     if (running) return;

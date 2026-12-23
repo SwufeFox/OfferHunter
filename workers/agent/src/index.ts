@@ -8,6 +8,7 @@ export interface Env {
 
 export interface AgentReminder {
   id: string;
+  reminderId?: string;
   kind: "followup" | "daily_hunt";
   label: string;
   company?: string;
@@ -188,7 +189,9 @@ export class OfferHuntAgent extends Agent<Env, OfferHuntAgentState> {
     this.logEvent("followup_due", text);
 
     const nextReminders = this.state.reminders.map((r) =>
-      r.id === payload.reminderId ? { ...r, triggeredAt: now } : r,
+      r.id === payload.reminderId || r.reminderId === payload.reminderId
+        ? { ...r, triggeredAt: now }
+        : r,
     );
     this.setState({
       ...this.state,
@@ -211,7 +214,9 @@ export class OfferHuntAgent extends Agent<Env, OfferHuntAgentState> {
     this.logEvent("daily_hunt_tick", text);
 
     const nextReminders = this.state.reminders.map((r) =>
-      r.id === payload.reminderId ? { ...r, triggeredAt: now } : r,
+      r.id === payload.reminderId || r.reminderId === payload.reminderId
+        ? { ...r, triggeredAt: now }
+        : r,
     );
     this.setState({
       ...this.state,
@@ -338,6 +343,7 @@ export class OfferHuntAgent extends Agent<Env, OfferHuntAgentState> {
         });
         const reminder: AgentReminder = {
           id: sched.id,
+          reminderId,
           kind: "followup",
           label: `${hours}h 后提醒跟进 ${company}`,
           company,
@@ -384,6 +390,7 @@ export class OfferHuntAgent extends Agent<Env, OfferHuntAgentState> {
         });
         const reminder: AgentReminder = {
           id: sched.id,
+          reminderId,
           kind: "daily_hunt",
           label: `每日 09:00 自动猎岗（${query || "按档案自动探索"}）`,
           query,

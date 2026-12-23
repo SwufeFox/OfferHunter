@@ -960,7 +960,7 @@ export const OfferHuntWorkspace = memo(function OfferHuntWorkspace({
                     <div
                       className={`rounded-2xl transition-colors lg:rounded-xl ${
                         active
-                          ? "bg-white ring-1 ring-[var(--md-sys-color-outline-variant)]/80 lg:bg-[var(--md-sys-color-primary-container)]/55 lg:ring-1.5 lg:ring-[var(--md-sys-color-primary)]"
+                          ? "bg-white ring-1 ring-[var(--md-sys-color-outline-variant)]/80 lg:bg-[var(--md-sys-color-primary-container)]/55 lg:ring-[1.5px] lg:ring-[var(--md-sys-color-primary)]"
                           : "bg-white hover:bg-[var(--md-sys-color-surface-container-low)] lg:bg-[var(--md-sys-color-surface-container-lowest)]"
                       }`}
                     >

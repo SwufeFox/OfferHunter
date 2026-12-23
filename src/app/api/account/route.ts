@@ -88,7 +88,7 @@ async function buildAccountPayload(
       overrideAccount !== undefined
         ? Promise.resolve(overrideAccount)
         : acctCookie
-          ? getAccountById(acctCookie.accountId)
+          ? getAccountById(acctCookie.accountId, { minUpdatedAt: acctCookie.updatedAt })
           : Promise.resolve(null),
       peekRateLimitCount(dailyKey, 24 * 60 * 60 * 1000),
       peekRateLimitCount(shortKey, 10 * 60 * 1000),
@@ -458,7 +458,7 @@ export async function POST(req: Request) {
     }
 
     void recordTelemetryEvent({
-      workspaceId: updatedAccount.id,
+      workspaceId: updatedAccount.workspaceId,
       event: "referral_reward_claimed",
       meta: { tier: updatedAccount.tier, invitedCount: summary.invitedCount },
     });

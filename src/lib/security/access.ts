@@ -180,7 +180,9 @@ export async function guardApiRequest(
   const ip = getClientIp(req.headers);
 
   if (options.requireAuth !== false && !isRequestAuthenticated(req.headers)) {
-    const account = acctCookie ? await getAccountById(acctCookie.accountId) : null;
+    const account = acctCookie
+      ? await getAccountById(acctCookie.accountId, { minUpdatedAt: acctCookie.updatedAt })
+      : null;
     const session: WorkspaceSession = account
       ? { workspaceId: account.workspaceId, isNew: false }
       : guestSession;
@@ -209,7 +211,7 @@ export async function guardApiRequest(
       accountId: acctCookie.accountId,
     });
     const [resolvedAccount, speculativeResults] = await Promise.all([
-      getAccountById(acctCookie.accountId),
+      getAccountById(acctCookie.accountId, { minUpdatedAt: acctCookie.updatedAt }),
       checkRateLimits([
         { key: shortKey, limit: fixedCfg.shortLimit, windowMs: fixedCfg.shortWindowMs },
       ]),
@@ -228,7 +230,9 @@ export async function guardApiRequest(
       ]);
     }
   } else {
-    account = acctCookie ? await getAccountById(acctCookie.accountId) : null;
+    account = acctCookie
+      ? await getAccountById(acctCookie.accountId, { minUpdatedAt: acctCookie.updatedAt })
+      : null;
   }
 
   const workspaceId = account?.workspaceId ?? guestSession.workspaceId;

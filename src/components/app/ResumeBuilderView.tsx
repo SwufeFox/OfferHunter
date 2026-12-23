@@ -2111,7 +2111,9 @@ export const ResumeBuilderView = memo(function ResumeBuilderView({
                             }}
                           />
                           <md-filled-tonal-button
+                            disabled={aiEditing}
                             onClick={() => {
+                              if (aiEditing) return;
                               if (isEditing && selected && isModified) {
                                 void commitEditedMarkdown(selected.id, activeMarkdown);
                               }
@@ -2197,7 +2199,7 @@ export const ResumeBuilderView = memo(function ResumeBuilderView({
 
                     <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
                       {/* Live Markdown Studio Pane */}
-                      <div className="flex flex-col overflow-hidden rounded-[20px] bg-white shadow-[0_1px_4px_rgba(15,23,42,0.04)]">
+                      <div className="flex flex-col overflow-hidden rounded-[20px] border border-transparent bg-white shadow-[0_1px_4px_rgba(15,23,42,0.04)] transition-colors focus-within:border-[var(--md-sys-color-primary)]/70">
                         <div className="flex items-center justify-between px-4 pt-3 pb-2">
                           <div className="flex items-center gap-2 text-xs font-medium text-[var(--md-sys-color-on-surface-variant)]">
                             <span>Markdown</span>

@@ -98,7 +98,8 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: "服务端未配置模型密钥。" }, { status: 500 });
   }
 
-  const releaseRunSlot = acquireRunSlot(wid);
+  const maxConcurrentRuns = access.tier === "ultra" ? 2 : 1;
+  const releaseRunSlot = acquireRunSlot(wid, 190_000, maxConcurrentRuns);
   if (!releaseRunSlot) {
     return buildRunSlotBusyResponse(access.workspaceCookie);
   }

@@ -355,7 +355,7 @@ async function pickAndExtractChunk(params: {
   const seen = new Set<number>();
   const out: ExtractedPick[] = [];
   for (const row of parsed.picked) {
-    if (typeof row.index !== "number" || row.index < 0 || row.index >= chunk.length) continue;
+    if (typeof row.index !== "number" || !Number.isInteger(row.index) || row.index < 0 || row.index >= chunk.length) continue;
     if (seen.has(row.index)) continue;
     seen.add(row.index);
     const hit = chunk[row.index]!;
@@ -441,7 +441,7 @@ async function narrowPickedPool(params: {
   const seen = new Set<number>();
   const final: ExtractedPick[] = [];
   for (const idx of parsed.indices) {
-    if (typeof idx !== "number" || idx < 0 || idx >= pool.length || seen.has(idx)) continue;
+    if (typeof idx !== "number" || !Number.isInteger(idx) || idx < 0 || idx >= pool.length || seen.has(idx)) continue;
     seen.add(idx);
     final.push(pool[idx]!);
     if (final.length >= pickLimit) break;

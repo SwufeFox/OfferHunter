@@ -291,4 +291,39 @@ describe("OfferHuntAgent.onRequest security & schedule bounds", () => {
     assert.equal(clearRes.status, 200);
     assert.equal(agent.state.unreadAlerts.length, 0);
   });
+
+  it("sets triggeredAt when onFollowUpDue and onDailyHuntTick fire with scheduled payloads", async () => {
+    const followUpRes = await agent.onRequest(
+      makeRequest({
+        action: "schedule_followup",
+        company: "Acme",
+        role: "Backend Engineer",
+        hoursDelay: 12,
+      }),
+    );
+    assert.equal(followUpRes.status, 200);
+    const followUpBody = await followUpRes.json();
+    const followUpSched = agent.getSchedules().find((s) => s.id === followUpBody.reminder.id);
+    assert.ok(followUpSched);
+
+    await agent.onFollowUpDue(followUpSched.payload);
+    const updatedFollowUp = agent.state.reminders.find((r) => r.id === followUpBody.reminder.id);
+    assert.equal(typeof updatedFollowUp?.triggeredAt, "number");
+
+    const huntRes = await agent.onRequest(
+      makeRequest({
+        action: "schedule_daily_hunt",
+        query: "Frontend",
+        companyScale: "startup",
+      }),
+    );
+    assert.equal(huntRes.status, 200);
+    const huntBody = await huntRes.json();
+    const huntSched = agent.getSchedules().find((s) => s.id === huntBody.reminder.id);
+    assert.ok(huntSched);
+
+    await agent.onDailyHuntTick(huntSched.payload);
+    const updatedHunt = agent.state.reminders.find((r) => r.id === huntBody.reminder.id);
+    assert.equal(typeof updatedHunt?.triggeredAt, "number");
+  });
 });

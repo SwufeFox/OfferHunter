@@ -23,7 +23,10 @@ export async function streamPostSse<TResult>(
 ): Promise<void> {
   const res = await fetch(url, {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: {
+      "Content-Type": "application/json",
+      Accept: "text/event-stream",
+    },
     body: JSON.stringify(payload),
     signal,
   });
@@ -37,6 +40,22 @@ export async function streamPostSse<TResult>(
     return;
   }
 
+  const contentType = res.headers.get("content-type") ?? "";
+  if (contentType.includes("application/json")) {
+    const parsed = (await res.json().catch(() => null)) as
+      | (TResult & { error?: string })
+      | null;
+    if (signal?.aborted) return;
+    if (!parsed) {
+      handlers.onError?.("服务端响应解析失败。");
+    } else if (typeof parsed.error === "string" && parsed.error) {
+      handlers.onError?.(parsed.error);
+    } else {
+      handlers.onResult?.(parsed as TResult);
+    }
+    return;
+  }
+
   const reader = res.body?.getReader();
   if (!reader) {
     handlers.onError?.("浏览器不支持流式响应读取。");
@@ -47,12 +66,39 @@ export async function streamPostSse<TResult>(
   let buffer = "";
   let readerClosed = false;
 
+  const dispatchChunk = (chunk: string) => {
+    let eventName = "message";
+    let dataStr = "";
+    for (const rawLine of chunk.split("\n")) {
+      const line = rawLine.trimEnd();
+      if (line.startsWith("event:")) {
+        eventName = line.slice(6).trim();
+      } else if (line.startsWith("data:")) {
+        dataStr += line.slice(5).trim();
+      }
+    }
+    if (!dataStr) return;
+    try {
+      const parsed = JSON.parse(dataStr);
+      if (signal?.aborted) return;
+      if (eventName === "trace") handlers.onTrace?.(parsed);
+      else if (eventName === "result") handlers.onResult?.(parsed as TResult);
+      else if (eventName === "error") handlers.onError?.(parsed.message || "执行出错");
+    } catch {
+      // ignore malformed partial frame
+    }
+  };
+
   try {
     while (true) {
       if (signal?.aborted) break;
       const { done, value } = await reader.read();
       if (done) {
         readerClosed = true;
+        buffer += decoder.decode();
+        if (buffer.trim() && !signal?.aborted) {
+          dispatchChunk(buffer);
+        }
         break;
       }
       if (signal?.aborted) break;
@@ -63,25 +109,7 @@ export async function streamPostSse<TResult>(
 
       for (const chunk of chunks) {
         if (signal?.aborted) break;
-        let eventName = "message";
-        let dataStr = "";
-        for (const line of chunk.split("\n")) {
-          if (line.startsWith("event:")) {
-            eventName = line.slice(6).trim();
-          } else if (line.startsWith("data:")) {
-            dataStr += line.slice(5).trim();
-          }
-        }
-        if (!dataStr) continue;
-        try {
-          const parsed = JSON.parse(dataStr);
-          if (signal?.aborted) break;
-          if (eventName === "trace") handlers.onTrace?.(parsed);
-          else if (eventName === "result") handlers.onResult?.(parsed as TResult);
-          else if (eventName === "error") handlers.onError?.(parsed.message || "执行出错");
-        } catch {
-          // ignore malformed partial frame
-        }
+        dispatchChunk(chunk);
       }
     }
   } finally {

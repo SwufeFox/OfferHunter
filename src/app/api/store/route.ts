@@ -15,6 +15,7 @@ import {
   getStoreOffer,
   getStoreResume,
   getStoreSnapshot,
+  isBlobRef,
   projectClientOffer,
   projectClientProfile,
   projectClientResume,
@@ -297,92 +298,131 @@ export async function POST(req: Request) {
         );
       }
     }
-    let preValidatedMaterialRef: string | undefined;
-    if (hasMaterialId) {
-      const snapshot = await getStoreSnapshot(wid);
-      const mat = snapshot.db.materials.find((m) => m.id === body.materialId);
-      const rawRef = resolveMaterialImageUrl(mat?.dataUrl, snapshot.db.profile.avatarUrl);
-      if (rawRef) {
-        const resolvedDataUrl = await resolveWorkspaceBlob(wid, rawRef);
-        const validation = validateRasterAvatarDataUrl(resolvedDataUrl);
-        if (!validation.ok) {
-          return NextResponse.json(
-            {
-              error:
-                validation.reason === "too_large"
-                  ? "头像图片过大，请使用不超过 5 MB 的 PNG、JPEG、WebP 或 GIF 图片。"
-                  : "头像仅支持 PNG、JPEG、WebP 或 GIF 格式的 Base64 图片。",
-            },
-            { status: validation.reason === "too_large" ? 413 : 400 },
-          );
-        }
-        preValidatedMaterialRef = rawRef;
+    class AvatarValidationError extends Error {
+      readonly status: 400 | 413;
+      constructor(status: 400 | 413, message: string) {
+        super(message);
+        this.status = status;
+      }
+    }
+    class AvatarRefNeedsValidationError extends Error {
+      readonly ref: string;
+      constructor(ref: string) {
+        super("avatar_ref_needs_validation");
+        this.ref = ref;
       }
     }
 
-    let matchedMaterialId: string | undefined;
-    let cleared = true;
-    let validationError: { status: 400 | 413; error: string } | null = null;
-    const db = await updateStore(wid, (draft) => {
-      const prevAvatar = draft.profile.avatarUrl;
-      let nextAvatar: string | undefined;
-
-      if (hasMaterialId) {
-        const mat = draft.materials.find((m) => m.id === body.materialId);
-        const resolved = resolveMaterialImageUrl(mat?.dataUrl, prevAvatar);
-        if (resolved) {
-          if (resolved !== preValidatedMaterialRef) {
-            const validation = validateRasterAvatarDataUrl(resolved);
-            if (!validation.ok) {
-              validationError = {
-                status: validation.reason === "too_large" ? 413 : 400,
-                error:
-                  validation.reason === "too_large"
-                    ? "头像图片过大，请使用不超过 5 MB 的 PNG、JPEG、WebP 或 GIF 图片。"
-                    : "头像仅支持 PNG、JPEG、WebP 或 GIF 格式的 Base64 图片。",
-              };
-              return;
-            }
-          }
-          nextAvatar = resolved;
-          matchedMaterialId = mat?.id;
-        }
-      } else if (typeof body.avatarUrl === "string" && body.avatarUrl.length > 0) {
-        nextAvatar = body.avatarUrl;
-        const matched = draft.materials.find((m) =>
-          areMediaValuesEqual(resolveMaterialImageUrl(m.dataUrl, prevAvatar), nextAvatar),
+    const validateMaterialAvatarRef = async (rawRef: string): Promise<void> => {
+      const resolvedDataUrl = await resolveWorkspaceBlob(wid, rawRef);
+      const validation = validateRasterAvatarDataUrl(resolvedDataUrl);
+      if (!validation.ok) {
+        throw new AvatarValidationError(
+          validation.reason === "too_large" ? 413 : 400,
+          validation.reason === "too_large"
+            ? "头像图片过大，请使用不超过 5 MB 的 PNG、JPEG、WebP 或 GIF 图片。"
+            : "头像仅支持 PNG、JPEG、WebP 或 GIF 格式的 Base64 图片。",
         );
-        if (matched) matchedMaterialId = matched.id;
       }
+    };
 
-      // Restore any material previously deduplicated against the old profile avatar
-      // before switching or clearing profile.avatarUrl.
-      if (prevAvatar) {
-        for (const m of draft.materials) {
-          if (m.dataUrl === AVATAR_PLACEHOLDER) {
-            m.dataUrl = prevAvatar;
-          }
+    const validatedMaterialRefs = new Set<string>();
+    try {
+      if (hasMaterialId) {
+        const snapshot = await getStoreSnapshot(wid);
+        const mat = snapshot.db.materials.find((m) => m.id === body.materialId);
+        const rawRef = resolveMaterialImageUrl(mat?.dataUrl, snapshot.db.profile.avatarUrl);
+        if (rawRef) {
+          await validateMaterialAvatarRef(rawRef);
+          validatedMaterialRefs.add(rawRef);
         }
       }
 
-      draft.profile.avatarUrl = nextAvatar;
-      cleared = !nextAvatar;
-    });
-    if (validationError !== null) {
-      const err: { status: 400 | 413; error: string } = validationError;
-      return NextResponse.json({ error: err.error }, { status: err.status });
+      let matchedMaterialId: string | undefined;
+      let cleared = true;
+      let db: Awaited<ReturnType<typeof updateStore>> | undefined;
+
+      for (let resolveAttempt = 0; resolveAttempt < 3; resolveAttempt++) {
+        try {
+          db = await updateStore(wid, (draft) => {
+            matchedMaterialId = undefined;
+            cleared = true;
+            const prevAvatar = draft.profile.avatarUrl;
+            let nextAvatar: string | undefined;
+
+            if (hasMaterialId) {
+              const mat = draft.materials.find((m) => m.id === body.materialId);
+              const resolved = resolveMaterialImageUrl(mat?.dataUrl, prevAvatar);
+              if (resolved) {
+                if (!validatedMaterialRefs.has(resolved)) {
+                  if (isBlobRef(resolved)) {
+                    throw new AvatarRefNeedsValidationError(resolved);
+                  }
+                  const validation = validateRasterAvatarDataUrl(resolved);
+                  if (!validation.ok) {
+                    throw new AvatarValidationError(
+                      validation.reason === "too_large" ? 413 : 400,
+                      validation.reason === "too_large"
+                        ? "头像图片过大，请使用不超过 5 MB 的 PNG、JPEG、WebP 或 GIF 图片。"
+                        : "头像仅支持 PNG、JPEG、WebP 或 GIF 格式的 Base64 图片。",
+                    );
+                  }
+                }
+                nextAvatar = resolved;
+                matchedMaterialId = mat?.id;
+              }
+            } else if (typeof body.avatarUrl === "string" && body.avatarUrl.length > 0) {
+              nextAvatar = body.avatarUrl;
+              const matched = draft.materials.find((m) =>
+                areMediaValuesEqual(resolveMaterialImageUrl(m.dataUrl, prevAvatar), nextAvatar),
+              );
+              if (matched) matchedMaterialId = matched.id;
+            }
+
+            // Restore any material previously deduplicated against the old profile avatar
+            // before switching or clearing profile.avatarUrl.
+            if (prevAvatar) {
+              for (const m of draft.materials) {
+                if (m.dataUrl === AVATAR_PLACEHOLDER) {
+                  m.dataUrl = prevAvatar;
+                }
+              }
+            }
+
+            draft.profile.avatarUrl = nextAvatar;
+            cleared = !nextAvatar;
+          });
+          break;
+        } catch (err) {
+          if (err instanceof AvatarRefNeedsValidationError && resolveAttempt < 2) {
+            await validateMaterialAvatarRef(err.ref);
+            validatedMaterialRefs.add(err.ref);
+            continue;
+          }
+          throw err;
+        }
+      }
+
+      if (!db) {
+        return NextResponse.json({ error: "头像更新冲突，请重试。" }, { status: 409 });
+      }
+      const clientAvatarUrl = buildAvatarMediaUrl(db.profile.avatarUrl);
+      return patchResponse(
+        {
+          action: "set_avatar",
+          cleared,
+          ...(matchedMaterialId ? { materialId: matchedMaterialId } : {}),
+          ...(clientAvatarUrl ? { avatarUrl: clientAvatarUrl } : {}),
+        },
+        db.profile.updatedAt,
+        guard.workspaceCookie,
+      );
+    } catch (err) {
+      if (err instanceof AvatarValidationError) {
+        return NextResponse.json({ error: err.message }, { status: err.status });
+      }
+      throw err;
     }
-    const clientAvatarUrl = buildAvatarMediaUrl(db.profile.avatarUrl);
-    return patchResponse(
-      {
-        action: "set_avatar",
-        cleared,
-        ...(matchedMaterialId ? { materialId: matchedMaterialId } : {}),
-        ...(clientAvatarUrl ? { avatarUrl: clientAvatarUrl } : {}),
-      },
-      db.profile.updatedAt,
-      guard.workspaceCookie,
-    );
   }
 
   if (body.action === "update_profile_basic") {
