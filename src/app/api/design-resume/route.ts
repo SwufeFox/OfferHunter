@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { createDesignStreamStageScanner } from "@/lib/design-resume-stream";
 import { buildLlmHeaders } from "@/lib/llm-session";
 import { guardApiRequest, isWebsiteCaptureSupported } from "@/lib/security/access";
 import { recordBetaTokenUsage, type LlmUsagePayload } from "@/lib/security/beta-budget";
@@ -266,9 +267,8 @@ export async function POST(req: Request) {
         const reader = upstream.body.getReader();
         const decoder = new TextDecoder();
         let sseBuf = "";
-        let fullText = "";
-        const emittedStages = new Set<string>();
-        let cssStartedEmitted = false;
+        const textChunks: string[] = [];
+        const stageScanner = createDesignStreamStageScanner();
 
         while (true) {
           const { done, value } = await reader.read();
@@ -290,19 +290,11 @@ export async function POST(req: Request) {
               if (json.usage) recordBetaTokenUsage(json.usage);
               const delta = json.choices?.[0]?.delta?.content;
               if (!delta) continue;
-              fullText += delta;
+              textChunks.push(delta);
 
               // Stream AI-generated STAGE lines to the frontend immediately
-              for (const m of fullText.matchAll(/^STAGE\s*[:：]\s*(.+)$/gim)) {
-                const stageText = m[1]?.trim();
-                if (stageText && fullText.includes(`${m[0]}\n`) && !emittedStages.has(stageText)) {
-                  emittedStages.add(stageText);
-                  send("trace", { stage: stageText });
-                }
-              }
-              if (!cssStartedEmitted && /```css/i.test(fullText)) {
-                cssStartedEmitted = true;
-                send("trace", { stage: "正在精绘 A4 排版样式表…" });
+              for (const stage of stageScanner.push(delta)) {
+                send("trace", { stage });
               }
             } catch {
               // ignore partial SSE JSON chunk
@@ -310,6 +302,7 @@ export async function POST(req: Request) {
           }
         }
 
+        const fullText = textChunks.join("");
         const parsed = extractCssAndNote(fullText);
         let cleanCss = sanitizeResumeCss(parsed.css);
         if (!cleanCss) {
