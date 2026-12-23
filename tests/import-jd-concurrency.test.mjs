@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import { registerHooks } from "node:module";
 import path from "node:path";
-import { describe, it, mock } from "node:test";
+import { after, before, describe, it, mock } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -193,6 +193,7 @@ describe("resolveCompanyWebsiteUrl concurrency and priority", () => {
 });
 
 describe("POST /api/import-jd concurrency and 10s styling cap", () => {
+  const prevAuthSecret = process.env.OFFERHUNT_AUTH_SECRET;
   // Mutable hooks controlled per test
   let readStoreImpl;
   let updateStoreImpl;
@@ -200,6 +201,15 @@ describe("POST /api/import-jd concurrency and 10s styling cap", () => {
   let resolveCompanyWebsiteUrlImpl;
   let inspectEmployerWebsiteWithCssImpl;
   let POST;
+
+  before(() => {
+    process.env.OFFERHUNT_AUTH_SECRET = "test-import-jd-signing-secret-32chars!";
+  });
+
+  after(() => {
+    if (prevAuthSecret === undefined) delete process.env.OFFERHUNT_AUTH_SECRET;
+    else process.env.OFFERHUNT_AUTH_SECRET = prevAuthSecret;
+  });
 
   it("sets up mocked route dependencies", async () => {
     const dbUrl = pathToFileURL(path.join(REPO_ROOT, "src/lib/storage/db.ts")).href;

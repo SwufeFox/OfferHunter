@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { rm } from "node:fs/promises";
 import path from "node:path";
-import { after, describe, it } from "node:test";
+import { after, before, describe, it } from "node:test";
 import { GET as storeGet, POST as storePost } from "@/app/api/store/route";
 import { POST as materialsPost } from "@/app/api/materials/route";
 import { AVATAR_PLACEHOLDER } from "@/lib/avatar-placeholder";
@@ -9,7 +9,8 @@ import { buildWorkspaceCookieHeader } from "@/lib/security/session";
 import { deleteStore, writeStore, type OfferHuntDatabase } from "@/lib/storage/db";
 
 const TEST_WID = "testworkspace000000000001";
-const COOKIE_HEADER = buildWorkspaceCookieHeader({ workspaceId: TEST_WID, isNew: true })!.split(";")[0]!;
+const TEST_AUTH_SECRET = "test-api-integration-signing-secret-32chars!";
+let COOKIE_HEADER = "";
 const SAMPLE_AVATAR = `data:image/png;base64,${Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=", "base64").toString("base64")}`;
 
 function seedDb(): OfferHuntDatabase {
@@ -127,7 +128,16 @@ function seedDb(): OfferHuntDatabase {
 }
 
 describe("API integration: GET/POST /api/store and POST /api/materials", () => {
+  const prevAuthSecret = process.env.OFFERHUNT_AUTH_SECRET;
+
+  before(() => {
+    process.env.OFFERHUNT_AUTH_SECRET = TEST_AUTH_SECRET;
+    COOKIE_HEADER = buildWorkspaceCookieHeader({ workspaceId: TEST_WID, isNew: true })!.split(";")[0]!;
+  });
+
   after(async () => {
+    if (prevAuthSecret === undefined) delete process.env.OFFERHUNT_AUTH_SECRET;
+    else process.env.OFFERHUNT_AUTH_SECRET = prevAuthSecret;
     await deleteStore(TEST_WID).catch(() => undefined);
     await rm(path.join(process.cwd(), ".offerhunt-data", "workspaces", TEST_WID), {
       recursive: true,

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { rm } from "node:fs/promises";
 import { registerHooks } from "node:module";
 import path from "node:path";
-import { after, describe, it } from "node:test";
+import { after, before, describe, it } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 
@@ -67,10 +67,19 @@ function parsePromptFileName(init?: RequestInit): string {
   return "";
 }
 
+const TEST_AUTH_SECRET = "test-materials-route-signing-secret-32chars!";
+
 describe("POST /api/materials bounded concurrency", () => {
   const createdWorkspaces: string[] = [];
+  const prevAuthSecret = process.env.OFFERHUNT_AUTH_SECRET;
+
+  before(() => {
+    process.env.OFFERHUNT_AUTH_SECRET = TEST_AUTH_SECRET;
+  });
 
   after(async () => {
+    if (prevAuthSecret === undefined) delete process.env.OFFERHUNT_AUTH_SECRET;
+    else process.env.OFFERHUNT_AUTH_SECRET = prevAuthSecret;
     for (const wid of createdWorkspaces) {
       await rm(path.join(REPO_ROOT, ".offerhunt-data", "workspaces", wid), {
         recursive: true,
@@ -121,7 +130,7 @@ describe("POST /api/materials bounded concurrency", () => {
       const req = new Request("http://localhost/api/materials", {
         method: "POST",
         headers: {
-          cookie: `oh_wid=${wid}`,
+          cookie: `oh_wid=${signWorkspaceToken(wid)}`,
           "x-forwarded-for": "10.10.0.1",
         },
         body: formData,
@@ -131,14 +140,15 @@ describe("POST /api/materials bounded concurrency", () => {
       const res = await POST(req);
       const elapsedMs = performance.now() - startedAt;
       const body = (await res.json()) as {
-        materials: Array<{ name: string; extractedText: string }>;
+        patch: { action: string; items: Array<{ name: string }> };
         warnings: string[];
       };
 
       assert.equal(res.status, 200);
+      assert.equal(body.patch.action, "add_materials");
       assert.deepEqual(body.warnings, []);
       assert.deepEqual(
-        body.materials.map((m) => m.name),
+        body.patch.items.map((m) => m.name),
         expectedNames,
       );
       assert.equal(maxActiveCalls, 4, `expected peak concurrency of 4, got ${maxActiveCalls}`);
@@ -197,7 +207,7 @@ describe("POST /api/materials bounded concurrency", () => {
       const req = new Request("http://localhost/api/materials", {
         method: "POST",
         headers: {
-          cookie: `oh_wid=${wid}`,
+          cookie: `oh_wid=${signWorkspaceToken(wid)}`,
           "x-forwarded-for": "10.10.0.2",
         },
         body: formData,
@@ -207,14 +217,15 @@ describe("POST /api/materials bounded concurrency", () => {
       const res = await POST(req);
       const elapsedMs = performance.now() - startedAt;
       const body = (await res.json()) as {
-        materials: Array<{ name: string }>;
+        patch: { action: string; items: Array<{ name: string }> };
         warnings: string[];
       };
 
       assert.equal(res.status, 200);
+      assert.equal(body.patch.action, "add_materials");
       assert.deepEqual(body.warnings, []);
       assert.deepEqual(
-        body.materials.map((m) => m.name),
+        body.patch.items.map((m) => m.name),
         expectedNames,
       );
       assert.equal(maxActiveCalls, 4, `expected peak concurrency of 4, got ${maxActiveCalls}`);
@@ -313,7 +324,7 @@ describe("POST /api/materials bounded concurrency", () => {
       const req = new Request("http://localhost/api/materials", {
         method: "POST",
         headers: {
-          cookie: `oh_wid=${wid}`,
+          cookie: `oh_wid=${signWorkspaceToken(wid)}`,
           "x-forwarded-for": "10.10.0.3",
         },
         body: formData,
@@ -321,20 +332,28 @@ describe("POST /api/materials bounded concurrency", () => {
 
       const res = await POST(req);
       const body = (await res.json()) as {
-        materials: Array<{ name: string; dataUrl?: string }>;
-        profile: { avatarUrl?: string };
+        patch: {
+          action: string;
+          items: Array<{ name: string; imageUrl?: string }>;
+          avatarUrl?: string;
+        };
         warnings: string[];
       };
 
       assert.equal(res.status, 200);
+      assert.equal(body.patch.action, "add_materials");
 
       // Newly parsed items are prepended in exact upload order before the 43 existing materials.
-      const newlyAdded = body.materials.slice(0, 3);
       assert.deepEqual(
-        newlyAdded.map((m) => m.name),
+        body.patch.items.map((m) => m.name),
         ["01-notes.md", "06-portrait-first.png", "07-portrait-second.png"],
       );
-      assert.equal(body.materials.length, 46);
+      const persisted = await readStore(wid);
+      assert.equal(persisted.materials.length, 46);
+      assert.deepEqual(
+        persisted.materials.slice(0, 3).map((m) => m.name),
+        ["01-notes.md", "06-portrait-first.png", "07-portrait-second.png"],
+      );
 
       // Warnings match exact upload order followed by the slot truncation warning.
       assert.deepEqual(body.warnings, [
@@ -346,7 +365,8 @@ describe("POST /api/materials bounded concurrency", () => {
       ]);
 
       // First portrait in upload order wins even though the second portrait completed faster.
-      assert.equal(body.profile.avatarUrl, expectedFirstAvatarDataUrl);
+      assert.ok(body.patch.avatarUrl?.startsWith("/api/store?media=avatar&v="));
+      assert.equal(persisted.profile.avatarUrl, expectedFirstAvatarDataUrl);
 
       // Truncated trailing image was never sent to Vision LLM OCR.
       assert.ok(!ocrCalledFor.includes("09-truncated-image.png"));
@@ -379,8 +399,15 @@ function makeRasterFile(name: string, header: Uint8Array, type: string, extraByt
 
 describe("POST /api/materials raster MIME and magic-byte validation", () => {
   const createdWorkspaces: string[] = [];
+  const prevAuthSecret = process.env.OFFERHUNT_AUTH_SECRET;
+
+  before(() => {
+    process.env.OFFERHUNT_AUTH_SECRET = TEST_AUTH_SECRET;
+  });
 
   after(async () => {
+    if (prevAuthSecret === undefined) delete process.env.OFFERHUNT_AUTH_SECRET;
+    else process.env.OFFERHUNT_AUTH_SECRET = prevAuthSecret;
     for (const wid of createdWorkspaces) {
       await rm(path.join(REPO_ROOT, ".offerhunt-data", "workspaces", wid), {
         recursive: true,

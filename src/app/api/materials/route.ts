@@ -15,10 +15,6 @@ import { recordTelemetryEvent } from "@/lib/telemetry/events";
 export const runtime = "nodejs";
 export const maxDuration = 90;
 
-const MAX_FILES_PER_UPLOAD = 5;
-const MAX_FILE_BYTES = 5 * 1024 * 1024; // 5 MB per file
-const MAX_TOTAL_UPLOAD_BYTES = 15 * 1024 * 1024; // 15 MB per request
-const MAX_TOTAL_MATERIALS = 20;
 const MAX_NOTE_CHARS = 50_000;
 const FILE_PARSE_CONCURRENCY = 4;
 

@@ -13,6 +13,7 @@ describe("POST/GET /api/agent-runtime allowlist, input bounds, and bridge separa
   const originalAgentUrl = process.env.OFFERHUNT_AGENT_URL;
   const originalAgentSecret = process.env.OFFERHUNT_AGENT_SECRET;
   const originalDefaultTier = process.env.OFFERHUNT_DEFAULT_TIER;
+  const originalAuthSecret = process.env.OFFERHUNT_AUTH_SECRET;
 
   let capturedUpstreamRequests: Array<{
     method: string;
@@ -26,6 +27,7 @@ describe("POST/GET /api/agent-runtime allowlist, input bounds, and bridge separa
     process.env.OFFERHUNT_AGENT_URL = "http://agent.local.test";
     process.env.OFFERHUNT_AGENT_SECRET = "test-shared-secret";
     process.env.OFFERHUNT_DEFAULT_TIER = "free";
+    process.env.OFFERHUNT_AUTH_SECRET = "test-agent-runtime-signing-secret-32chars!";
 
     globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
       const url =
@@ -77,6 +79,8 @@ describe("POST/GET /api/agent-runtime allowlist, input bounds, and bridge separa
     else process.env.OFFERHUNT_AGENT_SECRET = originalAgentSecret;
     if (originalDefaultTier === undefined) delete process.env.OFFERHUNT_DEFAULT_TIER;
     else process.env.OFFERHUNT_DEFAULT_TIER = originalDefaultTier;
+    if (originalAuthSecret === undefined) delete process.env.OFFERHUNT_AUTH_SECRET;
+    else process.env.OFFERHUNT_AUTH_SECRET = originalAuthSecret;
   });
 
   it("rejects internal sync_status action on public POST /api/agent-runtime with 400 and never forwards upstream", async () => {

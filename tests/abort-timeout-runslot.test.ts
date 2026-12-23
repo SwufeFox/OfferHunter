@@ -193,6 +193,7 @@ describe("Abort signal propagation, server timeouts, and run-slot locks", () => 
     LLM_STREAM_TIMEOUT_MS: process.env.LLM_STREAM_TIMEOUT_MS,
     OFFERHUNT_DEFAULT_TIER: process.env.OFFERHUNT_DEFAULT_TIER,
     OFFERHUNT_INVITE_CODES: process.env.OFFERHUNT_INVITE_CODES,
+    OFFERHUNT_AUTH_SECRET: process.env.OFFERHUNT_AUTH_SECRET,
   };
 
   beforeEach(() => {
@@ -204,6 +205,7 @@ describe("Abort signal propagation, server timeouts, and run-slot locks", () => 
     delete process.env.LLM_STREAM_TIMEOUT_MS;
     delete process.env.OFFERHUNT_INVITE_CODES;
     process.env.OFFERHUNT_DEFAULT_TIER = "ultra";
+    process.env.OFFERHUNT_AUTH_SECRET = "test-abort-timeout-signing-secret-32chars!";
   });
 
   after(async () => {

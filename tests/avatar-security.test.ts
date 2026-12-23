@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { rm } from "node:fs/promises";
 import path from "node:path";
-import { after, describe, it } from "node:test";
+import { after, before, describe, it } from "node:test";
 import { GET as storeGet, POST as storePost } from "@/app/api/store/route";
 import {
   AVATAR_PLACEHOLDER,
@@ -13,10 +13,11 @@ import {
 } from "@/lib/avatar-placeholder";
 import { dataUrlToBlob } from "@/lib/client/use-avatar-preview-url";
 import { buildWorkspaceCookieHeader } from "@/lib/security/session";
-import { deleteStore, writeStore, type OfferHuntDatabase } from "@/lib/storage/db";
+import { deleteStore, readStore, writeStore, type OfferHuntDatabase } from "@/lib/storage/db";
 
 const TEST_WID = "testworkspaceavatar000001";
-const COOKIE_HEADER = buildWorkspaceCookieHeader({ workspaceId: TEST_WID, isNew: true })!.split(";")[0]!;
+const TEST_AUTH_SECRET = "test-avatar-security-signing-secret-32chars!";
+let COOKIE_HEADER = "";
 
 const VALID_PNG =
   "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
@@ -158,7 +159,16 @@ describe("Raster avatar validator and hydration helpers", () => {
 });
 
 describe("POST /api/store set_avatar MIME allowlist and size cap", () => {
+  const prevAuthSecret = process.env.OFFERHUNT_AUTH_SECRET;
+
+  before(() => {
+    process.env.OFFERHUNT_AUTH_SECRET = TEST_AUTH_SECRET;
+    COOKIE_HEADER = buildWorkspaceCookieHeader({ workspaceId: TEST_WID, isNew: true })!.split(";")[0]!;
+  });
+
   after(async () => {
+    if (prevAuthSecret === undefined) delete process.env.OFFERHUNT_AUTH_SECRET;
+    else process.env.OFFERHUNT_AUTH_SECRET = prevAuthSecret;
     await deleteStore(TEST_WID).catch(() => undefined);
     await rm(path.join(process.cwd(), ".offerhunt-data", "workspaces", TEST_WID), {
       recursive: true,
@@ -205,7 +215,7 @@ describe("POST /api/store set_avatar MIME allowlist and size cap", () => {
     );
     assert.equal(legacyMatRes.status, 400);
 
-    // Verify GET /api/store still has the original valid PNG avatar
+    // Verify GET /api/store serves the lean media URL and stored DB still has the original valid PNG avatar
     const getRes = await storeGet(
       new Request("http://127.0.0.1:3000/api/store", {
         headers: { cookie: COOKIE_HEADER },
@@ -213,13 +223,20 @@ describe("POST /api/store set_avatar MIME allowlist and size cap", () => {
     );
     assert.equal(getRes.status, 200);
     const storeJson = (await getRes.json()) as { profile: { avatarUrl?: string } };
-    assert.equal(storeJson.profile.avatarUrl, VALID_PNG);
+    assert.ok(storeJson.profile.avatarUrl?.startsWith("/api/store?media=avatar&v="));
+    const persisted = await readStore(TEST_WID);
+    assert.equal(persisted.profile.avatarUrl, VALID_PNG);
   });
 
   it("accepts valid PNG/JPEG/WebP/GIF data URLs, valid materialId, and clearing with null or empty string", async () => {
     await writeStore(TEST_WID, seedDb());
 
-    for (const validUrl of [VALID_PNG, VALID_JPEG, VALID_WEBP, VALID_GIF]) {
+    for (const [validUrl, expectedMime] of [
+      [VALID_PNG, "image/png"],
+      [VALID_JPEG, "image/jpeg"],
+      [VALID_WEBP, "image/webp"],
+      [VALID_GIF, "image/gif"],
+    ] as const) {
       const res = await storePost(
         new Request("http://127.0.0.1:3000/api/store", {
           method: "POST",
@@ -234,7 +251,16 @@ describe("POST /api/store set_avatar MIME allowlist and size cap", () => {
         }),
       );
       const storeJson = (await getRes.json()) as { profile: { avatarUrl?: string } };
-      assert.equal(storeJson.profile.avatarUrl, validUrl);
+      assert.ok(storeJson.profile.avatarUrl?.startsWith("/api/store?media=avatar&v="));
+      const persisted = await readStore(TEST_WID);
+      assert.equal(persisted.profile.avatarUrl, validUrl);
+      const mediaRes = await storeGet(
+        new Request(`http://127.0.0.1:3000${storeJson.profile.avatarUrl}`, {
+          headers: { cookie: COOKIE_HEADER },
+        }),
+      );
+      assert.equal(mediaRes.status, 200);
+      assert.equal(mediaRes.headers.get("content-type"), expectedMime);
     }
 
     // Set via valid materialId
@@ -264,10 +290,14 @@ describe("POST /api/store set_avatar MIME allowlist and size cap", () => {
       )
     ).json()) as {
       profile: { avatarUrl?: string };
-      materials: Array<{ id: string; dataUrl?: string }>;
+      materials: Array<{ id: string; hasImage?: boolean; imageUrl?: string }>;
     };
     assert.equal(afterNull.profile.avatarUrl, undefined);
-    assert.equal(afterNull.materials.find((m) => m.id === "mat-png")?.dataUrl, VALID_PNG);
+    const matPng = afterNull.materials.find((m) => m.id === "mat-png");
+    assert.equal(matPng?.hasImage, true);
+    assert.ok(matPng?.imageUrl?.startsWith("/api/store?media=material&id=mat-png"));
+    const persistedAfterNull = await readStore(TEST_WID);
+    assert.equal(persistedAfterNull.materials.find((m) => m.id === "mat-png")?.dataUrl, VALID_PNG);
 
     // Re-set and clear with empty string ""
     const reSetRes = await storePost(

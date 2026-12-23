@@ -1,14 +1,32 @@
 import assert from "node:assert/strict";
-import { rm, stat } from "node:fs/promises";
+import { readdir, rm, stat } from "node:fs/promises";
 import path from "node:path";
-import { after, beforeEach, describe, it } from "node:test";
+import { after, before, beforeEach, describe, it } from "node:test";
 import { POST as storePost } from "@/app/api/store/route";
 import { buildWorkspaceCookieHeader } from "@/lib/security/session";
 import { deleteStore, readStore, writeStore, type OfferHuntDatabase } from "@/lib/storage/db";
 
 const TEST_WID = "testworkspacebounds000001";
-const COOKIE_HEADER = buildWorkspaceCookieHeader({ workspaceId: TEST_WID, isNew: true })!.split(";")[0]!;
-const STORE_FILE = path.join(process.cwd(), ".offerhunt-data", "workspaces", TEST_WID, "store.json");
+const TEST_AUTH_SECRET = "test-store-bounds-signing-secret-32chars!";
+let COOKIE_HEADER = "";
+const WORKSPACE_DIR = path.join(process.cwd(), ".offerhunt-data", "workspaces", TEST_WID);
+
+async function getWorkspaceDiskBytes(): Promise<number> {
+  let total = 0;
+  async function walk(dir: string) {
+    const entries = await readdir(dir, { withFileTypes: true });
+    for (const entry of entries) {
+      const fullPath = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        await walk(fullPath);
+      } else if (entry.isFile()) {
+        total += (await stat(fullPath)).size;
+      }
+    }
+  }
+  await walk(WORKSPACE_DIR);
+  return total;
+}
 
 function seedDb(): OfferHuntDatabase {
   return {
@@ -107,20 +125,29 @@ function postStore(payload: unknown, extraHeaders: Record<string, string> = {}):
 }
 
 describe("POST /api/store size, type, length, count, and enum bounds", () => {
+  const prevAuthSecret = process.env.OFFERHUNT_AUTH_SECRET;
+
+  before(() => {
+    process.env.OFFERHUNT_AUTH_SECRET = TEST_AUTH_SECRET;
+    COOKIE_HEADER = buildWorkspaceCookieHeader({ workspaceId: TEST_WID, isNew: true })!.split(";")[0]!;
+  });
+
   beforeEach(async () => {
     await writeStore(TEST_WID, seedDb());
   });
 
   after(async () => {
+    if (prevAuthSecret === undefined) delete process.env.OFFERHUNT_AUTH_SECRET;
+    else process.env.OFFERHUNT_AUTH_SECRET = prevAuthSecret;
     await deleteStore(TEST_WID).catch(() => undefined);
-    await rm(path.join(process.cwd(), ".offerhunt-data", "workspaces", TEST_WID), {
+    await rm(WORKSPACE_DIR, {
       recursive: true,
       force: true,
     }).catch(() => undefined);
   });
 
-  it("rejects oversized markdown, notes, targetRoles, and unvalidated stage without mutating store.json", async () => {
-    const beforeSize = (await stat(STORE_FILE)).size;
+  it("rejects oversized markdown, notes, targetRoles, and unvalidated stage without mutating stored workspace files", async () => {
+    const beforeSize = await getWorkspaceDiskBytes();
 
     const mdRes = await postStore({
       action: "save_resume_markdown",
@@ -149,8 +176,8 @@ describe("POST /api/store size, type, length, count, and enum bounds", () => {
       `Expected 400 or 413, got ${rolesRes.status}`,
     );
 
-    const afterSize = (await stat(STORE_FILE)).size;
-    assert.equal(afterSize, beforeSize, "store.json must not grow on rejected mutations");
+    const afterSize = await getWorkspaceDiskBytes();
+    assert.equal(afterSize, beforeSize, "workspace files must not grow on rejected mutations");
 
     const db = await readStore(TEST_WID);
     assert.equal(db.generatedResumes[0]!.markdown, "# Jordan Lin\n## Experience\n- Built fast app");
@@ -160,7 +187,7 @@ describe("POST /api/store size, type, length, count, and enum bounds", () => {
   });
 
   it("returns 413 for non-avatar payloads exceeding 512 KiB, while allowing valid set_avatar payloads up to 8 MiB", async () => {
-    const beforeSize = (await stat(STORE_FILE)).size;
+    const beforeSize = await getWorkspaceDiskBytes();
 
     const oversizedBody = JSON.stringify({
       action: "save_resume_markdown",
@@ -169,7 +196,7 @@ describe("POST /api/store size, type, length, count, and enum bounds", () => {
     });
     const res413 = await postStore(oversizedBody);
     assert.equal(res413.status, 413);
-    assert.equal((await stat(STORE_FILE)).size, beforeSize);
+    assert.equal(await getWorkspaceDiskBytes(), beforeSize);
 
     // Content-Length header over absolute ceiling is rejected immediately with 413
     const headerRes413 = await postStore(
