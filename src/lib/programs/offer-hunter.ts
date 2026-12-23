@@ -310,7 +310,8 @@ export function createOfferHuntTools(
           required: ["candidateName", "candidateSummary", "offers", "batchPlaybook"],
         } as never,
       },
-      async execute(args) {
+      async execute(args, _ctx, signal) {
+        signal?.throwIfAborted();
         const a = args as {
           candidateName: string;
           candidateContact?: string;
@@ -376,7 +377,7 @@ export function createOfferHuntTools(
         }
 
         // The agent can submit directly, so enforce the same inspection for every selected company.
-        const aesthetics = await Promise.all(indices.map((i) => inspect(state.rawOffers[i]!)));
+        const aesthetics = await Promise.all(indices.map((i) => inspect(state.rawOffers[i]!, signal)));
         const discoveredOffers: DiscoveredOfferPackage[] = a.offers.map((o, index) => {
           const raw = state.rawOffers[o.offerIndex]!;
           const dna = aesthetics[index]!;

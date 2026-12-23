@@ -34,6 +34,10 @@ import {
   type OfferHuntDatabase,
 } from "@/lib/storage/db";
 import { runChatGptStyleJobSearch } from "@/lib/tools/chatgpt-job-search";
+import {
+  closeWebsiteCapturePool,
+  getWebsiteCapturePoolStats,
+} from "@/lib/tools/website-capture";
 import { createOpenAIWorld } from "@/lib/world/openai-world";
 
 const CREATED_WORKSPACES: string[] = [];
@@ -191,6 +195,9 @@ describe("Abort signal propagation, server timeouts, and run-slot locks", () => 
     DEEPSEEK_API_KEY: process.env.DEEPSEEK_API_KEY,
     LLM_TURN_TIMEOUT_MS: process.env.LLM_TURN_TIMEOUT_MS,
     LLM_STREAM_TIMEOUT_MS: process.env.LLM_STREAM_TIMEOUT_MS,
+    WEBSITE_STYLING_TIMEOUT_MS: process.env.WEBSITE_STYLING_TIMEOUT_MS,
+    CAPTURE_MAX_CONCURRENCY: process.env.CAPTURE_MAX_CONCURRENCY,
+    CAPTURE_IDLE_TIMEOUT_MS: process.env.CAPTURE_IDLE_TIMEOUT_MS,
     OFFERHUNT_DEFAULT_TIER: process.env.OFFERHUNT_DEFAULT_TIER,
     OFFERHUNT_INVITE_CODES: process.env.OFFERHUNT_INVITE_CODES,
     OFFERHUNT_AUTH_SECRET: process.env.OFFERHUNT_AUTH_SECRET,
@@ -203,6 +210,9 @@ describe("Abort signal propagation, server timeouts, and run-slot locks", () => 
     delete process.env.DEEPSEEK_API_KEY;
     delete process.env.LLM_TURN_TIMEOUT_MS;
     delete process.env.LLM_STREAM_TIMEOUT_MS;
+    delete process.env.WEBSITE_STYLING_TIMEOUT_MS;
+    delete process.env.CAPTURE_MAX_CONCURRENCY;
+    delete process.env.CAPTURE_IDLE_TIMEOUT_MS;
     delete process.env.OFFERHUNT_INVITE_CODES;
     process.env.OFFERHUNT_DEFAULT_TIER = "ultra";
     process.env.OFFERHUNT_AUTH_SECRET = "test-abort-timeout-signing-secret-32chars!";
@@ -214,6 +224,7 @@ describe("Abort signal propagation, server timeouts, and run-slot locks", () => 
       else process.env[k] = v;
     }
     resetLocalRateLimitStore();
+    await closeWebsiteCapturePool();
     for (const wid of CREATED_WORKSPACES) {
       await deleteStore(wid).catch(() => undefined);
       await rm(path.join(process.cwd(), ".offerhunt-data", "workspaces", wid), {
@@ -756,6 +767,273 @@ describe("Abort signal propagation, server timeouts, and run-slot locks", () => 
 
       assert.equal(maxConcurrentLlmFetches, 1, "Workspace concurrency must never exceed 1 active run");
       assert.equal(postAbortFetches, 0, "Zero leaked post-abort turns expected");
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  it("POST /api/import-jd aborts timed-out website inspection, releases capture slot with 0 vision LLM calls, and saves neutral fallback", async () => {
+    process.env.WEBSITE_STYLING_TIMEOUT_MS = "350";
+    process.env.CAPTURE_MAX_CONCURRENCY = "1";
+    process.env.CAPTURE_IDLE_TIMEOUT_MS = "60000";
+
+    const wid = makeWid("jdtimeout1");
+    await writeStore(wid, seedDb());
+    const cookie = cookieFor(wid);
+    const originalFetch = globalThis.fetch;
+
+    let totalLlmCalls = 0;
+    let visionLlmCalls = 0;
+
+    globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      if (url.endsWith("/chat/completions")) {
+        totalLlmCalls++;
+        if (totalLlmCalls > 1) {
+          visionLlmCalls++;
+          throw new Error("Timed-out website inspection must not dispatch follow-up vision/style LLM calls");
+        }
+        return new Response(
+          JSON.stringify({
+            choices: [
+              {
+                message: {
+                  content: JSON.stringify({
+                    company: "Stalled Site Corp",
+                    role: "Backend Engineer",
+                    location: "Remote",
+                    salary: "40k-60k",
+                    companyUrl: "https://93.184.216.34/",
+                    matchScore: 86,
+                    jdHighlights: ["TypeScript", "Node.js"],
+                    missingGaps: [],
+                    tailoringNotes: ["Focus on systems work"],
+                    candidateHighlight: "Systems engineer",
+                    oneLineIntro: "Built reliable queues",
+                    projects: [],
+                    bossGreeting: "Hi team",
+                    greetingSteps: ["Reach out directly"],
+                    coldEmailSubject: "Backend Engineer",
+                    coldEmailBody: "Hello",
+                    applySteps: ["Apply online"],
+                  }),
+                },
+              },
+            ],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      return originalFetch(input, init);
+    }) as typeof fetch;
+
+    try {
+      const started = performance.now();
+      const res = await importJdPost(
+        new Request("http://localhost:3000/api/import-jd", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", cookie },
+          body: JSON.stringify({ jdText: "Stalled Site Corp hiring Backend Engineer" }),
+        }),
+      );
+      const elapsed = performance.now() - started;
+
+      assert.equal(res.status, 200, "Local website inspection timeout must fall back cleanly instead of returning 504");
+      assert.ok(elapsed < 5_000, `Expected inspection to abort near 350ms timeout, got ${Math.round(elapsed)}ms`);
+
+      const json = (await res.json()) as {
+        offerId?: string;
+        patch?: {
+          action?: string;
+          offer?: { companyUrl?: string; aestheticDna?: { liveInspected?: boolean; visualSignals?: string[] } };
+        };
+      };
+      assert.equal(json.patch?.action, "upsert_offer");
+      assert.equal(json.patch?.offer?.companyUrl, "https://93.184.216.34/");
+      assert.equal(json.patch?.offer?.aestheticDna?.liveInspected, false);
+      assert.deepEqual(json.patch?.offer?.aestheticDna?.visualSignals, ["使用标准清爽排版"]);
+
+      // Wait briefly for browser context cleanup and verify pool slot is released with 0 follow-up vision LLM calls
+      await new Promise((r) => setTimeout(r, 150));
+      const poolStats = getWebsiteCapturePoolStats();
+      assert.equal(poolStats.activeCount, 0, "Capture slot must be released immediately on inspection timeout");
+      assert.equal(poolStats.openContexts, 0, "Browser context must be closed on inspection timeout");
+      assert.equal(totalLlmCalls, 1, "Only the primary JD-import LLM call should have been made");
+      assert.equal(visionLlmCalls, 0, "Zero follow-up vision/style LLM calls expected after timeout");
+
+      // Offer must still be persisted with the neutral fallback
+      const stored = await readStore(wid);
+      assert.equal(stored.offers.length, 2, "Timed-out website inspection must still save the imported offer");
+      const savedOffer = stored.offers.find((o) => o.id === json.offerId);
+      assert.ok(savedOffer, "Saved offer should be present in store");
+      assert.equal(savedOffer.aestheticDna.liveInspected, false);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  it("POST /api/import-jd returns HTTP 499 on req.signal abort without saving, and submit_offer_hunt_report forwards signal and rejects on abort", async () => {
+    process.env.WEBSITE_STYLING_TIMEOUT_MS = "5000";
+    process.env.CAPTURE_MAX_CONCURRENCY = "1";
+    process.env.CAPTURE_IDLE_TIMEOUT_MS = "60000";
+
+    const wid = makeWid("jdabort1");
+    await writeStore(wid, seedDb());
+    const cookie = cookieFor(wid);
+    const originalFetch = globalThis.fetch;
+
+    let visionLlmCalls = 0;
+    const reqAbort = new AbortController();
+
+    globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      if (url.endsWith("/chat/completions")) {
+        const bodyStr = String(init?.body ?? "");
+        if (bodyStr.includes("Abortable Corp")) {
+          // Abort the outer request while inspectWebsiteWithTimeout is in flight
+          setTimeout(() => reqAbort.abort(new DOMException("Client disconnected", "AbortError")), 80);
+          return new Response(
+            JSON.stringify({
+              choices: [
+                {
+                  message: {
+                    content: JSON.stringify({
+                      company: "Abortable Corp",
+                      role: "Backend Engineer",
+                      location: "Remote",
+                      companyUrl: "https://93.184.216.34/",
+                      matchScore: 84,
+                      jdHighlights: ["TypeScript"],
+                      missingGaps: [],
+                      tailoringNotes: [],
+                      candidateHighlight: "Systems engineer",
+                      oneLineIntro: "",
+                      projects: [],
+                      bossGreeting: "Hi",
+                      greetingSteps: [],
+                      coldEmailSubject: "Backend Engineer",
+                      coldEmailBody: "Hello",
+                      applySteps: [],
+                    }),
+                  },
+                },
+              ],
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          );
+        }
+        visionLlmCalls++;
+        throw new Error("Aborted inspection must not dispatch follow-up vision/style LLM calls");
+      }
+      return originalFetch(input, init);
+    }) as typeof fetch;
+
+    try {
+      // 1. Aborted req.signal during website inspection in POST /api/import-jd -> HTTP 499, no offer saved
+      const res = await importJdPost(
+        new Request("http://localhost:3000/api/import-jd", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", cookie },
+          body: JSON.stringify({ jdText: "Abortable Corp hiring Backend Engineer" }),
+          signal: reqAbort.signal,
+        }),
+      );
+      assert.equal(res.status, 499, "Aborted POST /api/import-jd must return HTTP 499");
+      assert.equal(visionLlmCalls, 0, "Zero follow-up vision LLM calls expected on client abort");
+
+      const afterAbortStore = await readStore(wid);
+      assert.equal(afterAbortStore.offers.length, 1, "Aborted POST /api/import-jd must not write an offer to store");
+
+      await new Promise((r) => setTimeout(r, 150));
+      assert.equal(getWebsiteCapturePoolStats().activeCount, 0, "Capture slot must be released on req.signal abort");
+      assert.equal(getWebsiteCapturePoolStats().openContexts, 0, "Browser context must be closed on req.signal abort");
+
+      // 2. submit_offer_hunt_report forwards signal to inspect and rejects on pre-abort and in-flight abort
+      const huntState: OfferHuntState = {
+        rawOffers: [
+          {
+            company: "Stalled Hunt Co",
+            role: "Backend Engineer",
+            location: "Remote",
+            source: "Web",
+            sourceKind: "posting",
+            sourceUrl: "https://example.com/job/1",
+            companyUrl: "https://93.184.216.34/",
+            snippet: "Hiring Backend Engineer",
+            tags: [],
+          },
+        ],
+        aesthetics: {},
+        report: null,
+      };
+      const huntTools = createOfferHuntTools(huntState);
+      const submitTool = huntTools.find((t) => t.info.name === "submit_offer_hunt_report")!;
+      const submitArgs = {
+        candidateName: "Alex Chen",
+        candidateContact: "alex@example.com",
+        candidateEducation: "B.S. CS",
+        candidateLinks: [],
+        candidateSummary: {
+          coreStrengths: ["TypeScript"],
+          targetRoles: ["Backend Engineer"],
+          searchQueriesUsed: ["Backend Engineer"],
+        },
+        offers: [
+          {
+            offerIndex: 0,
+            matchScore: 88,
+            tier: "A",
+            jdHighlights: ["TypeScript"],
+            missingGaps: [],
+            adaptationNotes: [],
+            highlight: "Backend Engineer",
+            oneLineIntro: "",
+            projects: [],
+            bossGreeting: "Hi",
+            coldEmailSubject: "Application",
+            coldEmailBody: "Hello",
+            applyChannel: "Web",
+            greetingSteps: [],
+            applySteps: [],
+          },
+        ],
+        batchPlaybook: {
+          strategySummary: "Apply directly",
+          dailyCadence: [],
+          channelTactics: [],
+          followUpRules: [],
+        },
+      };
+      const toolCtx = { assistant: {} as never, messages: [] };
+
+      // 2a. Pre-aborted signal rejects immediately
+      const preAborted = new AbortController();
+      preAborted.abort(new DOMException("User aborted", "AbortError"));
+      await assert.rejects(
+        () => submitTool.execute(submitArgs, toolCtx, preAborted.signal),
+        (err: unknown) => (err as { name?: string })?.name === "AbortError",
+      );
+      assert.equal(huntState.report, null, "Pre-aborted submit_offer_hunt_report must not save report");
+      assert.equal(Object.keys(huntState.aesthetics).length, 0, "Pre-aborted submit must not populate aesthetics");
+
+      // 2b. In-flight abort cancels inspect and rejects without falling back to neutralAesthetic
+      const liveAbort = new AbortController();
+      setTimeout(() => liveAbort.abort(new DOMException("Client disconnected", "AbortError")), 100);
+      await assert.rejects(
+        () => submitTool.execute(submitArgs, toolCtx, liveAbort.signal),
+        (err: unknown) => (err as { name?: string })?.name === "AbortError",
+      );
+      assert.equal(huntState.report, null, "In-flight aborted submit_offer_hunt_report must not save report");
+      assert.equal(
+        Object.keys(huntState.aesthetics).length,
+        0,
+        "In-flight aborted submit_offer_hunt_report must not fall back to neutralAesthetic",
+      );
+      assert.equal(visionLlmCalls, 0, "Zero vision LLM calls expected when submit_offer_hunt_report aborts");
+
+      await new Promise((r) => setTimeout(r, 150));
+      assert.equal(getWebsiteCapturePoolStats().activeCount, 0, "Capture slot must be released on submit abort");
+      assert.equal(getWebsiteCapturePoolStats().openContexts, 0, "Browser context must be closed on submit abort");
     } finally {
       globalThis.fetch = originalFetch;
     }
