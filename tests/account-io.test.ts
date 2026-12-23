@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash } from "node:crypto";
+import { DatabaseSync, type SQLInputValue } from "node:sqlite";
 import { after, before, describe, it } from "node:test";
 import { GET as accountGet, POST as accountPost } from "@/app/api/account/route";
 import { getRateLimitKeys } from "@/lib/security/access";
@@ -38,6 +39,18 @@ interface StoreOpEvent {
 
 function createMockD1(options?: { rttMs?: number; failPutKeyPrefix?: string }) {
   const rows = new Map<string, { value: string; etag: string }>();
+  const rlDb = new DatabaseSync(":memory:");
+  rlDb.exec(`
+    CREATE TABLE IF NOT EXISTS rate_limit_counters (
+      key TEXT PRIMARY KEY,
+      window_start INTEGER NOT NULL,
+      count INTEGER NOT NULL,
+      prev_count INTEGER NOT NULL DEFAULT 0,
+      expires_at INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_rate_limit_counters_expires_at
+      ON rate_limit_counters (expires_at);
+  `);
   const events: StoreOpEvent[] = [];
   const rttMs = options?.rttMs ?? 0;
   let inFlight = 0;
@@ -71,10 +84,21 @@ function createMockD1(options?: { rttMs?: number; failPutKeyPrefix?: string }) {
     }
   }
 
+  interface MockPreparedStmt {
+    __sql: string;
+    __params: () => unknown[];
+    bind(...values: unknown[]): MockPreparedStmt;
+    first<T>(): Promise<T | null>;
+    all<T>(): Promise<{ results: T[] }>;
+    run(): Promise<{ success: boolean; meta?: { changes: number } }>;
+  }
+
   const db = {
     prepare(sql: string) {
       let params: unknown[] = [];
-      const stmt = {
+      const stmt: MockPreparedStmt = {
+        __sql: sql,
+        __params: () => params,
         bind(...values: unknown[]) {
           params = values;
           return stmt;
@@ -88,13 +112,37 @@ function createMockD1(options?: { rttMs?: number; failPutKeyPrefix?: string }) {
               return (row ? { value: row.value, etag: row.etag } : null) as unknown as T;
             });
           }
+          if (norm.includes("rate_limit_counters")) {
+            const key = typeof params[0] === "string" ? params[0] : "rl";
+            const op: "get" | "put" = norm.startsWith("SELECT") ? "get" : "put";
+            return trackOp(op, key, () => {
+              const row = rlDb.prepare(sql).get(...(params as SQLInputValue[]));
+              return (row ?? null) as unknown as T;
+            });
+          }
           throw new Error(`Unexpected D1 first() SQL: ${norm}`);
         },
         async all<T>() {
+          const norm = sql.replace(/\s+/g, " ").trim();
+          if (norm.includes("rate_limit_counters")) {
+            const key = typeof params[0] === "string" ? params[0] : "rl";
+            const op: "get" | "put" = norm.startsWith("SELECT") ? "get" : "put";
+            return trackOp(op, key, () => {
+              const results = rlDb.prepare(sql).all(...(params as SQLInputValue[])) as T[];
+              return { results };
+            });
+          }
           return { results: [] as T[] };
         },
         async run() {
           const norm = sql.replace(/\s+/g, " ").trim();
+          if (norm.includes("rate_limit_counters")) {
+            const key = typeof params[0] === "string" ? params[0] : "rl";
+            return trackOp("put", key, () => {
+              const res = rlDb.prepare(sql).run(...(params as SQLInputValue[]));
+              return { success: true, meta: { changes: Number(res.changes ?? 0) } };
+            });
+          }
           if (norm.startsWith("INSERT INTO kv_blobs")) {
             const [key, value, etag] = params as [string, string, string];
             return trackOp("put", key, () => {
@@ -135,6 +183,20 @@ function createMockD1(options?: { rttMs?: number; failPutKeyPrefix?: string }) {
       };
       return stmt;
     },
+    async batch<T>(stmts: MockPreparedStmt[]) {
+      return trackOp("put", "rl:batch", () =>
+        stmts.map((stmt) => {
+          const norm = stmt.__sql.replace(/\s+/g, " ").trim();
+          const p = stmt.__params() as SQLInputValue[];
+          if (norm.includes("RETURNING") || norm.startsWith("SELECT")) {
+            const results = rlDb.prepare(stmt.__sql).all(...p) as T[];
+            return { results, success: true };
+          }
+          const res = rlDb.prepare(stmt.__sql).run(...p);
+          return { results: [] as T[], success: true, meta: { changes: Number(res.changes ?? 0) } };
+        }),
+      );
+    },
   };
 
   return {
@@ -147,6 +209,16 @@ function createMockD1(options?: { rttMs?: number; failPutKeyPrefix?: string }) {
     seedJson(key: string, value: unknown): void {
       const raw = JSON.stringify(value);
       rows.set(key, { value: raw, etag: sha256Etag(raw) });
+    },
+    seedRateLimit(key: string, count: number, windowMs: number, now = Date.now()): void {
+      const windowStart = Math.floor(now / windowMs) * windowMs;
+      rlDb
+        .prepare(
+          `INSERT INTO rate_limit_counters (key, window_start, count, prev_count, expires_at)
+           VALUES (?, ?, ?, 0, ?)
+           ON CONFLICT(key) DO UPDATE SET window_start = excluded.window_start, count = excluded.count, prev_count = 0, expires_at = excluded.expires_at`,
+        )
+        .run(key, windowStart, count, windowStart + windowMs * 2);
     },
     readJson<T>(key: string): T | null {
       const row = rows.get(key);
@@ -515,22 +587,10 @@ describe("Account API I/O parallelization & referral IP write throttling", () =>
     // Seed distinct account vs guest IP rate-limit buckets
     const acctKeys = getRateLimitKeys("ai", { ip, accountId: missingAcct.id });
     const guestKeys = getRateLimitKeys("ai", { ip, accountId: null });
-    store.seedJson(toCloudRlKey(acctKeys.dailyKey), {
-      timestamps: [now - 1000, now - 2000, now - 3000, now - 4000, now - 5000],
-      expiresAt: now + 86_400_000,
-    });
-    store.seedJson(toCloudRlKey(acctKeys.shortKey), {
-      timestamps: [now - 1000, now - 2000, now - 3000, now - 4000],
-      expiresAt: now + 600_000,
-    });
-    store.seedJson(toCloudRlKey(guestKeys.dailyKey), {
-      timestamps: [now - 1000, now - 2000, now - 3000],
-      expiresAt: now + 86_400_000,
-    });
-    store.seedJson(toCloudRlKey(guestKeys.shortKey), {
-      timestamps: [now - 1000, now - 2000],
-      expiresAt: now + 600_000,
-    });
+    store.seedRateLimit(toCloudRlKey(acctKeys.dailyKey), 5, 86_400_000, now);
+    store.seedRateLimit(toCloudRlKey(acctKeys.shortKey), 4, 600_000, now);
+    store.seedRateLimit(toCloudRlKey(guestKeys.dailyKey), 3, 86_400_000, now);
+    store.seedRateLimit(toCloudRlKey(guestKeys.shortKey), 2, 600_000, now);
 
     // Do NOT seed accounts/by-id/<missingAcct.id>.json
     store.resetTrace();
