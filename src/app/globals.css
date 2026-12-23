@@ -29,6 +29,7 @@
   /* WCAG 2.2 AA semantic contrast tokens (4.5:1+ text/icons, 3:1+ input boundaries on light surfaces) */
   --app-color-text-muted: #50525a;
   --app-color-icon-muted: #50525a;
+  --app-color-placeholder: #50525a;
   --app-color-input-border: #686a73;
   --app-color-input-border-focus: #0b57d0;
 
@@ -180,7 +181,7 @@ nav[aria-label="求职工作台"] button {
 .gemini-spark-box {
   border-radius: 24px;
   padding: 1px;
-  background: var(--md-sys-color-outline-variant);
+  background: var(--app-color-input-border);
   box-shadow: 0 2px 10px rgba(15, 23, 42, 0.04);
   transition: background-color 180ms ease, box-shadow 180ms ease;
 }

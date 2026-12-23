@@ -17,7 +17,7 @@ import {
   X,
 } from "lucide-react";
 import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
-import { FormField } from "@/components/ui/FormField";
+import { AccessibleInput, AccessibleTextarea, FormField } from "@/components/ui/FormField";
 import { useAnnounce } from "@/components/ui/LiveAnnouncer";
 import { resolveMaterialImageUrl } from "@/lib/avatar-placeholder";
 import { buildMaterialsFormData } from "@/lib/client/extract-material";
@@ -325,25 +325,25 @@ export function MaterialVaultPanel({
           </div>
           <FormField label="笔记标题">
             {(controlProps) => (
-              <input
+              <AccessibleInput
                 {...controlProps}
                 type="text"
                 value={noteTitle}
                 onChange={(e) => setNoteTitle(e.target.value)}
                 placeholder="如实习复盘…"
-                className="w-full rounded-[14px] border border-[var(--md-sys-color-outline-variant)] bg-[var(--md-sys-color-surface-container-lowest)] px-3.5 py-2 text-xs text-[var(--md-sys-color-on-surface)] placeholder:text-[var(--md-sys-color-on-surface-variant)]/60 focus:border-[var(--md-sys-color-primary)]"
+                className="w-full rounded-[14px] bg-[var(--md-sys-color-surface-container-lowest)] px-3.5 py-2 text-xs text-[var(--md-sys-color-on-surface)]"
               />
             )}
           </FormField>
           <FormField label="笔记内容">
             {(controlProps) => (
-              <textarea
+              <AccessibleTextarea
                 {...controlProps}
                 value={noteText}
                 onChange={(e) => setNoteText(e.target.value)}
                 rows={4}
                 placeholder="粘贴项目记录、代码链接或成绩数据…"
-                className="w-full resize-none rounded-[14px] border border-[var(--md-sys-color-outline-variant)] bg-[var(--md-sys-color-surface-container-lowest)] p-3 text-xs leading-relaxed text-[var(--md-sys-color-on-surface)] placeholder:text-[var(--md-sys-color-on-surface-variant)]/60 focus:border-[var(--md-sys-color-primary)]"
+                className="w-full resize-none rounded-[14px] bg-[var(--md-sys-color-surface-container-lowest)] p-3 text-xs leading-relaxed text-[var(--md-sys-color-on-surface)]"
               />
             )}
           </FormField>

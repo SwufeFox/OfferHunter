@@ -2,7 +2,7 @@
 
 import { useId, useState } from "react";
 import { ChevronDown, PanelsTopLeft } from "lucide-react";
-import { FormField } from "@/components/ui/FormField";
+import { AccessibleInput, FormField } from "@/components/ui/FormField";
 import type { StoredOfferRecord } from "@/lib/storage/db";
 import {
   applyStoreMutation,
@@ -164,7 +164,7 @@ export function WebsiteStyle({
             labelClassName="shrink-0 text-xs font-medium text-[var(--md-sys-color-on-surface-variant)]"
           >
             {(controlProps) => (
-              <input
+              <AccessibleInput
                 {...controlProps}
                 name="companyUrl"
                 type="url"

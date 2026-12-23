@@ -9,7 +9,7 @@ import {
   type UpgradeCeremonyTier,
 } from "@/components/app/TierUpgradeCeremony";
 import { AccessibleDialog } from "@/components/ui/AccessibleDialog";
-import { FormField } from "@/components/ui/FormField";
+import { AccessibleInput, FormField } from "@/components/ui/FormField";
 import { useAnnounce } from "@/components/ui/LiveAnnouncer";
 import type { UserTier } from "@/lib/security/tiers";
 import { trackEvent } from "@/lib/telemetry/client";
@@ -480,14 +480,14 @@ export function AccountTierModal({
                           describedBy={hasAuthError ? authErrorId : undefined}
                         >
                           {(controlProps) => (
-                            <input
+                            <AccessibleInput
                               {...controlProps}
                               type="text"
                               autoComplete="name"
                               placeholder="如：林同学"
                               value={name}
                               onChange={(e) => setName(e.target.value)}
-                              className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 text-xs text-slate-900 transition-colors focus:border-indigo-500 focus:bg-white"
+                              className="w-full rounded-xl bg-slate-50 px-3.5 py-2 text-xs text-slate-900 transition-colors focus:bg-white"
                             />
                           )}
                         </FormField>
@@ -498,7 +498,7 @@ export function AccountTierModal({
                         describedBy={hasAuthError ? authErrorId : undefined}
                       >
                         {(controlProps) => (
-                          <input
+                          <AccessibleInput
                             {...controlProps}
                             type="email"
                             required
@@ -506,7 +506,7 @@ export function AccountTierModal({
                             placeholder="name@example.com"
                             value={email}
                             onChange={(e) => setEmail(e.target.value)}
-                            className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 text-xs text-slate-900 transition-colors focus:border-indigo-500 focus:bg-white"
+                            className="w-full rounded-xl bg-slate-50 px-3.5 py-2 text-xs text-slate-900 transition-colors focus:bg-white"
                           />
                         )}
                       </FormField>
@@ -516,7 +516,7 @@ export function AccountTierModal({
                         describedBy={hasAuthError ? authErrorId : undefined}
                       >
                         {(controlProps) => (
-                          <input
+                          <AccessibleInput
                             {...controlProps}
                             type="password"
                             required
@@ -527,7 +527,7 @@ export function AccountTierModal({
                             placeholder="至少 6 位"
                             value={password}
                             onChange={(e) => setPassword(e.target.value)}
-                            className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 text-xs text-slate-900 transition-colors focus:border-indigo-500 focus:bg-white"
+                            className="w-full rounded-xl bg-slate-50 px-3.5 py-2 text-xs text-slate-900 transition-colors focus:bg-white"
                           />
                         )}
                       </FormField>
@@ -802,7 +802,7 @@ export function AccountTierModal({
                         aria-hidden
                         className="pointer-events-none absolute left-3 top-1/2 size-3.5 -translate-y-1/2 text-[var(--md-sys-color-on-surface-variant)]"
                       />
-                      <input
+                      <AccessibleInput
                         {...controlProps}
                         type="text"
                         value={redeemCode}
@@ -811,7 +811,7 @@ export function AccountTierModal({
                           if (redeemError) setRedeemError(null);
                         }}
                         placeholder="输入 Pro / Ultra 升级兑换码…"
-                        className="w-full rounded-xl border border-[var(--md-sys-color-outline-variant)] bg-white py-2 pl-9 pr-3 text-xs focus:border-[var(--md-sys-color-primary)]"
+                        className="w-full rounded-xl bg-white py-2 pl-9 pr-3 text-xs"
                       />
                     </div>
                   )}

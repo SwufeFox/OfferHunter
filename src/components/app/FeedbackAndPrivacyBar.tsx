@@ -4,7 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { MessageSquare, Pause, Play, ShieldCheck, ThumbsDown, ThumbsUp, X } from "lucide-react";
 import { useMotionPreference } from "@/components/app/MotionPreferenceProvider";
 import { AccessibleDialog } from "@/components/ui/AccessibleDialog";
-import { FormField } from "@/components/ui/FormField";
+import { AccessibleTextarea, FormField } from "@/components/ui/FormField";
 import { submitFeedback } from "@/lib/telemetry/client";
 
 interface FeedbackAndPrivacyBarProps {
@@ -170,14 +170,14 @@ export function FeedbackAndPrivacyBar({ currentView }: FeedbackAndPrivacyBarProp
 
                 <FormField label="反馈内容（选填）" error={error}>
                   {(controlProps) => (
-                    <textarea
+                    <AccessibleTextarea
                       {...controlProps}
                       rows={4}
                       maxLength={500}
                       placeholder="欢迎吐槽具体问题、卡顿环节，或希望增加的功能（选填，最多 500 字）"
                       value={comment}
                       onChange={(e) => setComment(e.target.value)}
-                      className="w-full resize-none rounded-xl border border-[var(--md-sys-color-outline-variant)] p-3 text-sm focus:border-[var(--md-sys-color-primary)]"
+                      className="w-full resize-none rounded-xl p-3 text-sm"
                     />
                   )}
                 </FormField>

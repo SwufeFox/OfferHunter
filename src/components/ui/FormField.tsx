@@ -2,6 +2,16 @@
 
 import { useId } from "react";
 
+export {
+  AccessibleInput,
+  AccessibleTextarea,
+  AccessibleSelect,
+  type AccessibleControlVariant,
+  type AccessibleInputProps,
+  type AccessibleTextareaProps,
+  type AccessibleSelectProps,
+} from "./AccessibleControls";
+
 export interface FormFieldControlProps {
   id: string;
   "aria-invalid"?: true;
