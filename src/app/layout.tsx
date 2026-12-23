@@ -22,12 +22,14 @@ const newsreader = Newsreader({
   subsets: ["latin"],
   variable: "--font-editorial-serif",
   display: "swap",
+  preload: false,
 });
 
 const jetbrainsMono = JetBrains_Mono({
   subsets: ["latin"],
   variable: "--font-mono-code",
   display: "swap",
+  preload: false,
 });
 
 export const metadata: Metadata = {
