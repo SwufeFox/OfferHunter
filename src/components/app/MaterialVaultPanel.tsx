@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import {
   AlertCircle,
   Braces,
@@ -74,6 +74,7 @@ export function MaterialVaultPanel({
 }: MaterialVaultPanelProps) {
   const inputRef = useRef<HTMLInputElement>(null);
   const uploadDropzoneRef = useRef<HTMLDivElement | null>(null);
+  const noteFormId = useId();
   const [uploading, setUploading] = useState(false);
   const [dragging, setDragging] = useState(false);
   const [addingNote, setAddingNote] = useState(false);
@@ -232,6 +233,8 @@ export function MaterialVaultPanel({
         <div className="flex items-center gap-2">
           <md-outlined-button
             type="button"
+            aria-expanded={addingNote ? "true" : "false"}
+            aria-controls={addingNote ? noteFormId : undefined}
             onClick={() => setAddingNote((v) => !v)}
           >
             <span slot="icon" className="inline-flex items-center">
@@ -320,7 +323,10 @@ export function MaterialVaultPanel({
 
       {/* Inline Scattered Note Composer */}
       {addingNote && (
-        <div className="space-y-3 rounded-[20px] bg-[var(--md-sys-color-surface-container-low)] p-4">
+        <div
+          id={noteFormId}
+          className="space-y-3 rounded-[20px] bg-[var(--md-sys-color-surface-container-low)] p-4"
+        >
           <div className="flex items-center gap-2 text-xs font-semibold text-[var(--md-sys-color-on-surface)]">
             <StickyNote className="size-4 text-[var(--md-sys-color-primary)]" />
             记一条零散素材

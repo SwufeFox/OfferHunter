@@ -53,8 +53,10 @@ const InviteGateModal = dynamic(
   () => import("@/components/app/InviteGateModal").then((m) => m.InviteGateModal),
   {
     loading: () => (
-      <main role="status" className="flex h-dvh items-center justify-center">
-        <md-circular-progress indeterminate four-color aria-label="正在加载访问验证" />
+      <main className="flex h-dvh items-center justify-center">
+        <div role="status" aria-live="polite" className="flex items-center justify-center">
+          <md-circular-progress indeterminate four-color aria-label="正在加载访问验证" />
+        </div>
       </main>
     ),
   },
