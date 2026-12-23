@@ -80,13 +80,11 @@ export function isAdminAuthorized(req: Request): boolean {
   const adminToken = process.env.OFFERHUNT_ADMIN_TOKEN?.trim();
   if (!adminToken) return false;
   const authHeader = req.headers.get("authorization") ?? "";
-  if (authHeader.startsWith("Bearer ")) {
-    const provided = authHeader.slice(7).trim();
-    if (safeEqual(provided, adminToken)) return true;
-  }
-  const url = new URL(req.url);
-  const queryToken = url.searchParams.get("token")?.trim() ?? "";
-  return Boolean(queryToken && safeEqual(queryToken, adminToken));
+  const match = /^Bearer\s+(.+)$/i.exec(authHeader.trim());
+  if (!match) return false;
+  const provided = match[1].trim();
+  if (!provided) return false;
+  return safeEqual(provided, adminToken);
 }
 
 export type RateLimitProfile = "ai" | "upload" | "telemetry" | "store";
