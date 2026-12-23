@@ -34,7 +34,8 @@ import {
 } from "@/lib/job-platforms";
 import { hydrateAvatarHtml } from "@/lib/avatar-placeholder";
 import { useAvatarPreviewUrl } from "@/lib/client/use-avatar-preview-url";
-import { streamPostSse } from "@/lib/sse";
+import { useAbortableStreams } from "@/lib/client/use-abortable-streams";
+import { isAbortError, streamPostSse } from "@/lib/sse";
 import type { UserTier } from "@/lib/security/tiers";
 import type { ClientOfferHuntDatabase, OfferStage, StoredOfferRecord } from "@/lib/storage/db";
 import {
@@ -168,6 +169,7 @@ interface OfferHuntWorkspaceProps {
   active?: boolean;
   store: ClientOfferHuntDatabase;
   onStoreUpdated: StoreUpdater;
+  resetSignal?: number;
   userTier?: UserTier;
   websiteCaptureSupported?: boolean;
   onOpenAccountModal?: (source?: string) => void;
@@ -183,6 +185,7 @@ export function OfferHuntWorkspace({
   active = true,
   store,
   onStoreUpdated,
+  resetSignal,
   userTier = "pro",
   websiteCaptureSupported = true,
   onOpenAccountModal,
@@ -221,7 +224,7 @@ export function OfferHuntWorkspace({
   const [importingToBuilder, setImportingToBuilder] = useState(false);
   const [importJdOpen, setImportJdOpen] = useState(false);
   const autoTriggeredRef = useRef(false);
-  const abortRef = useRef<AbortController | null>(null);
+  const streams = useAbortableStreams(resetSignal);
   const iframeRef = useRef<HTMLIFrameElement>(null);
   const offerControlRefs = useRef<Map<string, HTMLElement>>(new Map());
   const pendingFocusRef = useRef<{
@@ -313,15 +316,13 @@ export function OfferHuntWorkspace({
   }, [tailoringIds]);
 
   const handleStopHunt = useCallback(() => {
-    abortRef.current?.abort();
-    abortRef.current = null;
+    streams.abort("hunt");
     trackEvent("hunt_aborted");
-  }, []);
+  }, [streams]);
 
   const handleAutoHunt = useCallback(async () => {
     if (!hasData || running) return;
-    const controller = new AbortController();
-    abortRef.current = controller;
+    const controller = streams.start("hunt");
     setError(null);
     setRunning(true);
     setTraceSteps([]);
@@ -338,9 +339,11 @@ export function OfferHuntWorkspace({
         { companyScale, searchQuery: query.trim() },
         {
           onTrace(ev) {
+            if (controller.signal.aborted) return;
             setTraceSteps((prev) => [...prev, ev as ProgressStepEvent]);
           },
           onResult(data) {
+            if (controller.signal.aborted) return;
             if (data.patch && typeof data.updatedAt === "number") {
               const result: StoreMutationResult = {
                 patch: data.patch,
@@ -368,20 +371,22 @@ export function OfferHuntWorkspace({
             }
           },
           onError(msg) {
+            if (controller.signal.aborted) return;
             setError(msg);
           },
         },
         controller.signal,
       );
     } catch (e) {
-      if (!(e instanceof DOMException && e.name === "AbortError")) {
+      if (!isAbortError(e)) {
         setError(e instanceof Error ? e.message : "抓取失败");
       }
     } finally {
-      if (abortRef.current === controller) abortRef.current = null;
-      setRunning(false);
+      if (streams.release("hunt", controller)) {
+        setRunning(false);
+      }
     }
-  }, [hasData, running, companyScale, query, onStoreUpdated]);
+  }, [hasData, running, companyScale, query, onStoreUpdated, streams, store.offers]);
 
   useEffect(() => {
     if (!active || autoTriggeredRef.current) return;
@@ -390,10 +395,13 @@ export function OfferHuntWorkspace({
     if (isUltra && hasData && !store.offers.length) void handleAutoHunt();
   }, [active, isUltra, hasData, store.offers.length, handleAutoHunt]);
 
-  async function handleTailorOffer(offerId: string) {
+  async function handleTailorOffer(offerId: string, batchSignal?: AbortSignal) {
+    if (batchSignal?.aborted) return;
     // Free & Pro: strictly serial (no concurrent generation)
     if (!isUltra && tailoringIds.length > 0) return;
     if (tailoringIds.includes(offerId)) return;
+    const streamKey = `tailor:${offerId}`;
+    const controller = streams.start(streamKey);
     setError(null);
     setTailoringIds((prev) => [...prev, offerId]);
     setTailorElapsedById((prev) => ({ ...prev, [offerId]: 0 }));
@@ -411,6 +419,7 @@ export function OfferHuntWorkspace({
         { offerId },
         {
           onTrace(ev) {
+            if (controller.signal.aborted) return;
             const step = ev as ProgressStepEvent;
             if (step.label) {
               setTailorProgress((prev) => ({ ...prev, [offerId]: step.label }));
@@ -421,6 +430,7 @@ export function OfferHuntWorkspace({
             }
           },
           onResult(data) {
+            if (controller.signal.aborted) return;
             if (data.patch && typeof data.updatedAt === "number") {
               const result: StoreMutationResult = {
                 patch: data.patch,
@@ -432,19 +442,25 @@ export function OfferHuntWorkspace({
             }
           },
           onError(msg) {
+            if (controller.signal.aborted) return;
             setError(msg || "定制生成失败，请重试。");
           },
         },
+        controller.signal,
       );
-    } catch {
-      setError("网络中断，定制生成失败。");
+    } catch (e) {
+      if (!isAbortError(e)) {
+        setError("网络中断，定制生成失败。");
+      }
     } finally {
-      setTailoringIds((prev) => prev.filter((id) => id !== offerId));
-      setTailorProgress((prev) => {
-        const next = { ...prev };
-        delete next[offerId];
-        return next;
-      });
+      if (streams.release(streamKey, controller)) {
+        setTailoringIds((prev) => prev.filter((id) => id !== offerId));
+        setTailorProgress((prev) => {
+          const next = { ...prev };
+          delete next[offerId];
+          return next;
+        });
+      }
     }
   }
 
@@ -454,18 +470,23 @@ export function OfferHuntWorkspace({
       (o) => o.packageReady === false && !tailoringIds.includes(o.id),
     );
     if (unready.length === 0) return;
+    const batchController = streams.start("tailor-batch");
     const maxConcurrency = 2;
     const queue = [...unready];
     const workerCount = Math.min(maxConcurrency, queue.length);
-    await Promise.all(
-      Array.from({ length: workerCount }, async () => {
-        while (queue.length > 0) {
-          const next = queue.shift();
-          if (!next) break;
-          await handleTailorOffer(next.id);
-        }
-      }),
-    );
+    try {
+      await Promise.all(
+        Array.from({ length: workerCount }, async () => {
+          while (queue.length > 0 && !batchController.signal.aborted) {
+            const next = queue.shift();
+            if (!next || batchController.signal.aborted) break;
+            await handleTailorOffer(next.id, batchController.signal);
+          }
+        }),
+      );
+    } finally {
+      streams.release("tailor-batch", batchController);
+    }
   }
 
   const offers: StoredOfferRecord[] = store.offers;
@@ -647,6 +668,7 @@ export function OfferHuntWorkspace({
       </form>
       <ImportJdDrawer
         open={importJdOpen}
+        resetSignal={resetSignal}
         onClose={() => setImportJdOpen(false)}
         onImported={(result, offerId) => {
           onStoreUpdated((prev) => applyStoreMutation(prev, result));
@@ -1474,6 +1496,7 @@ export function OfferHuntWorkspace({
                       key={selectedOffer.id}
                       offer={selectedOffer}
                       websiteCaptureSupported={websiteCaptureSupported}
+                      resetSignal={resetSignal}
                       onStoreUpdated={onStoreUpdated}
                     />
                     {selectedOffer.outreach.applySteps && selectedOffer.outreach.applySteps.length > 0 && (

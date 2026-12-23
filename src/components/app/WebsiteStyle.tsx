@@ -10,14 +10,18 @@ import {
   type StoreUpdater,
 } from "@/lib/store-mutations";
 import { applyMaterialDynamicSeed } from "@/components/material/MaterialProvider";
+import { useAbortableStreams } from "@/lib/client/use-abortable-streams";
+import { isAbortError } from "@/lib/sse";
 
 export function WebsiteStyle({
   offer,
   websiteCaptureSupported = true,
+  resetSignal,
   onStoreUpdated,
 }: {
   offer: StoredOfferRecord;
   websiteCaptureSupported?: boolean;
+  resetSignal?: number;
   onStoreUpdated: StoreUpdater;
 }) {
   const dna = offer.aestheticDna;
@@ -27,6 +31,7 @@ export function WebsiteStyle({
   const [error, setError] = useState("");
   const [applied, setApplied] = useState(false);
   const errorId = useId();
+  const streams = useAbortableStreams(resetSignal);
 
   return (
     <details className="group/site mb-4 rounded-2xl bg-[var(--md-sys-color-surface-container-low)] text-[13px]">
@@ -115,6 +120,7 @@ export function WebsiteStyle({
           onSubmit={async (event) => {
             event.preventDefault();
             const form = event.currentTarget;
+            const controller = streams.start("website-style");
             setBusy(true);
             setError("");
             setApplied(false);
@@ -123,8 +129,11 @@ export function WebsiteStyle({
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
                 body: JSON.stringify({ id: offer.id, url: url.trim() }),
+                signal: controller.signal,
               });
+              if (controller.signal.aborted) return;
               const data = (await res.json()) as StoreMutationResult & { error?: string };
+              if (controller.signal.aborted) return;
               if (!res.ok) {
                 setError(data.error || "官网风格提取失败。");
                 return;
@@ -134,10 +143,14 @@ export function WebsiteStyle({
                 applyMaterialDynamicSeed(data.patch.offer.aestheticDna.primaryColor);
               }
               setApplied(true);
-            } catch {
-              setError("官网分析请求中断，请稍后重试。");
+            } catch (err) {
+              if (!isAbortError(err)) {
+                setError("官网分析请求中断，请稍后重试。");
+              }
             } finally {
-              setBusy(false);
+              if (streams.release("website-style", controller)) {
+                setBusy(false);
+              }
             }
           }}
         >

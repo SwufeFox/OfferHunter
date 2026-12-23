@@ -30,8 +30,9 @@ import { useAnnounce } from "@/components/ui/LiveAnnouncer";
 import { TactileStepSlider, type StepSliderOption } from "@/components/ui/TactileStepSlider";
 import { hydrateAvatarHtml, resolveMaterialImageUrl } from "@/lib/avatar-placeholder";
 import { useAvatarPreviewUrl } from "@/lib/client/use-avatar-preview-url";
+import { useAbortableStreams } from "@/lib/client/use-abortable-streams";
 import { buildResumeDocumentHtml } from "@/lib/resume-html";
-import { streamPostSse } from "@/lib/sse";
+import { isAbortError, streamPostSse } from "@/lib/sse";
 import {
   applyStoreMutation,
   type StoreMutationResult,
@@ -858,6 +859,7 @@ interface ResumeBuilderViewProps {
   store: ClientOfferHuntDatabase;
   onStoreUpdated: StoreUpdater;
   onGoToProfile: () => void;
+  resetSignal?: number;
   focusResumeId?: string | null;
   onFocusResumeConsumed?: () => void;
 }
@@ -866,6 +868,7 @@ export function ResumeBuilderView({
   store,
   onStoreUpdated,
   onGoToProfile,
+  resetSignal,
   focusResumeId,
   onFocusResumeConsumed,
 }: ResumeBuilderViewProps) {
@@ -897,7 +900,7 @@ export function ResumeBuilderView({
   const [isEditing, setIsEditing] = useState(false);
   const editor = useRef<HTMLTextAreaElement>(null);
   const iframeRef = useRef<HTMLIFrameElement>(null);
-  const abortRef = useRef<AbortController | null>(null);
+  const streams = useAbortableStreams(resetSignal);
   const streamRafRef = useRef<number | null>(null);
   const streamBufferRef = useRef("");
   const aiEditRafRef = useRef<number | null>(null);
@@ -967,8 +970,6 @@ export function ResumeBuilderView({
       cancelStreamRaf();
       cancelAiEditRaf();
       clearPreviewTimer();
-      abortRef.current?.abort();
-      abortRef.current = null;
     };
   }, [cancelStreamRaf, cancelAiEditRaf, clearPreviewTimer]);
 
@@ -977,6 +978,7 @@ export function ResumeBuilderView({
     const instruction = (customInstruction ?? aiEditPrompt).trim();
     if (!instruction) return;
     const targetId = selected.id;
+    const controller = streams.start("ai-edit");
     setAiEditing(true);
     setAiEditError(null);
     lastAiPreviewFlushRef.current = 0;
@@ -989,13 +991,17 @@ export function ResumeBuilderView({
           instruction,
           currentMarkdown: activeMarkdown,
         }),
+        signal: controller.signal,
       });
+
+      if (controller.signal.aborted) return;
 
       const contentType = res.headers.get("content-type") ?? "";
       if (!res.ok || !contentType.includes("text/event-stream") || !res.body) {
         const data = (await res.json().catch(() => ({}))) as Partial<StoreMutationResult> & {
           error?: string;
         };
+        if (controller.signal.aborted) return;
         if (!res.ok || !data.patch || typeof data.updatedAt !== "number") {
           setAiEditError(data.error || "AI 精修失败，请重试。");
           return;
@@ -1018,73 +1024,92 @@ export function ResumeBuilderView({
       let liveRaw = "";
       let currentEvent = "message";
       let completed = false;
+      let readerClosed = false;
 
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        buf += decoder.decode(value, { stream: true });
-        const lines = buf.split("\n");
-        buf = lines.pop() ?? "";
+      try {
+        while (true) {
+          if (controller.signal.aborted) break;
+          const { done, value } = await reader.read();
+          if (done) {
+            readerClosed = true;
+            break;
+          }
+          if (controller.signal.aborted) break;
+          buf += decoder.decode(value, { stream: true });
+          const lines = buf.split("\n");
+          buf = lines.pop() ?? "";
 
-        for (const rawLine of lines) {
-          const line = rawLine.trimEnd();
-          if (line.startsWith("event:")) {
-            currentEvent = line.slice(6).trim();
-          } else if (line.startsWith("data:")) {
-            const payloadStr = line.slice(5).trim();
-            if (!payloadStr) continue;
-            try {
-              const payload = JSON.parse(payloadStr) as Partial<StoreMutationResult> & {
-                text?: string;
-                error?: string;
-              };
-              if (currentEvent === "delta" && payload.text) {
-                liveRaw += payload.text;
-                const cleaned = liveRaw
-                  .replace(/<think>[\s\S]*?(?:<\/think>|$)/gi, "")
-                  .replace(/^```(?:markdown|md)?\s*/i, "")
-                  .replace(/```$/i, "");
-                if (cleaned.trim()) {
-                  pendingAiEditRef.current = { id: targetId, markdown: cleaned };
-                  if (aiEditRafRef.current === null) {
-                    aiEditRafRef.current = requestAnimationFrame(() => {
-                      aiEditRafRef.current = null;
-                      const pending = pendingAiEditRef.current;
-                      if (pending) {
-                        setEditedById((prev) => ({ ...prev, [pending.id]: pending.markdown }));
-                      }
-                    });
-                  }
-                }
-              } else if (
-                currentEvent === "done" &&
-                payload.patch &&
-                typeof payload.updatedAt === "number"
-              ) {
-                completed = true;
-                cancelAiEditRaf();
-                const patchResult: StoreMutationResult = {
-                  patch: payload.patch,
-                  updatedAt: payload.updatedAt,
+          for (const rawLine of lines) {
+            if (controller.signal.aborted) break;
+            const line = rawLine.trimEnd();
+            if (line.startsWith("event:")) {
+              currentEvent = line.slice(6).trim();
+            } else if (line.startsWith("data:")) {
+              const payloadStr = line.slice(5).trim();
+              if (!payloadStr) continue;
+              try {
+                const payload = JSON.parse(payloadStr) as Partial<StoreMutationResult> & {
+                  text?: string;
+                  error?: string;
                 };
-                onStoreUpdated((prev) => applyStoreMutation(prev, patchResult));
-                setEditedById((prev) => {
-                  const next = { ...prev };
-                  delete next[targetId];
-                  return next;
-                });
-                if (!customInstruction) setAiEditPrompt("");
-              } else if (currentEvent === "error") {
-                setAiEditError(payload.error || "AI 精修失败，请重试。");
+                if (controller.signal.aborted) break;
+                if (currentEvent === "delta" && payload.text) {
+                  liveRaw += payload.text;
+                  const cleaned = liveRaw
+                    .replace(/<think>[\s\S]*?(?:<\/think>|$)/gi, "")
+                    .replace(/^```(?:markdown|md)?\s*/i, "")
+                    .replace(/```$/i, "");
+                  if (cleaned.trim()) {
+                    pendingAiEditRef.current = { id: targetId, markdown: cleaned };
+                    if (aiEditRafRef.current === null) {
+                      aiEditRafRef.current = requestAnimationFrame(() => {
+                        aiEditRafRef.current = null;
+                        const pending = pendingAiEditRef.current;
+                        if (pending) {
+                          setEditedById((prev) => ({ ...prev, [pending.id]: pending.markdown }));
+                        }
+                      });
+                    }
+                  }
+                } else if (
+                  currentEvent === "done" &&
+                  payload.patch &&
+                  typeof payload.updatedAt === "number"
+                ) {
+                  completed = true;
+                  cancelAiEditRaf();
+                  const patchResult: StoreMutationResult = {
+                    patch: payload.patch,
+                    updatedAt: payload.updatedAt,
+                  };
+                  onStoreUpdated((prev) => applyStoreMutation(prev, patchResult));
+                  setEditedById((prev) => {
+                    const next = { ...prev };
+                    delete next[targetId];
+                    return next;
+                  });
+                  if (!customInstruction) setAiEditPrompt("");
+                } else if (currentEvent === "error") {
+                  setAiEditError(payload.error || "AI 精修失败，请重试。");
+                }
+              } catch {
+                // ignore malformed frame
               }
-            } catch {
-              // ignore malformed frame
             }
           }
         }
+      } finally {
+        if (!readerClosed) {
+          await reader.cancel().catch(() => {});
+        }
+        try {
+          reader.releaseLock();
+        } catch {
+          // ignore if lock already released
+        }
       }
 
-      if (!completed) {
+      if (!completed && !controller.signal.aborted) {
         cancelAiEditRaf();
         setEditedById((prev) => {
           const next = { ...prev };
@@ -1092,12 +1117,16 @@ export function ResumeBuilderView({
           return next;
         });
       }
-    } catch {
+    } catch (err) {
       cancelAiEditRaf();
-      setAiEditError("网络中断，AI 精修失败。");
+      if (!isAbortError(err)) {
+        setAiEditError("网络中断，AI 精修失败。");
+      }
     } finally {
-      cancelAiEditRaf();
-      setAiEditing(false);
+      if (streams.release("ai-edit", controller)) {
+        cancelAiEditRaf();
+        setAiEditing(false);
+      }
     }
   }
 
@@ -1261,14 +1290,12 @@ export function ResumeBuilderView({
 
   function handleStopBuild() {
     cancelStreamRaf();
-    abortRef.current?.abort();
-    abortRef.current = null;
+    streams.abort("build");
     trackEvent("resume_aborted");
   }
 
   async function handleBuild() {
-    const controller = new AbortController();
-    abortRef.current = controller;
+    const controller = streams.start("build");
     cancelStreamRaf();
     streamBufferRef.current = "";
     setStreaming(true);
@@ -1285,8 +1312,11 @@ export function ResumeBuilderView({
         signal: controller.signal,
       });
 
+      if (controller.signal.aborted) return;
+
       if (!res.ok || !res.body) {
         const err = await res.json().catch(() => ({ error: "生成失败" }));
+        if (controller.signal.aborted) return;
         setError(err.error || "生成失败");
         return;
       }
@@ -1294,55 +1324,75 @@ export function ResumeBuilderView({
       const reader = res.body.getReader();
       const decoder = new TextDecoder();
       let buf = "";
+      let readerClosed = false;
 
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        buf += decoder.decode(value, { stream: true });
-        const frames = buf.split("\n\n");
-        buf = frames.pop() ?? "";
+      try {
+        while (true) {
+          if (controller.signal.aborted) break;
+          const { done, value } = await reader.read();
+          if (done) {
+            readerClosed = true;
+            break;
+          }
+          if (controller.signal.aborted) break;
+          buf += decoder.decode(value, { stream: true });
+          const frames = buf.split("\n\n");
+          buf = frames.pop() ?? "";
 
-        for (const frame of frames) {
-          let evName = "";
-          let dataStr = "";
-          for (const line of frame.split("\n")) {
-            if (line.startsWith("event:")) evName = line.slice(6).trim();
-            else if (line.startsWith("data:")) dataStr += line.slice(5).trim();
-          }
-          if (!dataStr) continue;
-          const parsed = JSON.parse(dataStr);
-          if (evName === "delta" && parsed.text) {
-            streamBufferRef.current += parsed.text;
-            if (streamRafRef.current === null) {
-              streamRafRef.current = requestAnimationFrame(() => {
-                streamRafRef.current = null;
-                setLiveMarkdown(streamBufferRef.current);
-              });
+          for (const frame of frames) {
+            if (controller.signal.aborted) break;
+            let evName = "";
+            let dataStr = "";
+            for (const line of frame.split("\n")) {
+              if (line.startsWith("event:")) evName = line.slice(6).trim();
+              else if (line.startsWith("data:")) dataStr += line.slice(5).trim();
             }
-          } else if (evName === "result") {
-            cancelStreamRaf();
-            if (parsed.patch && typeof parsed.updatedAt === "number") {
-              onStoreUpdated((prev) =>
-                applyStoreMutation(prev, {
-                  patch: parsed.patch,
-                  updatedAt: parsed.updatedAt,
-                }),
-              );
+            if (!dataStr) continue;
+            const parsed = JSON.parse(dataStr);
+            if (controller.signal.aborted) break;
+            if (evName === "delta" && parsed.text) {
+              streamBufferRef.current += parsed.text;
+              if (streamRafRef.current === null) {
+                streamRafRef.current = requestAnimationFrame(() => {
+                  streamRafRef.current = null;
+                  setLiveMarkdown(streamBufferRef.current);
+                });
+              }
+            } else if (evName === "result") {
+              cancelStreamRaf();
+              if (parsed.patch && typeof parsed.updatedAt === "number") {
+                onStoreUpdated((prev) =>
+                  applyStoreMutation(prev, {
+                    patch: parsed.patch,
+                    updatedAt: parsed.updatedAt,
+                  }),
+                );
+              }
+              if (parsed.id) setSelectedId(parsed.id);
+            } else if (evName === "error") {
+              setError(parsed.message || "生成出错");
             }
-            if (parsed.id) setSelectedId(parsed.id);
-          } else if (evName === "error") {
-            setError(parsed.message || "生成出错");
           }
+        }
+      } finally {
+        if (!readerClosed) {
+          await reader.cancel().catch(() => {});
+        }
+        try {
+          reader.releaseLock();
+        } catch {
+          // ignore if lock already released
         }
       }
     } catch (err) {
-      if (!(err instanceof DOMException && err.name === "AbortError")) {
+      if (!isAbortError(err)) {
         setError("流式连接中断");
       }
     } finally {
-      cancelStreamRaf();
-      if (abortRef.current === controller) abortRef.current = null;
-      setStreaming(false);
+      if (streams.release("build", controller)) {
+        cancelStreamRaf();
+        setStreaming(false);
+      }
     }
   }
 
@@ -1387,6 +1437,7 @@ export function ResumeBuilderView({
     const prompt = (overridePrompt ?? visualPrompt).trim();
     if (!prompt) return;
     if (overridePrompt) setVisualPrompt(overridePrompt);
+    const controller = streams.start("design-visual");
     setDesigning(true);
     setDesignStages([]);
     setDesignError(null);
@@ -1396,10 +1447,12 @@ export function ResumeBuilderView({
         { resumeId: selected.id, prompt, boldness },
         {
           onTrace(ev) {
+            if (controller.signal.aborted) return;
             const stage = (ev as { stage?: string })?.stage;
             if (stage) setDesignStages((prev) => [...prev, stage]);
           },
           onResult(data) {
+            if (controller.signal.aborted) return;
             if (data.patch && typeof data.updatedAt === "number") {
               const result: StoreMutationResult = {
                 patch: data.patch,
@@ -1409,19 +1462,26 @@ export function ResumeBuilderView({
             }
           },
           onError(msg) {
+            if (controller.signal.aborted) return;
             setDesignError(msg);
           },
         },
+        controller.signal,
       );
-    } catch {
-      setDesignError("视觉定制请求中断，请重试。");
+    } catch (err) {
+      if (!isAbortError(err)) {
+        setDesignError("视觉定制请求中断，请重试。");
+      }
     } finally {
-      setDesigning(false);
+      if (streams.release("design-visual", controller)) {
+        setDesigning(false);
+      }
     }
   }
 
   async function handleResetVisual() {
     if (!selected || designing || streaming) return;
+    const controller = streams.start("design-visual");
     setDesigning(true);
     setDesignError(null);
     try {
@@ -1429,8 +1489,11 @@ export function ResumeBuilderView({
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ resumeId: selected.id, action: "reset" }),
+        signal: controller.signal,
       });
+      if (controller.signal.aborted) return;
       const data = (await res.json().catch(() => ({}))) as Partial<StoreMutationResult>;
+      if (controller.signal.aborted) return;
       if (res.ok && data.patch && typeof data.updatedAt === "number") {
         const result: StoreMutationResult = {
           patch: data.patch,
@@ -1439,8 +1502,14 @@ export function ResumeBuilderView({
         onStoreUpdated((prev) => applyStoreMutation(prev, result));
         setVisualPrompt("");
       }
+    } catch (err) {
+      if (!isAbortError(err)) {
+        setDesignError("重置视觉样式失败，请重试。");
+      }
     } finally {
-      setDesigning(false);
+      if (streams.release("design-visual", controller)) {
+        setDesigning(false);
+      }
     }
   }
 
