@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { randomBytes } from "node:crypto";
+import { createHmac, randomBytes } from "node:crypto";
 import { existsSync } from "node:fs";
 import { mkdir, rm, writeFile } from "node:fs/promises";
 import net from "node:net";
@@ -9,7 +9,18 @@ import { after, before, describe, it } from "node:test";
 
 const REPO_ROOT = process.cwd();
 const RUN_ID = randomBytes(6).toString("hex");
+const AUTH_SECRET = `test-referral-signing-secret-${RUN_ID}`;
 const DATA_DIR = path.join(REPO_ROOT, ".offerhunt-data");
+
+function signTestWorkspaceCookie(workspaceId) {
+  const key = createHmac("sha256", AUTH_SECRET)
+    .update("offerhunt:cookie-key:v1:oh_wid")
+    .digest();
+  const exp = Math.floor(Date.now() / 1000) + 60 * 60 * 24 * 90;
+  const encoded = Buffer.from(JSON.stringify({ d: workspaceId, exp }), "utf8").toString("base64url");
+  const sig = createHmac("sha256", key).update(encoded).digest("base64url");
+  return `${encoded}.${sig}`;
+}
 
 function getFreePort() {
   return new Promise((resolve, reject) => {
@@ -82,7 +93,8 @@ describe("Referral security & rate-limit regression suite", () => {
         OFFERHUNT_PRO_CODES: "p",
         OFFERHUNT_ULTRA_CODES: "u",
         OFFERHUNT_INVITE_CODES: "i",
-        OFFERHUNT_AUTH_SECRET: `test-secret-${RUN_ID}`,
+        OFFERHUNT_AUTH_SECRET: AUTH_SECRET,
+        OFFERHUNT_TRUST_PROXY: "1",
       },
       stdio: ["ignore", "pipe", "pipe"],
     });
@@ -122,7 +134,10 @@ describe("Referral security & rate-limit regression suite", () => {
       headers: {
         "Content-Type": "application/json",
         "X-Forwarded-For": ip,
-        Cookie: cookieHeader({ oh_auth: inviteCookie, oh_wid: workspaceId }),
+        Cookie: cookieHeader({
+          oh_auth: inviteCookie,
+          oh_wid: signTestWorkspaceCookie(workspaceId),
+        }),
       },
       body: JSON.stringify({ action: "register", email, password, name }),
     });

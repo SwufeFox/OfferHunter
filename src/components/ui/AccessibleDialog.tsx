@@ -9,7 +9,6 @@ import {
   type RefObject,
 } from "react";
 import { createPortal } from "react-dom";
-import { AnimatePresence, motion, type HTMLMotionProps } from "framer-motion";
 
 // ---------------------------------------------------------------------------
 // Focusable element utilities
@@ -130,11 +129,21 @@ function restoreSiblingState(el: HTMLElement) {
   }
 }
 
-function syncOverlayInertness() {
-  if (typeof document === "undefined") return;
-  const top = overlayStack[overlayStack.length - 1];
+export function isOverlayInertnessExempt(el: {
+  tagName: string;
+  hasAttribute: (name: string) => boolean;
+}): boolean {
+  return (
+    IGNORED_BODY_TAGS.has(el.tagName) ||
+    el.hasAttribute("data-live-announcer-root") ||
+    el.hasAttribute("data-live-announcer")
+  );
+}
 
-  if (!top) {
+export function syncOverlayInertnessForRoot(activePortalRoot: HTMLElement | null) {
+  if (typeof document === "undefined") return;
+
+  if (!activePortalRoot) {
     for (const el of Array.from(savedSiblings.keys())) {
       restoreSiblingState(el);
     }
@@ -143,14 +152,19 @@ function syncOverlayInertness() {
 
   for (const child of Array.from(document.body.children)) {
     if (!(child instanceof HTMLElement)) continue;
-    if (IGNORED_BODY_TAGS.has(child.tagName)) continue;
+    if (isOverlayInertnessExempt(child)) continue;
 
-    if (child === top.portalRoot) {
+    if (child === activePortalRoot) {
       restoreSiblingState(child);
     } else {
       setSiblingInert(child);
     }
   }
+}
+
+function syncOverlayInertness() {
+  const top = overlayStack[overlayStack.length - 1];
+  syncOverlayInertnessForRoot(top?.portalRoot ?? null);
 }
 
 export function isTopOverlay(id: symbol): boolean {
@@ -218,20 +232,24 @@ export function useOverlayStack(
 
 export interface UseFocusReturnOptions {
   returnFocusTo?: RefObject<HTMLElement | null>;
+  fallbackFocusRef?: RefObject<HTMLElement | null>;
   capturedFocusRef?: RefObject<HTMLElement | null>;
 }
 
 /**
  * Captures `document.activeElement` when `active` becomes true and restores
- * focus to it (or `returnFocusTo`) when `active` becomes false or unmounts.
- * Coordinates with the overlay stack so focus is restored only after background
- * inertness is cleared and never stolen from a newly opened topmost overlay.
+ * focus to it (or `returnFocusTo`, falling back to `fallbackFocusRef` if the
+ * primary target is disconnected or unavailable) when `active` becomes false
+ * or unmounts. Coordinates with the overlay stack so focus is restored only
+ * after background inertness is cleared and never stolen from a newly opened
+ * topmost overlay.
  */
 export function useFocusReturn(
   active: boolean,
   options?: UseFocusReturnOptions,
 ) {
   const returnFocusTo = options?.returnFocusTo;
+  const fallbackFocusRef = options?.fallbackFocusRef;
   const capturedFocusRef = options?.capturedFocusRef;
   const previousFocusRef = useRef<HTMLElement | null>(null);
 
@@ -259,20 +277,33 @@ export function useFocusReturn(
     return () => {
       const target = returnFocusTo?.current ?? previousFocusRef.current;
       previousFocusRef.current = null;
-      if (!target) return;
+      if (!target && !fallbackFocusRef) return;
 
       queueMicrotask(() => {
-        if (!target.isConnected) return;
+        const isEligible = (
+          el: HTMLElement | null | undefined,
+        ): el is HTMLElement => {
+          if (!el || !el.isConnected) return false;
+          if ((el as HTMLButtonElement).disabled) return false;
+          if (!isElementVisible(el)) return false;
+          return typeof el.focus === "function";
+        };
+
+        const candidate = isEligible(target)
+          ? target
+          : isEligible(fallbackFocusRef?.current)
+            ? fallbackFocusRef.current
+            : null;
+        if (!candidate) return;
+
         const topRoot = getTopOverlayRoot();
         // If another overlay is currently active and the target lies outside it,
         // do not steal focus away from the active overlay.
-        if (topRoot && !topRoot.contains(target)) return;
-        if (typeof target.focus === "function") {
-          target.focus({ preventScroll: true });
-        }
+        if (topRoot && !topRoot.contains(candidate)) return;
+        candidate.focus({ preventScroll: true });
       });
     };
-  }, [active, returnFocusTo, capturedFocusRef]);
+  }, [active, returnFocusTo, fallbackFocusRef, capturedFocusRef]);
 }
 
 export interface UseFocusTrapOptions {
@@ -337,11 +368,27 @@ export function useFocusTrap(
       const current = document.activeElement as HTMLElement | null;
 
       if (e.shiftKey) {
-        if (!current || current === first || !el.contains(current)) {
+        if (
+          !current ||
+          current === first ||
+          !el.contains(current) ||
+          Boolean(
+            first.compareDocumentPosition(current) &
+              Node.DOCUMENT_POSITION_PRECEDING,
+          )
+        ) {
           e.preventDefault();
           last.focus();
         }
-      } else if (!current || current === last || !el.contains(current)) {
+      } else if (
+        !current ||
+        current === last ||
+        !el.contains(current) ||
+        Boolean(
+          last.compareDocumentPosition(current) &
+            Node.DOCUMENT_POSITION_FOLLOWING,
+        )
+      ) {
         e.preventDefault();
         first.focus();
       }
@@ -391,29 +438,12 @@ export interface AccessibleDialogProps {
   initialFocusRef?: RefObject<HTMLElement | null>;
   /** Optional element to restore focus to on close instead of the previous activeElement. */
   returnFocusTo?: RefObject<HTMLElement | null>;
+  /** Optional fallback element to focus on close if the original trigger disconnected. */
+  fallbackFocusRef?: RefObject<HTMLElement | null>;
   backdropClassName?: string;
   panelClassName?: string;
-  backdropMotionProps?: Omit<HTMLMotionProps<"div">, "className" | "onClick" | "children">;
-  panelMotionProps?: Omit<
-    HTMLMotionProps<"div">,
-    "className" | "role" | "aria-modal" | "aria-labelledby" | "aria-describedby" | "aria-label" | "tabIndex" | "children"
-  >;
   children: ReactNode | ((ids: AccessibleDialogIds) => ReactNode);
 }
-
-const DEFAULT_BACKDROP_MOTION: AccessibleDialogProps["backdropMotionProps"] = {
-  initial: { opacity: 0 },
-  animate: { opacity: 1 },
-  exit: { opacity: 0 },
-  transition: { duration: 0.15 },
-};
-
-const DEFAULT_PANEL_MOTION: AccessibleDialogProps["panelMotionProps"] = {
-  initial: { opacity: 0, scale: 0.96, y: 8 },
-  animate: { opacity: 1, scale: 1, y: 0 },
-  exit: { opacity: 0, scale: 0.96, y: 6 },
-  transition: { type: "spring", stiffness: 420, damping: 30 },
-};
 
 export function AccessibleDialog({
   open,
@@ -424,10 +454,9 @@ export function AccessibleDialog({
   busy = false,
   initialFocusRef,
   returnFocusTo,
+  fallbackFocusRef,
   backdropClassName = "fixed inset-0 z-50 flex items-center justify-center bg-black/35 p-4",
   panelClassName = "w-full max-w-md rounded-[24px] bg-white p-6 shadow-xl",
-  backdropMotionProps = DEFAULT_BACKDROP_MOTION,
-  panelMotionProps = DEFAULT_PANEL_MOTION,
   children,
 }: AccessibleDialogProps) {
   const titleId = useId();
@@ -448,7 +477,7 @@ export function AccessibleDialog({
 
   // Effect order matters:
   // 1. Capture previous activeElement BEFORE inertness blurs it.
-  useFocusReturn(isActive, { returnFocusTo, capturedFocusRef });
+  useFocusReturn(isActive, { returnFocusTo, fallbackFocusRef, capturedFocusRef });
   // 2. Push onto overlay stack and apply inert + aria-hidden to background siblings.
   const overlayId = useOverlayStack(isActive, portalHostRef, capturedFocusRef);
   // 3. Move initial focus into the dialog and trap Tab / Shift+Tab.
@@ -481,33 +510,29 @@ export function AccessibleDialog({
 
   return createPortal(
     <div ref={portalHostRef} data-accessible-dialog-root="">
-      <AnimatePresence>
-        {open && (
-          <motion.div
-            {...backdropMotionProps}
-            className={backdropClassName}
-            onClick={(e) => {
-              if (e.target === e.currentTarget && !busy) {
-                onCloseRef.current();
-              }
-            }}
+      {open && (
+        <div
+          className={`dialog-backdrop-enter ${backdropClassName}`}
+          onClick={(e) => {
+            if (e.target === e.currentTarget && !busy) {
+              onCloseRef.current();
+            }
+          }}
+        >
+          <div
+            ref={panelRef}
+            role={role}
+            aria-modal="true"
+            aria-label={ariaLabel}
+            aria-labelledby={ariaLabel ? undefined : titleId}
+            aria-describedby={hasDescription ? descriptionId : undefined}
+            tabIndex={-1}
+            className={`dialog-panel-enter ${panelClassName}`}
           >
-            <motion.div
-              ref={panelRef}
-              role={role}
-              aria-modal="true"
-              aria-label={ariaLabel}
-              aria-labelledby={ariaLabel ? undefined : titleId}
-              aria-describedby={hasDescription ? descriptionId : undefined}
-              tabIndex={-1}
-              {...panelMotionProps}
-              className={panelClassName}
-            >
-              {content}
-            </motion.div>
-          </motion.div>
-        )}
-      </AnimatePresence>
+            {content}
+          </div>
+        </div>
+      )}
     </div>,
     document.body,
   );

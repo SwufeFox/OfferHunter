@@ -1,15 +1,16 @@
 "use client";
 
-import { useId, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import { Check, Copy, Crown, KeyRound, LogOut, Sparkles, Users, X, Zap } from "lucide-react";
+import { DeferredMotionConfig } from "@/components/app/DeferredMotionConfig";
 import type { AccountSnapshot } from "@/components/app/TierBadgeButton";
 import {
   TierUpgradeCeremony,
   type UpgradeCeremonyTier,
 } from "@/components/app/TierUpgradeCeremony";
 import { AccessibleDialog } from "@/components/ui/AccessibleDialog";
-import { FormField } from "@/components/ui/FormField";
+import { AccessibleInput, FormField } from "@/components/ui/FormField";
 import { useAnnounce } from "@/components/ui/LiveAnnouncer";
 import type { UserTier } from "@/lib/security/tiers";
 import { trackEvent } from "@/lib/telemetry/client";
@@ -40,6 +41,7 @@ export function AccountTierModal({
   const [redeemError, setRedeemError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const authErrorId = useId();
+  const authFormId = useId();
   const [copiedInvite, setCopiedInvite] = useState(false);
   const [ceremonyTier, setCeremonyTier] = useState<UpgradeCeremonyTier | null>(null);
   const announcePolite = useAnnounce("polite");
@@ -51,8 +53,17 @@ export function AccountTierModal({
       return null;
     }
   });
+  const pricingStatusRef = useRef<HTMLSpanElement | null>(null);
+  const shouldFocusPricingStatusRef = useRef(false);
+
+  useEffect(() => {
+    if (!pricingVote || !shouldFocusPricingStatusRef.current) return;
+    shouldFocusPricingStatusRef.current = false;
+    pricingStatusRef.current?.focus({ preventScroll: true });
+  }, [pricingVote]);
 
   function handlePricingVote(price: string) {
+    shouldFocusPricingStatusRef.current = true;
     setPricingVote(price);
     announcePolite(`已记录你的意向（${price}），正式上线将送早鸟 5 折。`);
     try {
@@ -287,7 +298,7 @@ export function AccountTierModal({
   const tiers: UserTier[] = ["free", "pro", "ultra"];
 
   return (
-    <>
+    <DeferredMotionConfig>
       <AccessibleDialog
         open={open && Boolean(snapshot)}
         onClose={onClose}
@@ -296,18 +307,6 @@ export function AccountTierModal({
         busy={busy}
         backdropClassName="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-3 backdrop-blur-[3px] sm:p-5"
         panelClassName="max-h-[90dvh] w-full max-w-3xl overflow-y-auto rounded-[28px] border border-[var(--md-sys-color-outline-variant)]/80 bg-[var(--md-sys-color-surface)] p-5 shadow-2xl sm:p-7"
-        backdropMotionProps={{
-          initial: { opacity: 0 },
-          animate: { opacity: 1 },
-          exit: { opacity: 0 },
-          transition: { duration: 0.16 },
-        }}
-        panelMotionProps={{
-          initial: { opacity: 0, scale: 0.96, y: 10 },
-          animate: { opacity: 1, scale: 1, y: 0 },
-          exit: { opacity: 0, scale: 0.96, y: 8 },
-          transition: { type: "spring", stiffness: 420, damping: 30 },
-        }}
       >
         {({ titleId, descriptionId }) =>
           snapshot ? (
@@ -407,6 +406,8 @@ export function AccountTierModal({
                   <div className="flex items-center gap-2">
                     <button
                       type="button"
+                      aria-expanded={authMode === "login"}
+                      aria-controls={authMode === "login" ? authFormId : undefined}
                       onClick={() => {
                         setAuthMode(authMode === "login" ? "none" : "login");
                         setError(null);
@@ -418,6 +419,8 @@ export function AccountTierModal({
                     </button>
                     <button
                       type="button"
+                      aria-expanded={authMode === "register"}
+                      aria-controls={authMode === "register" ? authFormId : undefined}
                       onClick={() => {
                         setAuthMode(authMode === "register" ? "none" : "register");
                         setError(null);
@@ -460,6 +463,7 @@ export function AccountTierModal({
               <AnimatePresence initial={false}>
                 {authMode !== "none" && !snapshot.account && (
                   <motion.form
+                    id={authFormId}
                     initial={{ opacity: 0, height: 0 }}
                     animate={{ opacity: 1, height: "auto" }}
                     exit={{ opacity: 0, height: 0 }}
@@ -474,14 +478,14 @@ export function AccountTierModal({
                           describedBy={hasAuthError ? authErrorId : undefined}
                         >
                           {(controlProps) => (
-                            <input
+                            <AccessibleInput
                               {...controlProps}
                               type="text"
                               autoComplete="name"
                               placeholder="如：林同学"
                               value={name}
                               onChange={(e) => setName(e.target.value)}
-                              className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 text-xs text-slate-900 transition-colors focus:border-indigo-500 focus:bg-white"
+                              className="w-full rounded-xl bg-slate-50 px-3.5 py-2 text-xs text-slate-900 transition-colors focus:bg-white"
                             />
                           )}
                         </FormField>
@@ -492,7 +496,7 @@ export function AccountTierModal({
                         describedBy={hasAuthError ? authErrorId : undefined}
                       >
                         {(controlProps) => (
-                          <input
+                          <AccessibleInput
                             {...controlProps}
                             type="email"
                             required
@@ -500,7 +504,7 @@ export function AccountTierModal({
                             placeholder="name@example.com"
                             value={email}
                             onChange={(e) => setEmail(e.target.value)}
-                            className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 text-xs text-slate-900 transition-colors focus:border-indigo-500 focus:bg-white"
+                            className="w-full rounded-xl bg-slate-50 px-3.5 py-2 text-xs text-slate-900 transition-colors focus:bg-white"
                           />
                         )}
                       </FormField>
@@ -510,7 +514,7 @@ export function AccountTierModal({
                         describedBy={hasAuthError ? authErrorId : undefined}
                       >
                         {(controlProps) => (
-                          <input
+                          <AccessibleInput
                             {...controlProps}
                             type="password"
                             required
@@ -521,7 +525,7 @@ export function AccountTierModal({
                             placeholder="至少 6 位"
                             value={password}
                             onChange={(e) => setPassword(e.target.value)}
-                            className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 text-xs text-slate-900 transition-colors focus:border-indigo-500 focus:bg-white"
+                            className="w-full rounded-xl bg-slate-50 px-3.5 py-2 text-xs text-slate-900 transition-colors focus:bg-white"
                           />
                         )}
                       </FormField>
@@ -796,7 +800,7 @@ export function AccountTierModal({
                         aria-hidden
                         className="pointer-events-none absolute left-3 top-1/2 size-3.5 -translate-y-1/2 text-[var(--md-sys-color-on-surface-variant)]"
                       />
-                      <input
+                      <AccessibleInput
                         {...controlProps}
                         type="text"
                         value={redeemCode}
@@ -805,7 +809,7 @@ export function AccountTierModal({
                           if (redeemError) setRedeemError(null);
                         }}
                         placeholder="输入 Pro / Ultra 升级兑换码…"
-                        className="w-full rounded-xl border border-[var(--md-sys-color-outline-variant)] bg-white py-2 pl-9 pr-3 text-xs focus:border-[var(--md-sys-color-primary)]"
+                        className="w-full rounded-xl bg-white py-2 pl-9 pr-3 text-xs"
                       />
                     </div>
                   )}
@@ -823,7 +827,12 @@ export function AccountTierModal({
             {/* Lightweight 1-click pricing willingness poll */}
             <div className="mt-4 flex flex-wrap items-center justify-between gap-2 rounded-2xl bg-slate-50 px-4 py-2.5 text-xs text-slate-600">
               {pricingVote ? (
-                <span className="text-slate-600">
+                <span
+                  ref={pricingStatusRef}
+                  role="status"
+                  tabIndex={-1}
+                  className="rounded-md text-slate-600"
+                >
                   已记录你的意向（{pricingVote}），正式上线将送早鸟 5 折。
                 </span>
               ) : (
@@ -854,6 +863,6 @@ export function AccountTierModal({
           setCeremonyTier(null);
         }}
       />
-    </>
+    </DeferredMotionConfig>
   );
 }

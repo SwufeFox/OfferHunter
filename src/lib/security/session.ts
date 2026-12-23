@@ -1,11 +1,12 @@
-import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
+import { randomBytes } from "node:crypto";
 import ipaddr from "ipaddr.js";
+import { safeEqual, signCookieToken, verifyCookieToken } from "./signing-secret";
 
 export const WORKSPACE_COOKIE_NAME = "oh_wid";
 export const INTERNAL_PEER_IP_HEADER = "x-offerhunt-peer-ip";
 export const INTERNAL_PEER_TOKEN_HEADER = "x-offerhunt-peer-token";
 const WORKSPACE_ID_RE = /^[a-z0-9]{16,64}$/;
-const COOKIE_MAX_AGE_SECONDS = 60 * 60 * 24 * 90; // 90 days
+export const COOKIE_MAX_AGE_SECONDS = 60 * 60 * 24 * 90; // 90 days
 
 export type HeaderLike =
   | { get(name: string): string | null }
@@ -16,39 +17,16 @@ export interface WorkspaceSession {
   isNew: boolean;
 }
 
-function getWorkspaceSigningSecret(): string {
-  return (
-    process.env.OFFERHUNT_AUTH_SECRET?.trim() ||
-    process.env.OPENAI_API_KEY?.trim() ||
-    "offerhunt-workspace-dev-secret"
-  );
+export function signWorkspaceToken(workspaceId: string, nowMs = Date.now()): string {
+  return signCookieToken(workspaceId, "oh_wid", COOKIE_MAX_AGE_SECONDS, nowMs);
 }
 
-function safeEqual(a: string, b: string): boolean {
-  const bufA = Buffer.from(a);
-  const bufB = Buffer.from(b);
-  if (bufA.length !== bufB.length) return false;
-  return timingSafeEqual(bufA, bufB);
-}
-
-export function signWorkspaceToken(workspaceId: string): string {
-  const sig = createHmac("sha256", getWorkspaceSigningSecret())
-    .update(`wid:${workspaceId}`)
-    .digest("base64url");
-  return `${workspaceId}.${sig}`;
-}
-
-export function verifySignedWorkspaceToken(token: string | undefined): string | null {
-  if (!token) return null;
-  const dot = token.lastIndexOf(".");
-  if (dot <= 0) return null;
-  const payload = token.slice(0, dot);
-  if (!isValidWorkspaceId(payload)) return null;
-  const providedSig = token.slice(dot + 1);
-  const expectedSig = createHmac("sha256", getWorkspaceSigningSecret())
-    .update(`wid:${payload}`)
-    .digest("base64url");
-  return safeEqual(providedSig, expectedSig) ? payload : null;
+export function verifySignedWorkspaceToken(
+  token: string | undefined,
+  nowMs = Date.now(),
+): string | null {
+  const payload = verifyCookieToken(token, "oh_wid", nowMs);
+  return payload && isValidWorkspaceId(payload) ? payload : null;
 }
 
 export function readHeaderValue(headers: HeaderLike | undefined, name: string): string | null {
@@ -95,10 +73,42 @@ export function resolveWorkspaceSession(headers: HeaderLike | undefined): Worksp
   };
 }
 
-export function isSecureRequest(headers: HeaderLike | undefined): boolean {
+function extractTrustedForwardedProto(headers: HeaderLike | undefined): string | null {
   const forwardedProto = readHeaderValue(headers, "x-forwarded-proto");
-  if (forwardedProto) {
-    return forwardedProto.split(",")[0].trim().toLowerCase() === "https";
+  if (!forwardedProto) return null;
+
+  const protos = forwardedProto
+    .split(",")
+    .map((part) => part.trim().toLowerCase())
+    .filter(Boolean);
+  if (protos.length === 0) return null;
+
+  if (isCloudflareWorkersRuntime()) {
+    return protos[protos.length - 1] ?? null;
+  }
+
+  const proxyConfig = parseTrustedProxyConfig();
+  if (proxyConfig.mode === "none") {
+    return null;
+  }
+
+  if (proxyConfig.mode === "hops") {
+    const idx = Math.max(0, protos.length - proxyConfig.hops);
+    return protos[idx] ?? null;
+  }
+
+  const peerIp = readVerifiedPeerIp(headers);
+  if (!peerIp || !matchesTrustedCidrs(peerIp, proxyConfig.matchers)) {
+    return null;
+  }
+
+  return protos[protos.length - 1] ?? null;
+}
+
+export function isSecureRequest(headers: HeaderLike | undefined): boolean {
+  const proto = extractTrustedForwardedProto(headers);
+  if (proto) {
+    return proto === "https";
   }
   return process.env.NODE_ENV === "production";
 }

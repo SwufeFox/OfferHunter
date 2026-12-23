@@ -1,3 +1,4 @@
+import { createRouteAbortController, isTimeoutError } from "@/lib/abort-signal";
 import { guard, type Event } from "@/lib/agent-loop-dsl/dsl";
 import { buildMentorPersonaBlock, resolveMentorTone } from "@/lib/agents/skills";
 import {
@@ -13,7 +14,8 @@ import {
 } from "@/lib/programs/toxic-mentor";
 import { resolveMaterialImageUrl } from "@/lib/avatar-placeholder";
 import { guardApiRequest } from "@/lib/security/access";
-import { readStore, updateStore } from "@/lib/storage/db";
+import { acquireRunSlot, buildRunSlotBusyResponse } from "@/lib/security/rate-limit";
+import { projectClientProfile, readStore, updateStore } from "@/lib/storage/db";
 import { recordTelemetryEvent } from "@/lib/telemetry/events";
 import type { ProgressStepEvent, RunSummary } from "@/lib/types";
 import { createOpenAIWorld } from "@/lib/world/openai-world";
@@ -290,9 +292,19 @@ export async function POST(req: Request) {
     return new Response(JSON.stringify({ error: "服务端未配置模型密钥" }), { status: 500 });
   }
 
+  const releaseRunSlot = acquireRunSlot(wid);
+  if (!releaseRunSlot) {
+    return buildRunSlotBusyResponse(access.workspaceCookie);
+  }
+
+  const routeAbort = createRouteAbortController(req.signal);
   const encoder = new TextEncoder();
 
   const stream = new ReadableStream({
+    cancel() {
+      routeAbort.abort();
+      releaseRunSlot();
+    },
     async start(controller) {
       const send = (event: string, data: unknown) => {
         try {
@@ -370,7 +382,13 @@ export async function POST(req: Request) {
           .filter(Boolean)
           .join("\n\n");
 
-        const result = await toxicMentorProgram(taskPrompt, { io, window: contextWindow });
+        const result = await toxicMentorProgram(taskPrompt, {
+          io,
+          window: contextWindow,
+          signal: routeAbort.signal,
+        });
+
+        if (routeAbort.signal.aborted) return;
 
         if (!state.commit) {
           throw new Error("导师本轮未成功写入画像，请再试一次。");
@@ -555,7 +573,7 @@ export async function POST(req: Request) {
         send("result", {
           patch: {
             action: "mentor_turn",
-            profile: updatedDb.profile,
+            profile: projectClientProfile(updatedDb.profile),
             dialog: updatedDb.dialog,
           },
           updatedAt: updatedDb.profile.updatedAt,
@@ -584,14 +602,22 @@ export async function POST(req: Request) {
           },
         });
       } catch (err) {
-        const message = err instanceof Error ? err.message : String(err);
-        void recordTelemetryEvent({
-          workspaceId: wid,
-          event: "mentor_error",
-          meta: { durationMs: Date.now() - startedAt, message: message.slice(0, 100) },
-        });
-        send("error", { message });
+        if (!routeAbort.signal.aborted && !req.signal.aborted) {
+          const message = isTimeoutError(err)
+            ? "模型响应超时，请稍后重试。"
+            : err instanceof Error
+              ? err.message
+              : String(err);
+          void recordTelemetryEvent({
+            workspaceId: wid,
+            event: "mentor_error",
+            meta: { durationMs: Date.now() - startedAt, message: message.slice(0, 100) },
+          });
+          send("error", { message });
+        }
       } finally {
+        routeAbort.cleanup();
+        releaseRunSlot();
         try {
           controller.close();
         } catch {

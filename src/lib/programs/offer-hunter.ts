@@ -68,22 +68,28 @@ export function createOfferHuntTools(
   const excludeCompanies = opts?.excludeCompanies ?? [];
   const pending = new Map<string, Promise<EmployerAestheticDNA>>();
   const customCssByUrl: Record<string, string> = {};
-  async function inspect(offer: RawWebOffer) {
+  async function inspect(offer: RawWebOffer, signal?: AbortSignal) {
+    signal?.throwIfAborted();
     if (!offer.companyUrl) {
       offer.companyUrl = await resolveCompanyWebsiteUrl(offer.company, offer.sourceUrl);
     }
+    signal?.throwIfAborted();
     const url = offer.companyUrl;
     if (!url) return neutralAesthetic("", "招聘信息没有提供官网，可手动填写。");
     if (state.aesthetics[url]) return state.aesthetics[url];
     let task = pending.get(url);
     if (!task) {
-      task = inspectEmployerWebsiteWithCss(url, { generateCss: true })
+      task = inspectEmployerWebsiteWithCss(url, { generateCss: true, signal })
         .then(({ dna, customCss }) => {
           if (customCss) customCssByUrl[url] = customCss;
           state.aesthetics[url] = dna;
           return dna;
         })
-        .catch(() => {
+        .catch((err) => {
+          if (signal?.aborted) {
+            pending.delete(url);
+            throw err;
+          }
           const fallback = neutralAesthetic(url, "官网截图或视觉分析失败，可重新读取。");
           state.aesthetics[url] = fallback;
           return fallback;
@@ -115,7 +121,8 @@ export function createOfferHuntTools(
           required: ["query"],
         } as never,
       },
-      async execute(args) {
+      async execute(args, _ctx, signal) {
+        signal?.throwIfAborted();
         const effectiveQuery = String(args.query ?? "").trim() || opts?.searchQuery || "Software Engineer";
         const alreadyFoundCompanies = state.rawOffers.map((o) => o.company);
         const res = await searchInternetOffers({
@@ -126,6 +133,7 @@ export function createOfferHuntTools(
           targetCompanies: state.rawOffers.length === 0 ? opts?.targetCompanies : undefined,
           limit: typeof args.limit === "number" ? args.limit : 8,
         });
+        signal?.throwIfAborted();
         const seenKeys = new Set(
           state.rawOffers.map((o) => `${o.company.toLowerCase()}::${o.role.toLowerCase()}`),
         );
@@ -160,10 +168,11 @@ export function createOfferHuntTools(
           required: ["offerIndex"],
         } as never,
       },
-      async execute(args) {
+      async execute(args, _ctx, signal) {
+        signal?.throwIfAborted();
         const offer = state.rawOffers[Number(args.offerIndex)];
         if (!offer) return { isError: true, text: "请使用检索结果中的 offerIndex。" };
-        const { website: _website, ...description } = await inspect(offer);
+        const { website: _website, ...description } = await inspect(offer, signal);
         return {
           text: JSON.stringify(description),
           structuredContent: description,
@@ -522,6 +531,7 @@ export const offerHunterProgram: Program = async (task, run) => {
   let nudged = false;
 
   for (let turn = 1; turn <= 8; turn++) {
+    run.signal?.throwIfAborted();
     const readyToSubmit = (searchedCount >= 2 && inspectedCount >= 2) || turn >= 5;
     if (readyToSubmit && !nudged) {
       nudged = true;
@@ -560,6 +570,7 @@ export const offerHunterProgram: Program = async (task, run) => {
     }
 
     const results = await session.execute(reply, context, turn);
+    run.signal?.throwIfAborted();
     history = [...history, reply, ...results];
 
     const submitted = results.some((r) => r.toolName === "submit_offer_hunt_report" && !r.isError);

@@ -1,7 +1,12 @@
 import { createHash } from "node:crypto";
 import { appendFile, mkdir, readdir, readFile } from "node:fs/promises";
 import path from "node:path";
-import { cfStoreListValues, cfStorePut } from "@/lib/storage/cf-store";
+import {
+  cfStoreListRange,
+  cfStoreListValuesByPrefixes,
+  cfStorePut,
+  getCloudStorageMode,
+} from "@/lib/storage/cf-store";
 import { usesR2Storage } from "@/lib/storage/db";
 
 export const ALLOWED_EVENT_NAMES = new Set([
@@ -293,6 +298,9 @@ export function createTelemetryAggregator(days: number) {
   };
 }
 
+const TELEMETRY_MAX_EVENTS_PER_DAY = 500;
+const LOCAL_READ_CONCURRENCY = 6;
+
 export async function summarizeTelemetry(days = 7): Promise<TelemetrySummary> {
   const clampedDays = Math.min(30, Math.max(1, Math.floor(days)));
   const now = Date.now();
@@ -300,30 +308,61 @@ export async function summarizeTelemetry(days = 7): Promise<TelemetrySummary> {
     .toISOString()
     .slice(0, 10);
   const aggregator = createTelemetryAggregator(clampedDays);
+  const storageMode = getCloudStorageMode();
 
-  if (usesR2Storage()) {
-    const dates: string[] = [];
-    for (let i = 0; i < clampedDays; i++) {
-      dates.push(formatDateKey(now - i * 24 * 60 * 60 * 1000));
+  if (storageMode === "d1") {
+    const startDate = cutoffDate;
+    const endDatePlus1 = formatDateKey(now + 24 * 60 * 60 * 1000);
+    const items = await cfStoreListRange(
+      `telemetry/${startDate}/`,
+      `telemetry/${endDatePlus1}/`,
+      clampedDays * TELEMETRY_MAX_EVENTS_PER_DAY,
+    );
+    for (const item of items) {
+      try {
+        aggregator.ingest(JSON.parse(item.text) as TelemetryRecord);
+      } catch {
+        // ignore malformed entry
+      }
     }
-    for (const date of dates) {
-      const items = await cfStoreListValues(`telemetry/${date}/`, 500);
-      for (const item of items) {
-        try {
-          aggregator.ingest(JSON.parse(item.text) as TelemetryRecord);
-        } catch {
-          // ignore malformed entry
-        }
+  } else if (storageMode === "r2") {
+    const prefixes: string[] = [];
+    for (let i = 0; i < clampedDays; i++) {
+      prefixes.push(`telemetry/${formatDateKey(now - i * 24 * 60 * 60 * 1000)}/`);
+    }
+    const items = await cfStoreListValuesByPrefixes(prefixes, TELEMETRY_MAX_EVENTS_PER_DAY);
+    for (const item of items) {
+      try {
+        aggregator.ingest(JSON.parse(item.text) as TelemetryRecord);
+      } catch {
+        // ignore malformed entry
       }
     }
   } else {
     try {
       const files = await readdir(TELEMETRY_DIR);
-      for (const file of files) {
-        if (!file.endsWith(".ndjson")) continue;
-        const datePart = file.slice(0, 10);
-        if (datePart < cutoffDate) continue;
-        const content = await readFile(path.join(TELEMETRY_DIR, file), "utf-8");
+      const matchingFiles = files
+        .filter((file) => file.endsWith(".ndjson") && file.slice(0, 10) >= cutoffDate)
+        .sort();
+      const contents: Array<string | null> = new Array(matchingFiles.length).fill(null);
+      let nextIndex = 0;
+      const workerCount = Math.min(LOCAL_READ_CONCURRENCY, matchingFiles.length);
+
+      async function readWorker(): Promise<void> {
+        while (nextIndex < matchingFiles.length) {
+          const idx = nextIndex++;
+          try {
+            contents[idx] = await readFile(path.join(TELEMETRY_DIR, matchingFiles[idx]), "utf-8");
+          } catch {
+            // ignore unreadable/vanished file
+          }
+        }
+      }
+
+      await Promise.all(Array.from({ length: workerCount }, () => readWorker()));
+
+      for (const content of contents) {
+        if (!content) continue;
         for (const line of content.split(/\r?\n/)) {
           if (!line.trim()) continue;
           try {

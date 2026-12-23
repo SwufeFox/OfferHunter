@@ -1,10 +1,12 @@
 import { NextResponse } from "next/server";
+import { combineAbortSignal, getLlmTurnTimeoutMs, isTimeoutError } from "@/lib/abort-signal";
 import { AGENT_SKILLS } from "@/lib/agents/skills";
 import { buildLlmHeaders, forkOpenAIMessages } from "@/lib/llm-session";
 import { indexResumeSources, materialLimits } from "@/lib/resume-evidence";
 import { guardApiRequest } from "@/lib/security/access";
+import { acquireRunSlot, buildRunSlotBusyResponse } from "@/lib/security/rate-limit";
 import { recordBetaTokenUsage, type LlmUsagePayload } from "@/lib/security/beta-budget";
-import { readStore, updateStore } from "@/lib/storage/db";
+import { projectClientOffer, readStore, updateStore } from "@/lib/storage/db";
 import { patchResponse } from "@/lib/storage/store-http";
 import {
   applyCustomCssToOfferHtml,
@@ -133,6 +135,12 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: "服务端未配置模型密钥。" }, { status: 500 });
   }
 
+  const releaseRunSlot = acquireRunSlot(wid);
+  if (!releaseRunSlot) {
+    return buildRunSlotBusyResponse(access.workspaceCookie);
+  }
+
+  try {
   const validJdUrl = jdUrl && URL.canParse(jdUrl) ? jdUrl : "";
 
   // Load workspace store and best-effort public JD page concurrently (never bypasses login/CAPTCHA)
@@ -169,7 +177,7 @@ export async function POST(req: Request) {
 
   const upstream = await fetch(`${baseUrl}/chat/completions`, {
     method: "POST",
-    signal: req.signal,
+    signal: combineAbortSignal(getLlmTurnTimeoutMs(), req.signal),
     headers: buildLlmHeaders(apiKey, wid),
     body: JSON.stringify({
       model: jdImageDataUrl ? visionModel : textModel,
@@ -295,6 +303,10 @@ export async function POST(req: Request) {
       ? Math.min(100, Math.max(0, Math.round(parsed.matchScore)))
       : 82;
 
+  if (req.signal.aborted) {
+    return new Response(null, { status: 499 });
+  }
+
   const updated = await updateStore(wid, (draft) => {
     draft.offers.unshift({
       id: offerId,
@@ -347,9 +359,20 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: "导入岗位保存失败，请重试。" }, { status: 500 });
   }
   return patchResponse(
-    { action: "upsert_offer", offer: createdOffer },
+    { action: "upsert_offer", offer: projectClientOffer(createdOffer, { includeBody: true }) },
     updated.profile.updatedAt,
     access.workspaceCookie,
     { offerId },
   );
+  } catch (err) {
+    if (req.signal.aborted) {
+      return new Response(null, { status: 499 });
+    }
+    if (isTimeoutError(err)) {
+      return NextResponse.json({ error: "模型响应超时，请稍后重试。" }, { status: 504 });
+    }
+    throw err;
+  } finally {
+    releaseRunSlot();
+  }
 }

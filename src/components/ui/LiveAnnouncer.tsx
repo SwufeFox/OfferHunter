@@ -9,6 +9,7 @@ import {
   useState,
   type ReactNode,
 } from "react";
+import { createPortal } from "react-dom";
 
 export type AnnouncePoliteness = "polite" | "assertive";
 
@@ -135,7 +136,35 @@ export function createLiveAnnouncerController(
   return { announce, dispose };
 }
 
+export interface StageAnnouncer {
+  announceStage: (key: string, message: string) => boolean;
+  reset: () => void;
+}
+
+/**
+ * Deduplicates milestone/stage announcements so repeated ticks or duplicate
+ * trace events for the same stage do not flood screen readers.
+ */
+export function createStageAnnouncer(
+  announce: (message: string) => void,
+): StageAnnouncer {
+  let lastKey = "";
+  return {
+    announceStage(key: string, message: string) {
+      const trimmed = message.trim();
+      if (!trimmed || key === lastKey) return false;
+      lastKey = key;
+      announce(trimmed);
+      return true;
+    },
+    reset() {
+      lastKey = "";
+    },
+  };
+}
+
 export function LiveAnnouncerProvider({ children }: { children: ReactNode }) {
+  const [mounted, setMounted] = useState(false);
   const [politeMessage, setPoliteMessage] = useState("");
   const [assertiveMessage, setAssertiveMessage] = useState("");
   const controllerRef = useRef<LiveAnnouncerController | null>(null);
@@ -151,6 +180,7 @@ export function LiveAnnouncerProvider({ children }: { children: ReactNode }) {
   }
 
   useEffect(() => {
+    setMounted(true);
     const controller = controllerRef.current;
     return () => {
       controller?.dispose();
@@ -161,9 +191,8 @@ export function LiveAnnouncerProvider({ children }: { children: ReactNode }) {
     controllerRef.current?.announce(message, politeness);
   }, []);
 
-  return (
-    <LiveAnnouncerContext.Provider value={announce}>
-      {children}
+  const liveRegions = (
+    <div data-live-announcer-root="">
       <div
         role="status"
         aria-live="polite"
@@ -182,6 +211,15 @@ export function LiveAnnouncerProvider({ children }: { children: ReactNode }) {
       >
         {assertiveMessage}
       </div>
+    </div>
+  );
+
+  return (
+    <LiveAnnouncerContext.Provider value={announce}>
+      {children}
+      {mounted && typeof document !== "undefined" && document.body
+        ? createPortal(liveRegions, document.body)
+        : liveRegions}
     </LiveAnnouncerContext.Provider>
   );
 }

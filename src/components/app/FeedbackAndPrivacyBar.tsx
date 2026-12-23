@@ -4,7 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { MessageSquare, Pause, Play, ShieldCheck, ThumbsDown, ThumbsUp, X } from "lucide-react";
 import { useMotionPreference } from "@/components/app/MotionPreferenceProvider";
 import { AccessibleDialog } from "@/components/ui/AccessibleDialog";
-import { FormField } from "@/components/ui/FormField";
+import { AccessibleTextarea, FormField } from "@/components/ui/FormField";
 import { submitFeedback } from "@/lib/telemetry/client";
 
 interface FeedbackAndPrivacyBarProps {
@@ -56,7 +56,7 @@ export function FeedbackAndPrivacyBar({ currentView }: FeedbackAndPrivacyBarProp
 
   return (
     <>
-      <footer className="shrink-0 border-t border-[var(--md-sys-color-outline-variant)]/50 bg-[var(--md-sys-color-surface-container-lowest)] px-3 py-1 text-[11px] text-[var(--md-sys-color-on-surface-variant)] sm:px-6 sm:py-1.5">
+      <footer className="short-vh-chrome short-vh-footer shrink-0 border-t border-[var(--md-sys-color-outline-variant)]/50 bg-[var(--md-sys-color-surface-container-lowest)] px-3 py-1 text-[11px] text-[var(--md-sys-color-on-surface-variant)] sm:px-6 sm:py-1.5">
         <div className="mx-auto flex max-w-[1440px] flex-wrap items-center justify-between gap-x-3 gap-y-1">
           <div className="flex min-w-0 items-center gap-1.5">
             <ShieldCheck className="size-3.5 shrink-0 text-[var(--md-sys-color-primary)]" aria-hidden />
@@ -66,9 +66,8 @@ export function FeedbackAndPrivacyBar({ currentView }: FeedbackAndPrivacyBarProp
             <button
               type="button"
               aria-pressed={reducedMotion}
-              aria-label={reducedMotion ? "恢复页面动画" : "暂停页面动画"}
               onClick={toggleReducedMotion}
-              className={`inline-flex items-center gap-1 rounded-full px-1.5 py-0.5 font-medium transition-colors hover:bg-[var(--md-sys-color-surface-container)] ${
+              className={`compact-target-tight gap-1 rounded-full px-1.5 font-medium transition-colors hover:bg-[var(--md-sys-color-surface-container)] ${
                 reducedMotion
                   ? "text-[var(--md-sys-color-primary)]"
                   : "text-[var(--md-sys-color-on-surface-variant)]"
@@ -171,14 +170,14 @@ export function FeedbackAndPrivacyBar({ currentView }: FeedbackAndPrivacyBarProp
 
                 <FormField label="反馈内容（选填）" error={error}>
                   {(controlProps) => (
-                    <textarea
+                    <AccessibleTextarea
                       {...controlProps}
                       rows={4}
                       maxLength={500}
                       placeholder="欢迎吐槽具体问题、卡顿环节，或希望增加的功能（选填，最多 500 字）"
                       value={comment}
                       onChange={(e) => setComment(e.target.value)}
-                      className="w-full resize-none rounded-xl border border-[var(--md-sys-color-outline-variant)] p-3 text-sm focus:border-[var(--md-sys-color-primary)]"
+                      className="w-full resize-none rounded-xl p-3 text-sm"
                     />
                   )}
                 </FormField>

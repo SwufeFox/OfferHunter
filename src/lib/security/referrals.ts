@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { cfStoreGet, cfStorePut } from "@/lib/storage/cf-store";
+import { cfStoreGet, cfStorePut, scheduleCloudBackgroundTask } from "@/lib/storage/cf-store";
 import { usesR2Storage } from "@/lib/storage/db";
 import { normalizeEmail } from "./accounts";
 import type { UserTier } from "./tiers";
@@ -11,6 +11,7 @@ const REFERRALS_DIR = path.join(process.cwd(), ".offerhunt-data", "referrals");
 export const PRO_REFERRAL_TARGET = 1;
 export const ULTRA_REFERRAL_TARGET = 2;
 export const REFERRAL_IP_COOLDOWN_MS = 15 * 60 * 1000; // 15 minutes
+export const REFERRAL_IP_REFRESH_INTERVAL_MS = REFERRAL_IP_COOLDOWN_MS / 2; // 7.5 minutes
 const MAX_RECENT_CLAIMS = 50;
 
 export interface ReferralClaimRecord {
@@ -133,35 +134,65 @@ export function countQualifiedReferrals(stats: ReferralStats): number {
   return legacyCount + verifiedCount;
 }
 
+export async function readReferralStats(workspaceId: string): Promise<ReferralStats | null> {
+  return readReferralJson<ReferralStats>(`stats/${workspaceId}.json`);
+}
+
 export async function getOrCreateReferralStats(
   workspaceId: string,
-  options?: { accountId?: string; clientIp?: string },
+  options?: {
+    accountId?: string;
+    clientIp?: string;
+    now?: number;
+    deferIpWrite?: boolean;
+    preloadedStats?: ReferralStats | null;
+  },
 ): Promise<ReferralStats> {
   const code = deriveReferralCode(workspaceId);
   const ipHash = hashIpForReferral(options?.clientIp);
-  const now = Date.now();
-  const existing = await readReferralJson<ReferralStats>(`stats/${workspaceId}.json`);
+  const now = options?.now ?? Date.now();
+  const existing =
+    options?.preloadedStats !== undefined
+      ? options.preloadedStats
+      : await readReferralStats(workspaceId);
   if (existing) {
-    let changed = false;
+    let statsChanged = false;
+    let codeOwnerChanged = false;
     if (options?.accountId && existing.accountId !== options.accountId) {
       existing.accountId = options.accountId;
-      changed = true;
+      statsChanged = true;
+      codeOwnerChanged = true;
     }
-    if (ipHash && (existing.lastSeenIpHash !== ipHash || now - (existing.lastSeenIpAt ?? 0) > 60_000)) {
+    const ipChanged = Boolean(ipHash && existing.lastSeenIpHash !== ipHash);
+    const ipRefreshDue = Boolean(
+      ipHash &&
+        existing.lastSeenIpHash === ipHash &&
+        now - (existing.lastSeenIpAt ?? 0) > REFERRAL_IP_REFRESH_INTERVAL_MS,
+    );
+    if (ipHash && (ipChanged || ipRefreshDue)) {
       existing.lastSeenIpHash = ipHash;
       existing.lastSeenIpAt = now;
-      changed = true;
+      statsChanged = true;
     }
-    if (changed) {
+    if (statsChanged) {
       existing.updatedAt = now;
-      await Promise.all([
-        writeReferralJson(`stats/${workspaceId}.json`, existing),
-        writeReferralJson(`codes/${existing.code.toLowerCase()}.json`, {
-          workspaceId,
-          code: existing.code,
-          ...(existing.accountId ? { accountId: existing.accountId } : {}),
-        } satisfies ReferralCodeOwner),
-      ]);
+      if (codeOwnerChanged) {
+        await Promise.all([
+          writeReferralJson(`stats/${workspaceId}.json`, existing),
+          writeReferralJson(`codes/${existing.code.toLowerCase()}.json`, {
+            workspaceId,
+            code: existing.code,
+            ...(existing.accountId ? { accountId: existing.accountId } : {}),
+          } satisfies ReferralCodeOwner),
+        ]);
+      } else if (options?.deferIpWrite) {
+        const writeTask = writeReferralJson(`stats/${workspaceId}.json`, existing).catch((err) => {
+          console.error("[referrals] deferred IP stats write failed:", err);
+        });
+        scheduleCloudBackgroundTask(writeTask);
+      } else {
+        await writeReferralJson(`stats/${workspaceId}.json`, existing);
+      }
     }
     return existing;
   }

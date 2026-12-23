@@ -3,6 +3,7 @@ import {
   allowSelfTierSwitch,
   buildAccountSessionCookie,
   buildClearAccountCookie,
+  buildClearGuestTierCookie,
   buildGuestTierCookie,
   getAccountById,
   loginAccount,
@@ -21,19 +22,27 @@ import {
   isRequestAuthenticated,
 } from "@/lib/security/access";
 import { getBetaBudgetSnapshot } from "@/lib/security/beta-budget";
-import { checkRateLimit, peekRateLimitCount } from "@/lib/security/rate-limit";
+import { checkRateLimit, checkRateLimits, peekRateLimitCount } from "@/lib/security/rate-limit";
 import {
   claimReferralAttribution,
   getOrCreateReferralStats,
+  readReferralStats,
   sanitizeRefCode,
   toPublicReferralSummary,
+  type ReferralStats,
 } from "@/lib/security/referrals";
 import {
   buildWorkspaceCookieHeader,
   getClientIp,
   resolveWorkspaceSession,
 } from "@/lib/security/session";
-import { getTierConfig, isValidTier, TIER_CONFIGS, type UserTier } from "@/lib/security/tiers";
+import {
+  getDefaultTier,
+  getTierConfig,
+  isValidTier,
+  TIER_CONFIGS,
+  type UserTier,
+} from "@/lib/security/tiers";
 import { recordTelemetryEvent } from "@/lib/telemetry/events";
 
 const TIER_RANK: Record<UserTier, number> = { free: 0, pro: 1, ultra: 2 };
@@ -47,43 +56,97 @@ function buildInviteGateDeniedResponse() {
   );
 }
 
+type SpeculativeReferralRead =
+  | { ok: true; stats: ReferralStats | null }
+  | { ok: false };
+
 async function buildAccountPayload(
   req: Request,
   overrideTier?: UserTier,
   overrideAccount?: AccountRecord | null,
+  options?: { deferReferralIpWrite?: boolean },
 ) {
   const acctCookie = readAccountCookie(req.headers);
-  const guestSession = resolveWorkspaceSession(req.headers);
   const ip = getClientIp(req.headers);
+  const deferReferralIpWrite = options?.deferReferralIpWrite === true;
 
-  let account =
+  const isSpeculative = overrideAccount === undefined && Boolean(acctCookie);
+  const speculativeAccountId =
+    overrideAccount !== undefined ? (overrideAccount?.id ?? null) : (acctCookie?.accountId ?? null);
+  const speculativeWorkspaceId =
     overrideAccount !== undefined
-      ? overrideAccount
-      : acctCookie
-        ? await getAccountById(acctCookie.accountId)
-        : null;
-  if (account && overrideTier) {
-    account = { ...account, tier: overrideTier };
-  }
-  const workspaceId = account?.workspaceId ?? guestSession.workspaceId;
-  const tier: UserTier = overrideTier ?? account?.tier ?? readEffectiveTier(req.headers);
-  const tierConfig = getTierConfig(tier);
+      ? (overrideAccount?.workspaceId ?? null)
+      : (acctCookie?.workspaceId ?? null);
 
   const { shortKey, dailyKey } = getRateLimitKeys("ai", {
     ip,
-    accountId: account?.id ?? null,
+    accountId: speculativeAccountId,
   });
-  const [usedToday, used10m, betaBudget, referralStats] = await Promise.all([
-    peekRateLimitCount(dailyKey, 24 * 60 * 60 * 1000),
-    peekRateLimitCount(shortKey, 10 * 60 * 1000),
-    getBetaBudgetSnapshot(),
-    account
-      ? getOrCreateReferralStats(account.workspaceId, {
+
+  const [fetchedAccount, initialUsedToday, initialUsed10m, betaBudget, referralOutcome] =
+    await Promise.all([
+      overrideAccount !== undefined
+        ? Promise.resolve(overrideAccount)
+        : acctCookie
+          ? getAccountById(acctCookie.accountId)
+          : Promise.resolve(null),
+      peekRateLimitCount(dailyKey, 24 * 60 * 60 * 1000),
+      peekRateLimitCount(shortKey, 10 * 60 * 1000),
+      getBetaBudgetSnapshot(),
+      isSpeculative && speculativeWorkspaceId
+        ? readReferralStats(speculativeWorkspaceId)
+            .then((stats): SpeculativeReferralRead => ({ ok: true, stats }))
+            .catch((): SpeculativeReferralRead => ({ ok: false }))
+        : overrideAccount
+          ? getOrCreateReferralStats(overrideAccount.workspaceId, {
+              accountId: overrideAccount.id,
+              clientIp: ip,
+              deferIpWrite: deferReferralIpWrite,
+            })
+              .then((stats): SpeculativeReferralRead => ({ ok: true, stats }))
+              .catch((): SpeculativeReferralRead => ({ ok: false }))
+          : Promise.resolve<SpeculativeReferralRead>({ ok: true, stats: null }),
+    ]);
+
+  let account = fetchedAccount;
+  if (account && overrideTier) {
+    account = { ...account, tier: overrideTier };
+  }
+
+  let usedToday = initialUsedToday;
+  let used10m = initialUsed10m;
+  let referralStats: ReferralStats | null = referralOutcome.ok ? referralOutcome.stats : null;
+
+  if (isSpeculative) {
+    if (!account) {
+      referralStats = null;
+      const guestKeys = getRateLimitKeys("ai", { ip, accountId: null });
+      [usedToday, used10m] = await Promise.all([
+        peekRateLimitCount(guestKeys.dailyKey, 24 * 60 * 60 * 1000),
+        peekRateLimitCount(guestKeys.shortKey, 10 * 60 * 1000),
+      ]);
+    } else {
+      const sameWorkspace = account.workspaceId === speculativeWorkspaceId;
+      if (sameWorkspace && !referralOutcome.ok) {
+        referralStats = null;
+      } else {
+        referralStats = await getOrCreateReferralStats(account.workspaceId, {
           accountId: account.id,
           clientIp: ip,
-        }).catch(() => null)
-      : Promise.resolve(null),
-  ]);
+          deferIpWrite: deferReferralIpWrite,
+          ...(sameWorkspace && referralOutcome.ok
+            ? { preloadedStats: referralOutcome.stats }
+            : {}),
+        }).catch(() => null);
+      }
+    }
+  }
+
+  const tier: UserTier =
+    overrideTier ??
+    account?.tier ??
+    (acctCookie ? getDefaultTier() : await readEffectiveTier(req.headers));
+  const tierConfig = getTierConfig(tier);
   const referral = referralStats ? toPublicReferralSummary(referralStats) : undefined;
 
   return {
@@ -109,7 +172,9 @@ export async function GET(req: Request) {
   }
   const guestSession = resolveWorkspaceSession(req.headers);
   const workspaceCookie = buildWorkspaceCookieHeader(guestSession, req.headers);
-  const payload = await buildAccountPayload(req);
+  const payload = await buildAccountPayload(req, undefined, undefined, {
+    deferReferralIpWrite: true,
+  });
   const res = NextResponse.json(payload, {
     headers: { "Cache-Control": "private, no-store", Vary: "Cookie" },
   });
@@ -147,7 +212,6 @@ export async function POST(req: Request) {
   const acctCookie = readAccountCookie(req.headers);
   const guestSession = resolveWorkspaceSession(req.headers);
   const workspaceCookie = buildWorkspaceCookieHeader(guestSession, req.headers);
-  const currentTier = readEffectiveTier(req.headers);
 
   if (
     (body.action === "claim_referral" || body.action === "claim_referral_reward") &&
@@ -159,6 +223,15 @@ export async function POST(req: Request) {
 
   // Never block logout or tier upgrades behind tight IP rate limits (e.g. campus NAT WiFi).
   // Scope brute-force protection specifically to password login / registration / code redemption / referrals.
+  if (body.action === "register") {
+    const ipRl = await checkRateLimit(`acct:register:ip:${ip}`, 10, 60 * 60 * 1000);
+    if (!ipRl.allowed) {
+      return NextResponse.json(
+        { error: `当前网络注册过于频繁，请 ${ipRl.retryAfterSec} 秒后再试。` },
+        { status: 429, headers: { "Retry-After": String(ipRl.retryAfterSec) } },
+      );
+    }
+  }
   if (body.action === "login" || body.action === "register") {
     const emailBucket = normalizeEmail(body.email ?? "").slice(0, 80) || "anon";
     const rl = await checkRateLimit(`acct:${body.action}:${ip}:${emailBucket}`, 15, 5 * 60 * 1000);
@@ -178,15 +251,17 @@ export async function POST(req: Request) {
       );
     }
   } else if (body.action === "claim_referral") {
-    const ipRl = await checkRateLimit(`acct:referral:ip:${ip}`, 5, 10 * 60 * 1000);
+    const refBucket = sanitizeRefCode(body.refCode).toLowerCase() || "empty";
+    const [ipRl, refRl] = await checkRateLimits([
+      { key: `acct:referral:ip:${ip}`, limit: 5, windowMs: 10 * 60 * 1000 },
+      { key: `acct:referral:code:${refBucket}`, limit: 10, windowMs: 10 * 60 * 1000 },
+    ]);
     if (!ipRl.allowed) {
       return NextResponse.json(
         { error: `邀请码核验过于频繁，请 ${ipRl.retryAfterSec} 秒后再试。` },
         { status: 429, headers: { "Retry-After": String(ipRl.retryAfterSec) } },
       );
     }
-    const refBucket = sanitizeRefCode(body.refCode).toLowerCase() || "empty";
-    const refRl = await checkRateLimit(`acct:referral:code:${refBucket}`, 10, 10 * 60 * 1000);
     if (!refRl.allowed) {
       return NextResponse.json(
         { error: `该邀请码当前请求过多，请 ${refRl.retryAfterSec} 秒后再试。` },
@@ -209,7 +284,6 @@ export async function POST(req: Request) {
       password: body.password ?? "",
       name: body.name,
       currentWorkspaceId: guestSession.workspaceId,
-      initialTier: currentTier,
     });
     if (!result.ok) {
       return NextResponse.json({ error: result.error }, { status: 400 });
@@ -220,6 +294,7 @@ export async function POST(req: Request) {
       { headers: { "Cache-Control": "private, no-store" } },
     );
     res.headers.append("Set-Cookie", buildAccountSessionCookie(result.account, req.headers));
+    res.headers.append("Set-Cookie", buildClearGuestTierCookie(req.headers));
     return res;
   }
 
@@ -249,6 +324,7 @@ export async function POST(req: Request) {
       { headers: { "Cache-Control": "private, no-store" } },
     );
     res.headers.append("Set-Cookie", buildClearAccountCookie(req.headers));
+    res.headers.append("Set-Cookie", buildClearGuestTierCookie(req.headers));
     return res;
   }
 
@@ -270,7 +346,7 @@ export async function POST(req: Request) {
         console.error("[account/switch_tier] updateAccountTier failed:", err);
       }
     }
-    const payload = await buildAccountPayload(req, body.tier);
+    const payload = await buildAccountPayload(req, body.tier, updatedAccount ?? undefined);
     const res = NextResponse.json(payload, { headers: { "Cache-Control": "private, no-store" } });
     if (workspaceCookie) res.headers.append("Set-Cookie", workspaceCookie);
     if (updatedAccount) {
@@ -297,7 +373,7 @@ export async function POST(req: Request) {
         console.error("[account/redeem_code] updateAccountTier failed:", err);
       }
     }
-    const payload = await buildAccountPayload(req, unlockedTier);
+    const payload = await buildAccountPayload(req, unlockedTier, updatedAccount ?? undefined);
     const res = NextResponse.json(payload, { headers: { "Cache-Control": "private, no-store" } });
     if (workspaceCookie) res.headers.append("Set-Cookie", workspaceCookie);
     if (updatedAccount) {

@@ -1,3 +1,4 @@
+import { combineAbortSignal } from "@/lib/abort-signal";
 import type { OfferHuntDatabase } from "@/lib/storage/db";
 import type { CompanyScale, RawWebOffer } from "./web-tools";
 
@@ -74,13 +75,13 @@ async function callLlmJson<T>(params: {
   prompt: string;
   maxTokens?: number;
   timeoutMs?: number;
+  signal?: AbortSignal;
 }): Promise<T | null> {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), params.timeoutMs ?? 9000);
+  params.signal?.throwIfAborted();
   try {
     const res = await fetch(`${params.baseUrl.replace(/\/+$/, "")}/chat/completions`, {
       method: "POST",
-      signal: controller.signal,
+      signal: combineAbortSignal(params.timeoutMs ?? 9000, params.signal),
       headers: {
         "Content-Type": "application/json",
         Authorization: `Bearer ${params.apiKey}`,
@@ -104,10 +105,9 @@ async function callLlmJson<T>(params: {
     const e = content.lastIndexOf("}");
     if (s < 0 || e <= s) return null;
     return JSON.parse(content.slice(s, e + 1)) as T;
-  } catch {
+  } catch (err) {
+    if (params.signal?.aborted) throw err;
     return null;
-  } finally {
-    clearTimeout(timer);
   }
 }
 
@@ -120,8 +120,10 @@ async function planSearchQueries(params: {
   apiKey: string;
   baseUrl: string;
   model: string;
+  signal?: AbortSignal;
 }): Promise<{ queries: string[]; constraints: SearchConstraints }> {
-  const { searchQuery, companyScale, db, targetCompanies, excludeCompanies, apiKey, baseUrl, model } = params;
+  const { searchQuery, companyScale, db, targetCompanies, excludeCompanies, apiKey, baseUrl, model, signal } = params;
+  signal?.throwIfAborted();
   const scaleHint =
     companyScale === "startup"
       ? "偏向初创/小而美/独立团队"
@@ -157,6 +159,7 @@ async function planSearchQueries(params: {
     prompt,
     maxTokens: 350,
     timeoutMs: 7000,
+    signal,
   });
 
   const locations = Array.isArray(parsed?.constraints?.locations)
@@ -192,7 +195,12 @@ async function planSearchQueries(params: {
   };
 }
 
-async function runDeepSeekSearch(queries: string[], oriQuestion: string): Promise<RawSearchHit[]> {
+async function runDeepSeekSearch(
+  queries: string[],
+  oriQuestion: string,
+  signal?: AbortSignal,
+): Promise<RawSearchHit[]> {
+  signal?.throwIfAborted();
   const dsKey = process.env.DEEPSEEK_API_KEY?.trim();
   if (!dsKey) return [];
   const baseHost = (process.env.DEEPSEEK_BASE_URL?.trim() || "https://api.deepseek.com")
@@ -202,6 +210,7 @@ async function runDeepSeekSearch(queries: string[], oriQuestion: string): Promis
 
   const batches = await Promise.all(
     queries.map(async (q) => {
+      signal?.throwIfAborted();
       try {
         const res = await fetch(endpoint, {
           method: "POST",
@@ -209,7 +218,7 @@ async function runDeepSeekSearch(queries: string[], oriQuestion: string): Promis
             "Content-Type": "application/json",
             Authorization: `Bearer ${dsKey}`,
           },
-          signal: AbortSignal.timeout(8000),
+          signal: combineAbortSignal(8000, signal),
           body: JSON.stringify({
             query: q,
             count: 6,
@@ -233,7 +242,8 @@ async function runDeepSeekSearch(queries: string[], oriQuestion: string): Promis
             } satisfies RawSearchHit;
           })
           .filter((x): x is RawSearchHit => Boolean(x));
-      } catch {
+      } catch (err) {
+        if (signal?.aborted) throw err;
         return [] as RawSearchHit[];
       }
     }),
@@ -285,8 +295,10 @@ async function pickAndExtractChunk(params: {
   apiKey: string;
   baseUrl: string;
   model: string;
+  signal?: AbortSignal;
 }): Promise<ExtractedPick[]> {
-  const { chunk, pickLimit, searchQuery, constraints, db, apiKey, baseUrl, model } = params;
+  const { chunk, pickLimit, searchQuery, constraints, db, apiKey, baseUrl, model, signal } = params;
+  signal?.throwIfAborted();
   if (chunk.length === 0) return [];
 
   const listing = chunk
@@ -332,6 +344,7 @@ async function pickAndExtractChunk(params: {
     prompt,
     maxTokens: 950,
     timeoutMs: 10000,
+    signal,
   });
 
   if (!Array.isArray(parsed?.picked) || parsed.picked.length === 0) return [];
@@ -388,8 +401,10 @@ async function narrowPickedPool(params: {
   apiKey: string;
   baseUrl: string;
   model: string;
+  signal?: AbortSignal;
 }): Promise<ExtractedPick[]> {
-  const { pool, pickLimit, searchQuery, db, apiKey, baseUrl, model } = params;
+  const { pool, pickLimit, searchQuery, db, apiKey, baseUrl, model, signal } = params;
+  signal?.throwIfAborted();
   if (pool.length <= pickLimit) return pool;
 
   const listing = pool
@@ -416,6 +431,7 @@ async function narrowPickedPool(params: {
     prompt,
     maxTokens: 200,
     timeoutMs: 8000,
+    signal,
   });
 
   if (!Array.isArray(parsed?.indices)) return pool.slice(0, pickLimit);
@@ -440,12 +456,14 @@ export async function runChatGptStyleJobSearch(params: {
   baseUrl: string;
   model: string;
   pickLimit?: number;
+  signal?: AbortSignal;
   onStep?: (badge: string, label: string, detail?: string) => void;
 }): Promise<{
   queries: string[];
   totalHits: number;
   picked: ChatGptPickedOffer[];
 }> {
+  params.signal?.throwIfAborted();
   const pickLimit = params.pickLimit ?? 4;
   if (!process.env.DEEPSEEK_API_KEY?.trim()) {
     return { queries: [], totalHits: 0, picked: [] };
@@ -461,14 +479,18 @@ export async function runChatGptStyleJobSearch(params: {
     apiKey: params.apiKey,
     baseUrl: params.baseUrl,
     model: params.model,
+    signal: params.signal,
   });
 
+  params.signal?.throwIfAborted();
   params.onStep?.("抓岗", `并发检索 ${queries.length} 组关键词…`, queries.join(" · "));
   const hits = await runDeepSeekSearch(
     queries,
     `查找正在招聘的「${params.searchQuery}」真实岗位`,
+    params.signal,
   );
 
+  params.signal?.throwIfAborted();
   if (hits.length === 0) {
     return { queries, totalHits: 0, picked: [] };
   }
@@ -492,10 +514,12 @@ export async function runChatGptStyleJobSearch(params: {
         apiKey: params.apiKey,
         baseUrl: params.baseUrl,
         model: params.model,
+        signal: params.signal,
       }),
     ),
   );
 
+  params.signal?.throwIfAborted();
   const allPicked = chunkResults.flat();
   let exactPool = allPicked.filter((p) => p.matchesLocation && p.matchesEmploymentType);
   const altPool = allPicked.filter((p) => !(p.matchesLocation && p.matchesEmploymentType));
@@ -509,6 +533,7 @@ export async function runChatGptStyleJobSearch(params: {
       apiKey: params.apiKey,
       baseUrl: params.baseUrl,
       model: params.model,
+      signal: params.signal,
     });
   }
 

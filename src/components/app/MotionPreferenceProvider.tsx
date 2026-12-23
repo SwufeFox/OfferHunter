@@ -9,7 +9,6 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import { MotionConfig } from "framer-motion";
 
 const STORAGE_KEY = "offerhunt:reduce-motion";
 
@@ -98,9 +97,7 @@ export function MotionPreferenceProvider({ children }: { children: ReactNode }) 
 
   return (
     <MotionPreferenceContext.Provider value={value}>
-      <MotionConfig reducedMotion={reducedMotion ? "always" : "user"}>
-        {children}
-      </MotionConfig>
+      {children}
     </MotionPreferenceContext.Provider>
   );
 }

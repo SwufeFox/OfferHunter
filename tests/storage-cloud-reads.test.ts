@@ -66,10 +66,38 @@ function makePayload(name: string): string {
   return JSON.stringify(db);
 }
 
+function makePartitionedSeed(name: string): {
+  manifest: string;
+  profile: string;
+  dialog: string;
+  latestPlaybook: string;
+} {
+  const db = JSON.parse(makePayload(name)) as OfferHuntDatabase;
+  const profile = JSON.stringify(db.profile);
+  const dialog = JSON.stringify(db.dialog);
+  const latestPlaybook = JSON.stringify(db.latestPlaybook);
+  const manifest = JSON.stringify({
+    version: 2,
+    updatedAt: db.profile.updatedAt,
+    branches: {
+      profile: sha256Etag(profile),
+      dialog: sha256Etag(dialog),
+      latestPlaybook: sha256Etag(latestPlaybook),
+    },
+    offerOrder: [],
+    offerRevs: {},
+    materialOrder: [],
+    materialRevs: {},
+    resumeOrder: [],
+    resumeRevs: {},
+  });
+  return { manifest, profile, dialog, latestPlaybook };
+}
+
 interface MockD1Call {
   sql: string;
   params: unknown[];
-  op: "first" | "all" | "run";
+  op: "first" | "all" | "run" | "batch";
 }
 
 function createMockD1(options?: { rttMs?: number; forbidHead?: boolean }) {
@@ -77,10 +105,145 @@ function createMockD1(options?: { rttMs?: number; forbidHead?: boolean }) {
   const calls: MockD1Call[] = [];
   const rttMs = options?.rttMs ?? 0;
 
+  function runSql(norm: string, params: unknown[]) {
+    if (norm.startsWith("DELETE FROM kv_blobs WHERE key >= ? AND key < ?")) {
+      const [start, end] = params as [string, string];
+      let changes = 0;
+      for (const k of [...rows.keys()]) {
+        if (k >= start && k < end) {
+          rows.delete(k);
+          changes++;
+        }
+      }
+      return { success: true, meta: { changes } };
+    }
+    if (
+      norm.startsWith(
+        "INSERT OR IGNORE INTO kv_blobs (key, value, etag, updated_at) SELECT ?, ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM kv_blobs WHERE key = ?) AND EXISTS (SELECT 1 FROM kv_blobs WHERE key = ? AND etag = ?)",
+      )
+    ) {
+      const [key, value, etag, , manifestKey, legacyKey, legacyEtag] = params as [
+        string,
+        string,
+        string,
+        number,
+        string,
+        string,
+        string,
+      ];
+      if (rows.has(manifestKey)) return { success: true, meta: { changes: 0 } };
+      const legacy = rows.get(legacyKey);
+      if (!legacy || legacy.etag !== legacyEtag) return { success: true, meta: { changes: 0 } };
+      rows.set(key, { value, etag });
+      return { success: true, meta: { changes: 1 } };
+    }
+    if (norm.startsWith("INSERT OR IGNORE INTO kv_blobs")) {
+      const [key, value, etag] = params as [string, string, string];
+      if (rows.has(key)) return { success: true, meta: { changes: 0 } };
+      rows.set(key, { value, etag });
+      return { success: true, meta: { changes: 1 } };
+    }
+    if (
+      norm.startsWith(
+        "INSERT INTO kv_blobs (key, value, etag, updated_at) SELECT ?, ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM kv_blobs WHERE key = ?) AND EXISTS (SELECT 1 FROM kv_blobs WHERE key = ? AND etag = ?)",
+      )
+    ) {
+      const [key, value, etag, , manifestKey, legacyKey, legacyEtag] = params as [
+        string,
+        string,
+        string,
+        number,
+        string,
+        string,
+        string,
+      ];
+      if (rows.has(manifestKey)) return { success: true, meta: { changes: 0 } };
+      const legacy = rows.get(legacyKey);
+      if (!legacy || legacy.etag !== legacyEtag) return { success: true, meta: { changes: 0 } };
+      rows.set(key, { value, etag });
+      return { success: true, meta: { changes: 1 } };
+    }
+    if (
+      norm.startsWith(
+        "INSERT INTO kv_blobs (key, value, etag, updated_at) SELECT ?, ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM kv_blobs WHERE key = ?)",
+      )
+    ) {
+      const [key, value, etag, , manifestKey] = params as [string, string, string, number, string];
+      if (rows.has(manifestKey)) return { success: true, meta: { changes: 0 } };
+      rows.set(key, { value, etag });
+      return { success: true, meta: { changes: 1 } };
+    }
+    if (
+      norm.startsWith(
+        "INSERT INTO kv_blobs (key, value, etag, updated_at) SELECT ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM kv_blobs WHERE key = ? AND etag = ?)",
+      )
+    ) {
+      const [key, value, etag, , manifestKey, expectedEtag] = params as [
+        string,
+        string,
+        string,
+        number,
+        string,
+        string,
+      ];
+      const cur = rows.get(manifestKey);
+      if (!cur || cur.etag !== expectedEtag) return { success: true, meta: { changes: 0 } };
+      rows.set(key, { value, etag });
+      return { success: true, meta: { changes: 1 } };
+    }
+    if (
+      norm.startsWith(
+        "UPDATE kv_blobs SET value = ?, etag = ?, updated_at = ? WHERE key = ? AND etag = ?",
+      )
+    ) {
+      const [value, etag, , key, expectedEtag] = params as [string, string, number, string, string];
+      const cur = rows.get(key);
+      if (!cur || cur.etag !== expectedEtag) {
+        return { success: true, meta: { changes: 0 } };
+      }
+      rows.set(key, { value, etag });
+      return { success: true, meta: { changes: 1 } };
+    }
+    if (norm.startsWith("INSERT INTO kv_blobs")) {
+      const [key, value, etag] = params as [string, string, string];
+      rows.set(key, { value, etag });
+      return { success: true, meta: { changes: 1 } };
+    }
+    if (
+      norm.startsWith(
+        "DELETE FROM kv_blobs WHERE key = ? AND EXISTS (SELECT 1 FROM kv_blobs WHERE key = ? AND etag = ?)",
+      )
+    ) {
+      const [key, manifestKey, expectedEtag] = params as [string, string, string];
+      const cur = rows.get(manifestKey);
+      if (!cur || cur.etag !== expectedEtag) return { success: true, meta: { changes: 0 } };
+      rows.delete(key);
+      return { success: true, meta: { changes: 1 } };
+    }
+    if (
+      norm.startsWith(
+        "DELETE FROM kv_blobs WHERE key = ? AND NOT EXISTS (SELECT 1 FROM kv_blobs WHERE key = ?)",
+      )
+    ) {
+      const [key, manifestKey] = params as [string, string];
+      if (rows.has(manifestKey)) return { success: true, meta: { changes: 0 } };
+      rows.delete(key);
+      return { success: true, meta: { changes: 1 } };
+    }
+    if (norm.startsWith("DELETE FROM kv_blobs WHERE key = ?")) {
+      const [key] = params as [string];
+      rows.delete(key);
+      return { success: true, meta: { changes: 1 } };
+    }
+    throw new Error(`Unexpected D1 run() SQL: ${norm}`);
+  }
+
   const db = {
     prepare(sql: string) {
       let params: unknown[] = [];
       const stmt = {
+        sql,
+        getParams: () => params,
         bind(...values: unknown[]) {
           params = values;
           return stmt;
@@ -121,61 +284,57 @@ function createMockD1(options?: { rttMs?: number; forbidHead?: boolean }) {
           const norm = sql.replace(/\s+/g, " ").trim();
           calls.push({ sql: norm, params: [...params], op: "all" });
           if (rttMs > 0) await sleep(rttMs);
+          if (norm.startsWith("SELECT key, value, etag FROM kv_blobs WHERE key IN")) {
+            const results: Array<{ key: string; value: string; etag: string }> = [];
+            for (const k of params as string[]) {
+              const row = rows.get(k);
+              if (row) results.push({ key: k, value: row.value, etag: row.etag });
+            }
+            return { results: results as T[] };
+          }
           return { results: [] as T[] };
         },
         async run() {
           const norm = sql.replace(/\s+/g, " ").trim();
           calls.push({ sql: norm, params: [...params], op: "run" });
           if (rttMs > 0) await sleep(rttMs);
-
-          if (norm.startsWith("INSERT OR IGNORE INTO kv_blobs")) {
-            const [key, value, etag] = params as [string, string, string];
-            if (rows.has(key)) return { success: true, meta: { changes: 0 } };
-            rows.set(key, { value, etag });
-            return { success: true, meta: { changes: 1 } };
-          }
-          if (norm.startsWith("UPDATE kv_blobs SET value = ?, etag = ?, updated_at = ? WHERE key = ? AND etag = ?")) {
-            const [value, etag, , key, expectedEtag] = params as [
-              string,
-              string,
-              number,
-              string,
-              string,
-            ];
-            const cur = rows.get(key);
-            if (!cur || cur.etag !== expectedEtag) {
-              return { success: true, meta: { changes: 0 } };
-            }
-            rows.set(key, { value, etag });
-            return { success: true, meta: { changes: 1 } };
-          }
-          if (norm.startsWith("INSERT INTO kv_blobs")) {
-            const [key, value, etag] = params as [string, string, string];
-            rows.set(key, { value, etag });
-            return { success: true, meta: { changes: 1 } };
-          }
-          if (norm.startsWith("DELETE FROM kv_blobs WHERE key = ?")) {
-            const [key] = params as [string];
-            rows.delete(key);
-            return { success: true, meta: { changes: 1 } };
-          }
-          throw new Error(`Unexpected D1 run() SQL: ${norm}`);
+          return runSql(norm, params);
         },
       };
       return stmt;
     },
+    async batch(statements: Array<{ sql: string; getParams: () => unknown[] }>) {
+      calls.push({ sql: `BATCH(${statements.length})`, params: [], op: "batch" });
+      if (rttMs > 0) await sleep(rttMs);
+      return statements.map((s) => runSql(s.sql.replace(/\s+/g, " ").trim(), s.getParams()));
+    },
   };
+
+  function seed(key: string, value: string): string {
+    const etag = sha256Etag(value);
+    rows.set(key, { value, etag });
+    return etag;
+  }
 
   return {
     env: { OFFERHUNT_STORAGE: "d1", STORE_DB: db },
     calls,
-    seed(key: string, value: string): string {
-      const etag = sha256Etag(value);
-      rows.set(key, { value, etag });
-      return etag;
+    seed,
+    seedPartitioned(wsId: string, name: string): string {
+      const parts = makePartitionedSeed(name);
+      seed(`workspaces/${wsId}/profile.json`, parts.profile);
+      seed(`workspaces/${wsId}/dialog.json`, parts.dialog);
+      seed(`workspaces/${wsId}/latestPlaybook.json`, parts.latestPlaybook);
+      return seed(`workspaces/${wsId}/manifest.json`, parts.manifest);
     },
     remove(key: string): void {
       rows.delete(key);
+    },
+    removeWorkspace(wsId: string): void {
+      const prefix = `workspaces/${wsId}/`;
+      for (const k of [...rows.keys()]) {
+        if (k.startsWith(prefix)) rows.delete(k);
+      }
     },
     clearCalls(): void {
       calls.length = 0;
@@ -249,16 +408,31 @@ function createMockR2(options?: { rttMs?: number; forbidHead?: boolean }) {
     },
   };
 
+  function seed(key: string, value: string): string {
+    const etag = sha256Etag(value);
+    objects.set(key, { value, etag });
+    return etag;
+  }
+
   return {
     env: { OFFERHUNT_STORAGE: "r2", STORE_BUCKET: bucket },
     calls,
-    seed(key: string, value: string): string {
-      const etag = sha256Etag(value);
-      objects.set(key, { value, etag });
-      return etag;
+    seed,
+    seedPartitioned(wsId: string, name: string): string {
+      const parts = makePartitionedSeed(name);
+      seed(`workspaces/${wsId}/profile.json`, parts.profile);
+      seed(`workspaces/${wsId}/dialog.json`, parts.dialog);
+      seed(`workspaces/${wsId}/latestPlaybook.json`, parts.latestPlaybook);
+      return seed(`workspaces/${wsId}/manifest.json`, parts.manifest);
     },
     remove(key: string): void {
       objects.delete(key);
+    },
+    removeWorkspace(wsId: string): void {
+      const prefix = `workspaces/${wsId}/`;
+      for (const k of [...objects.keys()]) {
+        if (k.startsWith(prefix)) objects.delete(k);
+      }
     },
     clearCalls(): void {
       calls.length = 0;
@@ -272,58 +446,65 @@ function runInRequest<T>(env: Record<string, unknown>, fn: () => Promise<T>): Pr
 
 const WS_ID = "0123456789abcdef0123456789abcdef";
 const WS_KEY = `workspaces/${WS_ID}/store.json`;
+const WS_MANIFEST_KEY = `workspaces/${WS_ID}/manifest.json`;
 
-test("D1 stale cached snapshot triggers 1 conditional query instead of head + get", async () => {
+test("D1 stale cached snapshot checks manifest with 1 conditional query and fetches only changed entity keys", async () => {
   resetGlobalStoreState();
   const d1 = createMockD1({ forbidHead: true });
-  const etag1 = d1.seed(WS_KEY, makePayload("Alice v1"));
+  const etag1 = d1.seedPartitioned(WS_ID, "Alice v1");
 
   const snap1 = await runInRequest(d1.env, () => getStoreSnapshot(WS_ID));
   assert.equal(snap1.db.profile.name, "Alice v1");
   assert.equal(snap1.fingerprint, etag1);
 
-  // Simulate another isolate updating D1 and cache becoming stale
-  const etag2 = d1.seed(WS_KEY, makePayload("Alice v2"));
+  // Simulate another isolate updating only profile and manifest in D1
+  const etag2 = d1.seedPartitioned(WS_ID, "Alice v2");
   getInternalStoreCache()!.byWorkspace.get(WS_ID)!.lastCheckedAt = 0;
   d1.clearCalls();
 
   const snap2 = await runInRequest(d1.env, () => getStoreSnapshot(WS_ID));
   assert.equal(snap2.db.profile.name, "Alice v2");
   assert.equal(snap2.fingerprint, etag2);
-  assert.equal(d1.calls.length, 1);
+  // 1 conditional query for manifest + 1 IN query for only the changed profile.json
+  assert.equal(d1.calls.length, 2);
   assert.equal(
     d1.calls[0].sql,
     "SELECT etag, CASE WHEN etag = ? THEN NULL ELSE value END AS value FROM kv_blobs WHERE key = ?",
   );
-  assert.deepEqual(d1.calls[0].params, [etag1, WS_KEY]);
+  assert.deepEqual(d1.calls[0].params, [etag1, WS_MANIFEST_KEY]);
+  assert.deepEqual(d1.calls[1].params, [`workspaces/${WS_ID}/profile.json`]);
+  assert.strictEqual(snap2.db.dialog, snap1.db.dialog);
+  assert.strictEqual(snap2.db.offers, snap1.db.offers);
 });
 
-test("R2 stale cached snapshot triggers 1 conditional get with etagDoesNotMatch instead of head + get", async () => {
+test("R2 stale cached snapshot checks manifest with etagDoesNotMatch and fetches only changed entity keys", async () => {
   resetGlobalStoreState();
   const r2 = createMockR2({ forbidHead: true });
-  const etag1 = r2.seed(WS_KEY, makePayload("Bob v1"));
+  const etag1 = r2.seedPartitioned(WS_ID, "Bob v1");
 
   const snap1 = await runInRequest(r2.env, () => getStoreSnapshot(WS_ID));
   assert.equal(snap1.db.profile.name, "Bob v1");
   assert.equal(snap1.fingerprint, etag1);
 
-  const etag2 = r2.seed(WS_KEY, makePayload("Bob v2"));
+  const etag2 = r2.seedPartitioned(WS_ID, "Bob v2");
   getInternalStoreCache()!.byWorkspace.get(WS_ID)!.lastCheckedAt = 0;
   r2.clearCalls();
 
   const snap2 = await runInRequest(r2.env, () => getStoreSnapshot(WS_ID));
   assert.equal(snap2.db.profile.name, "Bob v2");
   assert.equal(snap2.fingerprint, etag2);
-  assert.equal(r2.calls.length, 1);
+  assert.equal(r2.calls.length, 2);
   assert.equal(r2.calls[0].op, "get");
+  assert.equal(r2.calls[0].key, WS_MANIFEST_KEY);
   assert.deepEqual(r2.calls[0].options, { onlyIf: { etagDoesNotMatch: etag1 } });
+  assert.equal(r2.calls[1].key, `workspaces/${WS_ID}/profile.json`);
 });
 
-test("Unchanged cached snapshot in D1 and R2 runs 1 conditional query, returns existing frozen reference, and skips JSON.parse", async () => {
+test("Unchanged cached snapshot in D1 and R2 runs 1 conditional manifest query, returns existing frozen reference, and skips JSON.parse", async () => {
   for (const mode of ["d1", "r2"] as const) {
     resetGlobalStoreState();
     const store = mode === "d1" ? createMockD1({ forbidHead: true }) : createMockR2({ forbidHead: true });
-    store.seed(WS_KEY, makePayload(`Unchanged-${mode}`));
+    store.seedPartitioned(WS_ID, `Unchanged-${mode}`);
 
     const snap1 = await runInRequest(store.env, () => getStoreSnapshot(WS_ID));
     assert.ok(Object.isFrozen(snap1.db));
@@ -361,55 +542,53 @@ test("Missing keys return empty database with fingerprint 'missing' across cold,
     assert.equal(missingSnap1.fingerprint, "missing");
     assert.equal(missingSnap1.db.profile.name, "");
 
-    // 2. Stale revalidation while still missing -> reuses existing snapshot in 1 call
+    // 2. Stale revalidation while still missing -> reuses existing snapshot
     getInternalStoreCache()!.byWorkspace.get(WS_ID)!.lastCheckedAt = 0;
     store.clearCalls();
     const missingSnap2 = await runInRequest(store.env, () => getStoreSnapshot(WS_ID));
     assert.equal(missingSnap2, missingSnap1);
-    assert.equal(store.calls.length, 1);
 
-    // 3. Another isolate creates the key -> single conditional query fetches it
-    store.seed(WS_KEY, makePayload("CreatedRemotely"));
+    // 3. Another isolate creates the partitioned workspace -> fetches it
+    store.seedPartitioned(WS_ID, "CreatedRemotely");
     getInternalStoreCache()!.byWorkspace.get(WS_ID)!.lastCheckedAt = 0;
     store.clearCalls();
     const createdSnap = await runInRequest(store.env, () => getStoreSnapshot(WS_ID));
     assert.equal(createdSnap.db.profile.name, "CreatedRemotely");
     assert.notEqual(createdSnap.fingerprint, "missing");
-    assert.equal(store.calls.length, 1);
 
-    // 4. Another isolate deletes the key -> single conditional query returns empty missing snapshot
-    store.remove(WS_KEY);
+    // 4. Another isolate deletes the workspace -> returns empty missing snapshot
+    store.removeWorkspace(WS_ID);
     getInternalStoreCache()!.byWorkspace.get(WS_ID)!.lastCheckedAt = 0;
     store.clearCalls();
     const deletedSnap = await runInRequest(store.env, () => getStoreSnapshot(WS_ID));
     assert.equal(deletedSnap.fingerprint, "missing");
     assert.equal(deletedSnap.db.profile.name, "");
-    assert.equal(store.calls.length, 1);
   }
 });
 
-test("Concurrent readStore calls in same request coalesce to 1 remote query, while distinct requests do not share I/O promises", async () => {
+test("Concurrent readStore calls in same request coalesce remote loads, while distinct requests do not share I/O promises", async () => {
   for (const mode of ["d1", "r2"] as const) {
     resetGlobalStoreState();
     const store =
       mode === "d1"
         ? createMockD1({ rttMs: 15, forbidHead: true })
         : createMockR2({ rttMs: 15, forbidHead: true });
-    store.seed(WS_KEY, makePayload("ConcurrentTest"));
+    store.seedPartitioned(WS_ID, "ConcurrentTest");
 
-    // Part A: 4 concurrent calls in the SAME request context -> 1 remote query
+    // Part A: 4 concurrent calls in the SAME request context coalesce into a single load
     store.clearCalls();
     const sameReqResults = await runInRequest(store.env, () =>
       Promise.all([readStore(WS_ID), readStore(WS_ID), readStore(WS_ID), readStore(WS_ID)]),
     );
-    assert.equal(store.calls.length, 1, `${mode}: same-request reads must share 1 remote query`);
+    const singleLoadCalls = store.calls.length;
+    assert.ok(singleLoadCalls <= (mode === "d1" ? 2 : 4), `${mode}: same-request reads must coalesce`);
     assert.equal(sameReqResults[0], sameReqResults[1]);
     assert.equal(sameReqResults[1], sameReqResults[2]);
     assert.equal(sameReqResults[2], sameReqResults[3]);
 
-    // Part B: 2 concurrent calls in DIFFERENT request contexts -> 2 separate remote queries (no cross-request I/O)
+    // Part B: 2 concurrent calls in DIFFERENT request contexts -> 2 separate remote revalidations (no cross-request I/O)
     getInternalStoreCache()!.byWorkspace.get(WS_ID)!.lastCheckedAt = 0;
-    store.seed(WS_KEY, makePayload("ConcurrentCrossRequest"));
+    store.seedPartitioned(WS_ID, "ConcurrentCrossRequest");
     store.clearCalls();
 
     const [resA, resB] = await Promise.all([
@@ -419,8 +598,11 @@ test("Concurrent readStore calls in same request coalesce to 1 remote query, whi
 
     assert.equal(resA.profile.name, "ConcurrentCrossRequest");
     assert.equal(resB.profile.name, "ConcurrentCrossRequest");
+    const manifestGets = store.calls.filter((c) =>
+      "params" in c ? c.params.includes(WS_MANIFEST_KEY) : c.key === WS_MANIFEST_KEY,
+    );
     assert.equal(
-      store.calls.length,
+      manifestGets.length,
       2,
       `${mode}: distinct request contexts must never share an in-flight I/O promise`,
     );

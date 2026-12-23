@@ -17,7 +17,7 @@ import {
   X,
 } from "lucide-react";
 import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
-import { FormField } from "@/components/ui/FormField";
+import { AccessibleInput, AccessibleTextarea, FormField } from "@/components/ui/FormField";
 import { useAnnounce } from "@/components/ui/LiveAnnouncer";
 import { resolveMaterialImageUrl } from "@/lib/avatar-placeholder";
 import { buildMaterialsFormData } from "@/lib/client/extract-material";
@@ -73,6 +73,7 @@ export function MaterialVaultPanel({
   onStoreUpdated,
 }: MaterialVaultPanelProps) {
   const inputRef = useRef<HTMLInputElement>(null);
+  const uploadDropzoneRef = useRef<HTMLDivElement | null>(null);
   const [uploading, setUploading] = useState(false);
   const [dragging, setDragging] = useState(false);
   const [addingNote, setAddingNote] = useState(false);
@@ -263,6 +264,7 @@ export function MaterialVaultPanel({
 
       {/* Expressive M3 Drag-and-Drop Surface */}
       <div
+        ref={uploadDropzoneRef}
         role="button"
         tabIndex={0}
         onDragOver={(e) => {
@@ -297,9 +299,13 @@ export function MaterialVaultPanel({
           }`}
         >
           {uploading ? (
-            <md-circular-progress indeterminate style={{ width: "20px", height: "20px" }} />
+            <md-circular-progress
+              indeterminate
+              aria-hidden="true"
+              style={{ width: "20px", height: "20px" }}
+            />
           ) : (
-            <CloudUpload className="size-5" />
+            <CloudUpload aria-hidden="true" className="size-5" />
           )}
         </div>
         <div className="relative z-10 space-y-0.5">
@@ -321,25 +327,25 @@ export function MaterialVaultPanel({
           </div>
           <FormField label="笔记标题">
             {(controlProps) => (
-              <input
+              <AccessibleInput
                 {...controlProps}
                 type="text"
                 value={noteTitle}
                 onChange={(e) => setNoteTitle(e.target.value)}
                 placeholder="如实习复盘…"
-                className="w-full rounded-[14px] border border-[var(--md-sys-color-outline-variant)] bg-[var(--md-sys-color-surface-container-lowest)] px-3.5 py-2 text-xs text-[var(--md-sys-color-on-surface)] placeholder:text-[var(--md-sys-color-on-surface-variant)]/60 focus:border-[var(--md-sys-color-primary)]"
+                className="w-full rounded-[14px] bg-[var(--md-sys-color-surface-container-lowest)] px-3.5 py-2 text-xs text-[var(--md-sys-color-on-surface)]"
               />
             )}
           </FormField>
           <FormField label="笔记内容">
             {(controlProps) => (
-              <textarea
+              <AccessibleTextarea
                 {...controlProps}
                 value={noteText}
                 onChange={(e) => setNoteText(e.target.value)}
                 rows={4}
                 placeholder="粘贴项目记录、代码链接或成绩数据…"
-                className="w-full resize-none rounded-[14px] border border-[var(--md-sys-color-outline-variant)] bg-[var(--md-sys-color-surface-container-lowest)] p-3 text-xs leading-relaxed text-[var(--md-sys-color-on-surface)] placeholder:text-[var(--md-sys-color-on-surface-variant)]/60 focus:border-[var(--md-sys-color-primary)]"
+                className="w-full resize-none rounded-[14px] bg-[var(--md-sys-color-surface-container-lowest)] p-3 text-xs leading-relaxed text-[var(--md-sys-color-on-surface)]"
               />
             )}
           </FormField>
@@ -381,9 +387,12 @@ export function MaterialVaultPanel({
           <ul className="space-y-2">
             {materials.map((m) => {
               const resolvedImageUrl =
-                m.format === "image" ? resolveMaterialImageUrl(m.dataUrl, avatarUrl) : undefined;
+                m.format === "image"
+                  ? (m.imageUrl ?? resolveMaterialImageUrl(m.dataUrl, avatarUrl))
+                  : undefined;
               const isCurrentAvatar = Boolean(
-                avatarUrl && resolvedImageUrl && avatarUrl === resolvedImageUrl,
+                avatarUrl &&
+                  (m.isAvatar || (resolvedImageUrl && avatarUrl === resolvedImageUrl)),
               );
               return (
               <li
@@ -405,6 +414,7 @@ export function MaterialVaultPanel({
                     <img
                       src={resolvedImageUrl}
                       alt={m.name}
+                      loading="lazy"
                       className="h-8 w-8 shrink-0 rounded-lg border border-[var(--md-sys-color-outline-variant)] object-cover"
                     />
                   ) : (
@@ -486,6 +496,7 @@ export function MaterialVaultPanel({
         title="从素材库删除这份素材？"
         description="删除后将不再参与后续的简历点评和生成。"
         confirmLabel="删除"
+        fallbackFocusRef={uploadDropzoneRef}
         onCancel={() => setPendingDeleteId(null)}
         onConfirm={() => {
           if (pendingDeleteId) void confirmDeleteMaterial(pendingDeleteId);

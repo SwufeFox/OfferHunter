@@ -21,6 +21,7 @@ export function applyMaterialDynamicSeed(seedHex = "#1A73E8") {
     const inputBorderFocusColor = hexFromArgb(theme.palettes.primary.tone(40));
     rootStyle.setProperty("--app-color-text-muted", mutedColor);
     rootStyle.setProperty("--app-color-icon-muted", mutedColor);
+    rootStyle.setProperty("--app-color-placeholder", mutedColor);
     rootStyle.setProperty("--app-color-input-border", inputBorderColor);
     rootStyle.setProperty("--app-color-input-border-focus", inputBorderFocusColor);
   } catch {

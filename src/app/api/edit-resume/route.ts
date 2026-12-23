@@ -1,11 +1,18 @@
 import { NextResponse } from "next/server";
+import {
+  combineAbortSignal,
+  createRouteAbortController,
+  getLlmStreamTimeoutMs,
+  isTimeoutError,
+} from "@/lib/abort-signal";
 import { AGENT_SKILLS } from "@/lib/agents/skills";
 import { buildLlmHeaders, forkOpenAIMessages } from "@/lib/llm-session";
 import { indexResumeSources, materialLimits } from "@/lib/resume-evidence";
 import { buildResumeDocumentHtml } from "@/lib/resume-html";
 import { guardApiRequest } from "@/lib/security/access";
+import { acquireRunSlot, buildRunSlotBusyResponse } from "@/lib/security/rate-limit";
 import { recordBetaTokenUsage, type LlmUsagePayload } from "@/lib/security/beta-budget";
-import { projectClientResume, readStore, updateStore } from "@/lib/storage/db";
+import { projectClientOffer, projectClientResume, readStore, updateStore } from "@/lib/storage/db";
 
 export const runtime = "nodejs";
 export const maxDuration = 90;
@@ -60,6 +67,11 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: "服务端未配置模型密钥。" }, { status: 500 });
   }
 
+  const releaseRunSlot = acquireRunSlot(wid);
+  if (!releaseRunSlot) {
+    return buildRunSlotBusyResponse(access.workspaceCookie);
+  }
+
   const baseMd = (body.currentMarkdown ?? rec.markdown).trim();
   const childPrompt = [
     AI_EDIT_SYSTEM_TASK,
@@ -68,8 +80,13 @@ export async function POST(req: Request) {
     `当前简历 Markdown：\n${baseMd}`,
   ].join("\n\n");
 
+  const routeAbort = createRouteAbortController(req.signal);
   const encoder = new TextEncoder();
   const stream = new ReadableStream<Uint8Array>({
+    cancel() {
+      routeAbort.abort();
+      releaseRunSlot();
+    },
     async start(controller) {
       const send = (event: string, data: unknown) => {
         try {
@@ -82,7 +99,7 @@ export async function POST(req: Request) {
       try {
         const upstream = await fetch(`${baseUrl}/chat/completions`, {
           method: "POST",
-          signal: req.signal,
+          signal: combineAbortSignal(getLlmStreamTimeoutMs(), routeAbort.signal),
           headers: buildLlmHeaders(apiKey, wid),
           body: JSON.stringify({
             model: modelId,
@@ -133,6 +150,8 @@ export async function POST(req: Request) {
           }
         }
 
+        if (routeAbort.signal.aborted) return;
+
         const nextMd = cleanResumeMarkdown(fullText);
         if (!nextMd || nextMd.length < 60) {
           send("error", { error: "模型未返回有效简历正文，请重试。" });
@@ -180,7 +199,9 @@ export async function POST(req: Request) {
                 patch: {
                   action: "edit_resume",
                   resume: projectClientResume(editedRec),
-                  ...(linkedOffer ? { linkedOffer } : {}),
+                  ...(linkedOffer
+                    ? { linkedOffer: projectClientOffer(linkedOffer, { includeBody: true }) }
+                    : {}),
                   preferences: updated.profile.preferences ?? [],
                 },
                 updatedAt: updated.profile.updatedAt,
@@ -189,9 +210,17 @@ export async function POST(req: Request) {
           markdown: nextMd,
         });
       } catch (err) {
-        const message = err instanceof Error ? err.message : "AI 精修中断，请重试。";
-        send("error", { error: message });
+        if (!routeAbort.signal.aborted && !req.signal.aborted) {
+          const message = isTimeoutError(err)
+            ? "模型响应超时，请稍后重试。"
+            : err instanceof Error
+              ? err.message
+              : "AI 精修中断，请重试。";
+          send("error", { error: message });
+        }
       } finally {
+        routeAbort.cleanup();
+        releaseRunSlot();
         try {
           controller.close();
         } catch {

@@ -1,7 +1,8 @@
 "use client";
 
-import { useEffect, useId, useRef, useState } from "react";
+import { memo, type RefObject, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { MaterialVaultPanel } from "@/components/app/MaterialVaultPanel";
+import { ElapsedTimer } from "@/components/ui/ElapsedTimer";
 import { useAnnounce } from "@/components/ui/LiveAnnouncer";
 import { StepStatusIndicator } from "@/components/ui/StepStatusIndicator";
 import { Tab, TabList, TabPanel, Tabs } from "@/components/ui/Tabs";
@@ -17,7 +18,8 @@ import {
   Loader2,
 } from "lucide-react";
 import { buildMaterialsFormData } from "@/lib/client/extract-material";
-import { streamPostSse } from "@/lib/sse";
+import { useAbortableStreams } from "@/lib/client/use-abortable-streams";
+import { isAbortError, streamPostSse } from "@/lib/sse";
 import type { ClientOfferHuntDatabase, MentorMessage, ProfileExperience } from "@/lib/storage/db";
 import {
   applyStoreMutation,
@@ -108,6 +110,7 @@ interface ProfileMentorViewProps {
   store: ClientOfferHuntDatabase;
   onStoreUpdated: StoreUpdater;
   onGoToBuilder: () => void;
+  resetSignal?: number;
   externalTopic?: MentorExternalTopic | null;
   onExternalTopicConsumed?: () => void;
   onReturnToOffer?: (offerId: string, autoRetailor: boolean) => void;
@@ -121,7 +124,7 @@ function cleanDisplayText(raw: string): string {
   }
 }
 
-function cleanContactText(raw: string, hasLinks: boolean): string {
+export function cleanContactText(raw: string, hasLinks: boolean): string {
   let text = cleanDisplayText(raw)
     .replace(/[（(][^）)]*(公开可访问|HTTP\s*\d+|HR可核验|可核验)[^）)]*[）)]/gi, "")
     .replace(/(均?公开可访问|HTTP\s*200|HR可核验)/gi, "")
@@ -138,7 +141,7 @@ function cleanContactText(raw: string, hasLinks: boolean): string {
   return text;
 }
 
-function formatLinkChip(link: { label: string; url: string; reachable?: boolean }) {
+export function formatLinkChip(link: { label: string; url: string; reachable?: boolean }) {
   const normalizedUrl = /^https?:\/\//i.test(link.url) ? link.url : `https://${link.url}`;
   let hostname = "";
   let shortPath = "";
@@ -319,10 +322,212 @@ function Review({
   );
 }
 
-export function ProfileMentorView({
+interface MentorChatComposerProps {
+  inputRef: RefObject<HTMLTextAreaElement | null>;
+  quickFileRef: RefObject<HTMLInputElement | null>;
+  answeringQuestion: string | null;
+  onClearAnsweringQuestion: () => void;
+  hasRecentChat: boolean;
+  running: boolean;
+  busy: boolean;
+  hasExperiences: boolean;
+  tone: MentorTone;
+  onToneChange: (tone: MentorTone) => void;
+  onGoToBuilder: () => void;
+  onUploadFiles: (files: FileList) => void;
+  onSubmitMessage: (text: string) => void;
+}
+
+const MentorChatComposer = memo(function MentorChatComposer({
+  inputRef,
+  quickFileRef,
+  answeringQuestion,
+  onClearAnsweringQuestion,
+  hasRecentChat,
+  running,
+  busy,
+  hasExperiences,
+  tone,
+  onToneChange,
+  onGoToBuilder,
+  onUploadFiles,
+  onSubmitMessage,
+}: MentorChatComposerProps) {
+  const [message, setMessage] = useState("");
+  const [tonePopoverOpen, setTonePopoverOpen] = useState(false);
+  const tonePopoverRef = useRef<HTMLDivElement>(null);
+  const toneTriggerRef = useRef<HTMLButtonElement>(null);
+  const tonePopoverId = useId();
+
+  useEffect(() => {
+    if (!tonePopoverOpen) return;
+    function handleOutsideClick(e: MouseEvent) {
+      if (tonePopoverRef.current && !tonePopoverRef.current.contains(e.target as Node)) {
+        setTonePopoverOpen(false);
+      }
+    }
+    function handleKeyDown(e: KeyboardEvent) {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        setTonePopoverOpen(false);
+        toneTriggerRef.current?.focus();
+      }
+    }
+    window.addEventListener("mousedown", handleOutsideClick);
+    window.addEventListener("keydown", handleKeyDown);
+    return () => {
+      window.removeEventListener("mousedown", handleOutsideClick);
+      window.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [tonePopoverOpen]);
+
+  return (
+    <div className="short-vh-composer shrink-0 px-3 pb-2.5 pt-2 sm:px-8 sm:pb-6">
+      <div className="gemini-spark-box mx-auto max-w-[44rem]" data-active={busy}>
+        <form
+          className="rounded-[23px] bg-white px-4 pb-2.5 pt-3"
+          onSubmit={(e) => {
+            e.preventDefault();
+            const trimmed = message.trim();
+            if (busy || !trimmed) return;
+            setMessage("");
+            onSubmitMessage(trimmed);
+          }}
+        >
+          {answeringQuestion && (
+            <div className="mb-2 flex items-start gap-2 rounded-xl bg-[var(--md-sys-color-surface-container-low)] px-3 py-2 text-xs leading-relaxed">
+              <span
+                tabIndex={0}
+                role="region"
+                aria-label="正在回复的问题"
+                className="max-h-16 flex-1 overflow-auto rounded-md focus-visible:-outline-offset-2"
+              >
+                {answeringQuestion}
+              </span>
+              <button
+                type="button"
+                onClick={onClearAnsweringQuestion}
+                className="compact-target-tight shrink-0 rounded-md px-1 text-[var(--md-sys-color-primary)] hover:underline"
+              >
+                取消
+              </button>
+            </div>
+          )}
+          <textarea
+            ref={inputRef}
+            name="experience"
+            aria-label="和 AI 对话补全档案"
+            rows={1}
+            value={message}
+            disabled={running}
+            placeholder={
+              answeringQuestion
+                ? "直接回答，想到什么说什么…"
+                : !hasRecentChat
+                  ? "说说你做过什么，或拖入简历 / 粘贴截图…"
+                  : "继续补充，或 Ctrl+V 粘贴截图 / 拖入文件…"
+            }
+            onChange={(e) => setMessage(e.target.value)}
+            onKeyDown={(e) => {
+              if (
+                e.key === "Enter" &&
+                !e.shiftKey &&
+                !e.nativeEvent.isComposing &&
+                e.keyCode !== 229
+              ) {
+                e.preventDefault();
+                if (message.trim()) e.currentTarget.form?.requestSubmit();
+              }
+            }}
+            className="block max-h-[20dvh] min-h-9 w-full resize-none bg-transparent px-1 py-0.5 text-base leading-relaxed [field-sizing:content] sm:text-sm"
+          />
+          <div className="mt-2 flex items-center gap-1 sm:gap-2">
+            <input
+              ref={quickFileRef}
+              type="file"
+              multiple
+              accept=".pdf,.docx,.png,.jpg,.jpeg,.webp,.gif,.md,.markdown,.txt,.rtf,.csv,.tsv,.json,.yaml,.yml,.tex,.html,.htm,.xml,.rst,.org,.log,.adoc,image/*"
+              className="hidden"
+              onChange={(e) => e.target.files && onUploadFiles(e.target.files)}
+            />
+            <button
+              type="button"
+              aria-label="上传素材"
+              title="上传简历或项目素材"
+              disabled={busy}
+              onClick={() => quickFileRef.current?.click()}
+              className="inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-1.5 text-xs font-medium text-[var(--md-sys-color-on-surface-variant)] transition-colors hover:bg-[var(--md-sys-color-surface-container-low)] hover:text-[var(--md-sys-color-on-surface)] disabled:opacity-50 sm:gap-1.5 sm:px-2.5"
+            >
+              <Paperclip size={15} aria-hidden />
+              <span>上传<span className="hidden sm:inline">素材</span></span>
+            </button>
+            {hasExperiences && !busy && (
+              <button
+                type="button"
+                onClick={onGoToBuilder}
+                className="shrink-0 rounded-full px-2 py-1.5 text-xs font-medium text-[var(--md-sys-color-primary)] transition-colors hover:bg-[var(--md-sys-color-primary-container)]/50 sm:px-2.5"
+              >
+                去写简历
+              </button>
+            )}
+            <div ref={tonePopoverRef} className="relative ml-auto">
+              <button
+                ref={toneTriggerRef}
+                type="button"
+                disabled={busy}
+                aria-expanded={tonePopoverOpen}
+                aria-controls={tonePopoverId}
+                onClick={() => setTonePopoverOpen((v) => !v)}
+                className="inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-1.5 text-xs font-medium text-[var(--md-sys-color-on-surface-variant)] transition-colors hover:bg-[var(--md-sys-color-surface-container-low)] hover:text-[var(--md-sys-color-on-surface)] disabled:opacity-50 sm:px-2.5"
+              >
+                <span aria-hidden>
+                  {MENTOR_TONES.find((t) => t.id === tone)?.emoji}
+                </span>
+                <span>{MENTOR_TONES.find((t) => t.id === tone)?.label}</span>
+                <ChevronDown
+                  size={13}
+                  aria-hidden
+                  className={`transition-transform ${tonePopoverOpen ? "rotate-180" : ""}`}
+                />
+              </button>
+              {tonePopoverOpen && (
+                <div
+                  id={tonePopoverId}
+                  className="absolute bottom-full right-0 z-30 mb-2.5 w-[min(17.5rem,calc(100vw-2rem))] rounded-2xl border border-[var(--md-sys-color-outline-variant)]/80 bg-white p-4 shadow-xl sm:w-64 sm:p-3.5"
+                >
+                  <TactileStepSlider
+                    label="面试官风格"
+                    options={MENTOR_TONES}
+                    value={tone}
+                    disabled={busy}
+                    onChange={onToneChange}
+                    compact
+                  />
+                </div>
+              )}
+            </div>
+            <button
+              type="submit"
+              aria-label="发送"
+              title="发送，Shift + Enter 换行"
+              disabled={busy || !message.trim()}
+              className="rounded-full bg-[var(--md-sys-color-primary)] p-2 text-white transition-all hover:opacity-90 disabled:bg-[var(--md-sys-color-surface-container)] disabled:text-[var(--md-sys-color-on-surface-variant)]"
+            >
+              <ArrowUp size={17} aria-hidden />
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>
+  );
+});
+
+export const ProfileMentorView = memo(function ProfileMentorView({
   store,
   onStoreUpdated,
   onGoToBuilder,
+  resetSignal,
   externalTopic,
   onExternalTopicConsumed,
   onReturnToOffer,
@@ -332,12 +537,9 @@ export function ProfileMentorView({
   const [uploading, setUploading] = useState(false);
   const [draggingOver, setDraggingOver] = useState(false);
   const dragDepthRef = useRef(0);
-  const [message, setMessage] = useState("");
   const [tone, setTone] = useState<MentorTone>(() =>
     store.dialog.length === 0 && store.profile.experiences.length === 0 ? "mild" : "sharp",
   );
-  const [tonePopoverOpen, setTonePopoverOpen] = useState(false);
-  const tonePopoverRef = useRef<HTMLDivElement>(null);
   const touchStartRef = useRef<{ x: number; y: number; t: number; ignored: boolean } | null>(null);
   const openingQuestionTrackedRef = useRef(false);
   const conversationStartedRef = useRef(false);
@@ -374,7 +576,6 @@ export function ProfileMentorView({
       onStoreUpdated((prev) => applyStoreMutation(prev, result));
     }
   }
-  const [elapsedSec, setElapsedSec] = useState(0);
   const [pendingUserText, setPendingUserText] = useState<string | null>(null);
   const [traceSteps, setTraceSteps] = useState<ProgressStepEvent[]>([]);
   const [error, setError] = useState<string | null>(null);
@@ -395,46 +596,21 @@ export function ProfileMentorView({
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const quickFileRef = useRef<HTMLInputElement>(null);
   const conversation = useRef<HTMLDivElement>(null);
-  const abortRef = useRef<AbortController | null>(null);
-  const toneTriggerRef = useRef<HTMLButtonElement>(null);
-  const tonePopoverId = useId();
+  const streams = useAbortableStreams(resetSignal);
 
   const { profile, materials, dialog } = store;
-  const enabledMatCount = materials.filter((m) => m.enabled).length;
-  const tidyContact = profile.contact ? cleanContactText(profile.contact, profile.links.length > 0) : "";
-  const linkChips = profile.links.filter((l) => l.url?.trim()).map(formatLinkChip);
-
-  useEffect(() => {
-    if (!tonePopoverOpen) return;
-    function handleOutsideClick(e: MouseEvent) {
-      if (tonePopoverRef.current && !tonePopoverRef.current.contains(e.target as Node)) {
-        setTonePopoverOpen(false);
-      }
-    }
-    function handleKeyDown(e: KeyboardEvent) {
-      if (e.key === "Escape") {
-        e.preventDefault();
-        e.stopPropagation();
-        setTonePopoverOpen(false);
-        toneTriggerRef.current?.focus();
-      }
-    }
-    window.addEventListener("mousedown", handleOutsideClick);
-    window.addEventListener("keydown", handleKeyDown);
-    return () => {
-      window.removeEventListener("mousedown", handleOutsideClick);
-      window.removeEventListener("keydown", handleKeyDown);
-    };
-  }, [tonePopoverOpen]);
-
-  useEffect(() => {
-    if (!running) {
-      setElapsedSec(0);
-      return;
-    }
-    const timer = setInterval(() => setElapsedSec((s) => s + 1), 1000);
-    return () => clearInterval(timer);
-  }, [running]);
+  const enabledMatCount = useMemo(
+    () => materials.filter((m) => m.enabled).length,
+    [materials],
+  );
+  const tidyContact = useMemo(
+    () => (profile.contact ? cleanContactText(profile.contact, profile.links.length > 0) : ""),
+    [profile.contact, profile.links.length],
+  );
+  const linkChips = useMemo(
+    () => profile.links.filter((l) => l.url?.trim()).map(formatLinkChip),
+    [profile.links],
+  );
 
   const lastMessage = dialog.at(-1);
   useEffect(() => {
@@ -531,8 +707,7 @@ export function ProfileMentorView({
   quickUploadRef.current = quickUploadFiles;
 
   function stopMentor() {
-    abortRef.current?.abort();
-    abortRef.current = null;
+    streams.abort("mentor");
     trackEvent("mentor_aborted");
   }
 
@@ -560,9 +735,9 @@ export function ProfileMentorView({
     requestAnimationFrame(() => inputRef.current?.focus());
   }
 
-  async function runMentor(opts?: { customMessage?: string }) {
-    const text = (opts?.customMessage ?? message).trim();
+  async function runMentor(opts?: { customMessage?: string; typedMessage?: string }) {
     const isTypedReply = opts?.customMessage === undefined;
+    const text = (isTypedReply ? (opts?.typedMessage ?? "") : (opts?.customMessage ?? "")).trim();
     if (running || uploading || (!text && (isTypedReply || !enabledMatCount))) return;
 
     const isEmptyProfile = !profile.name && profile.experiences.length === 0;
@@ -585,15 +760,13 @@ export function ProfileMentorView({
       });
     }
 
-    const controller = new AbortController();
-    abortRef.current = controller;
+    const controller = streams.start("mentor");
     const activeQuestion = isTypedReply
       ? answeringQuestion ?? instantStarter?.assistantQuestion ?? null
       : null;
     if (text) {
       setPendingUserText(answeringQuestion ? `「${answeringQuestion}」\n${text}` : text);
       if (isTypedReply) {
-        setMessage("");
         setAnsweringQuestion(null);
       }
     } else {
@@ -615,9 +788,11 @@ export function ProfileMentorView({
         },
         {
           onTrace(ev) {
+            if (controller.signal.aborted) return;
             setTraceSteps((prev) => [...prev, ev as ProgressStepEvent]);
           },
           onResult(data) {
+            if (controller.signal.aborted) return;
             setPendingUserText(null);
             setActiveRelatedOffer(null);
             setInstantStarter(null);
@@ -625,24 +800,38 @@ export function ProfileMentorView({
             setLeftTab("profile");
           },
           onError(msg) {
+            if (controller.signal.aborted) return;
             setError(msg);
           },
         },
         controller.signal,
       );
     } catch (e) {
-      if (!(e instanceof DOMException && e.name === "AbortError")) {
+      if (!isAbortError(e)) {
         setError(e instanceof Error ? e.message : "请求失败");
       }
     } finally {
-      if (abortRef.current === controller) abortRef.current = null;
-      setPendingUserText(null);
-      setRunning(false);
+      if (streams.release("mentor", controller)) {
+        setPendingUserText(null);
+        setRunning(false);
+      }
     }
   }
 
   const runMentorRef = useRef(runMentor);
   runMentorRef.current = runMentor;
+
+  const handleClearAnsweringQuestion = useCallback(() => {
+    setAnsweringQuestion(null);
+  }, []);
+
+  const handleSubmitMessage = useCallback((text: string) => {
+    void runMentorRef.current({ typedMessage: text });
+  }, []);
+
+  const handleComposerUploadFiles = useCallback((files: FileList) => {
+    void quickUploadRef.current(files);
+  }, []);
 
   useEffect(() => {
     const prevCount = prevMaterialsCountRef.current;
@@ -678,6 +867,9 @@ export function ProfileMentorView({
       setLeftTab(next);
       setShowReview(false);
     }
+    if (typeof window !== "undefined" && window.matchMedia?.("(max-height: 520px)").matches) {
+      window.scrollTo({ top: 0, behavior: "instant" });
+    }
   }
   function selectMobileTab(idx: number) {
     if (idx <= 0) {
@@ -690,6 +882,8 @@ export function ProfileMentorView({
       setShowReview(false);
     }
   }
+
+  const reviewPanelClassName = `short-vh-flow ${showReview ? "flex" : "hidden"} relative min-h-0 min-w-0 flex-1 flex-col lg:flex lg:h-full`;
 
   return (
     <Tabs value={mobileTab} onValueChange={handleMobileTabChange}>
@@ -722,7 +916,7 @@ export function ProfileMentorView({
           selectMobileTab(mobileTabIndex - 1);
         }
       }}
-      className={`flex h-full min-h-0 flex-col overflow-hidden bg-white [overflow-wrap:anywhere] sm:rounded-[20px] ${
+      className={`short-vh-flow flex h-full min-h-0 flex-col overflow-hidden bg-white [overflow-wrap:anywhere] sm:rounded-[20px] ${
         isFirstVisitOnboarding ? "" : "lg:grid lg:grid-cols-[minmax(300px,29%)_1fr]"
       }`}
     >
@@ -746,11 +940,11 @@ export function ProfileMentorView({
           <TabPanel
             value={leftTab}
             controlledVisibility
-            className={`${showReview ? "hidden" : "flex"} min-h-0 flex-1 flex-col bg-[var(--md-sys-color-surface-container-low)] lg:flex lg:h-full`}
+            className={`short-vh-flow ${showReview ? "hidden" : "flex"} min-h-0 flex-1 flex-col bg-[var(--md-sys-color-surface-container-low)] lg:flex lg:h-full`}
           >
             <section
               aria-label="个人档案和素材"
-              className="flex min-h-0 flex-1 flex-col"
+              className="short-vh-flow flex min-h-0 flex-1 flex-col"
             >
               <Tabs value={leftTab} onValueChange={setLeftTab}>
                 <TabList
@@ -763,7 +957,7 @@ export function ProfileMentorView({
                     </Tab>
                   ))}
                 </TabList>
-                <div key={leftTab} className="flex-1 overflow-y-auto px-5 py-5 sm:px-7">
+                <div key={leftTab} className="short-vh-flow flex-1 overflow-y-auto px-5 py-5 sm:px-7">
                   <TabPanel value="materials">
                     <MaterialVaultPanel
                       materials={materials}
@@ -930,11 +1124,8 @@ export function ProfileMentorView({
           <TabPanel value={leftTab === "profile" ? "materials" : "profile"} />
         </>
       )}
-      <TabPanel
-        value="review"
-        controlledVisibility
-        className={`${showReview ? "flex" : "hidden"} relative min-h-0 min-w-0 flex-1 flex-col lg:flex lg:h-full`}
-      >
+      {(() => {
+        const reviewSection = (
       <section
         aria-label="简历点评"
         onDragEnter={(e) => {
@@ -960,7 +1151,7 @@ export function ProfileMentorView({
             void quickUploadFiles(e.dataTransfer.files);
           }
         }}
-        className="relative flex min-h-0 min-w-0 flex-1 flex-col"
+        className="short-vh-flow relative flex min-h-0 min-w-0 flex-1 flex-col"
       >
         {draggingOver && (
           <div className="pointer-events-none absolute inset-3 z-20 flex flex-col items-center justify-center gap-2 rounded-[22px] border-2 border-dashed border-[var(--md-sys-color-primary)] bg-[var(--md-sys-color-primary-container)]/85 text-[var(--md-sys-color-on-primary-container)] backdrop-blur-[2px]">
@@ -968,11 +1159,17 @@ export function ProfileMentorView({
             <p className="text-sm font-semibold">松手上传文件或截图</p>
           </div>
         )}
-        <header className="hidden shrink-0 items-center justify-between gap-2 px-5 py-2 sm:px-8 lg:flex lg:min-h-14">
+        <header className="sr-only shrink-0 items-center justify-between gap-2 lg:not-sr-only lg:flex lg:min-h-14 lg:px-8 lg:py-2">
           <h2 className="text-base font-semibold">建档对话</h2>
         </header>
-        <div ref={conversation} className="min-h-0 flex-1 overflow-y-auto px-5 sm:px-8">
-          <div className="mx-auto flex min-h-full max-w-[44rem] flex-col gap-5 py-5">
+        <div
+          ref={conversation}
+          tabIndex={0}
+          role="region"
+          aria-label="建档对话滚动区域"
+          className="short-vh-flow min-h-0 flex-1 overflow-y-auto px-5 focus-visible:-outline-offset-2 sm:px-8"
+        >
+          <div className="short-vh-flow-inner mx-auto flex min-h-full max-w-[44rem] flex-col gap-5 py-5">
             <div
               role="log"
               aria-live="polite"
@@ -1121,9 +1318,7 @@ export function ProfileMentorView({
                         className="size-3.5 shrink-0 animate-spin text-[var(--md-sys-color-primary)]"
                       />
                       <span className="truncate">{latestStep?.label || "正在思考…"}</span>
-                      <span className="shrink-0 font-mono text-[11px] tabular-nums text-[var(--md-sys-color-on-surface-variant)]">
-                        {elapsedSec}s
-                      </span>
+                      <ElapsedTimer className="shrink-0 font-mono text-[11px] tabular-nums text-[var(--md-sys-color-on-surface-variant)]" />
                     </span>
                     <button
                       type="button"
@@ -1156,136 +1351,36 @@ export function ProfileMentorView({
             )}
           </div>
         </div>
-        <div className="shrink-0 px-3 pb-2.5 pt-2 sm:px-8 sm:pb-6">
-          <div className="gemini-spark-box mx-auto max-w-[44rem]" data-active={busy}>
-            <form
-              className="rounded-[23px] bg-white px-4 pb-2.5 pt-3"
-              onSubmit={(e) => {
-                e.preventDefault();
-                void runMentor();
-              }}
-            >
-              {answeringQuestion && (
-                <div className="mb-2 flex items-start gap-2 rounded-xl bg-[var(--md-sys-color-surface-container-low)] px-3 py-2 text-xs leading-relaxed">
-                  <span className="max-h-16 flex-1 overflow-auto">{answeringQuestion}</span>
-                  <button
-                    type="button"
-                    onClick={() => setAnsweringQuestion(null)}
-                    className="compact-target-tight shrink-0 rounded-md px-1 text-[var(--md-sys-color-primary)] hover:underline"
-                  >
-                    取消
-                  </button>
-                </div>
-              )}
-              <textarea
-                ref={inputRef}
-                name="experience"
-                aria-label="和 AI 对话补全档案"
-                rows={1}
-                value={message}
-                disabled={running}
-                placeholder={
-                  answeringQuestion
-                    ? "直接回答，想到什么说什么…"
-                    : recentChat.length === 0
-                      ? "说说你做过什么，或拖入简历 / 粘贴截图…"
-                      : "继续补充，或 Ctrl+V 粘贴截图 / 拖入文件…"
-                }
-                onChange={(e) => setMessage(e.target.value)}
-                onKeyDown={(e) => {
-                  if (
-                    e.key === "Enter" &&
-                    !e.shiftKey &&
-                    !e.nativeEvent.isComposing &&
-                    e.keyCode !== 229
-                  ) {
-                    e.preventDefault();
-                    if (message.trim()) e.currentTarget.form?.requestSubmit();
-                  }
-                }}
-                className="block max-h-[20dvh] min-h-9 w-full resize-none bg-transparent px-1 py-0.5 text-base leading-relaxed [field-sizing:content] sm:text-sm"
-              />
-              <div className="mt-2 flex items-center gap-1 sm:gap-2">
-                <input
-                  ref={quickFileRef}
-                  type="file"
-                  multiple
-                  accept=".pdf,.docx,.png,.jpg,.jpeg,.webp,.gif,.md,.markdown,.txt,.rtf,.csv,.tsv,.json,.yaml,.yml,.tex,.html,.htm,.xml,.rst,.org,.log,.adoc,image/*"
-                  className="hidden"
-                  onChange={(e) => e.target.files && quickUploadFiles(e.target.files)}
-                />
-                <button
-                  type="button"
-                  aria-label="上传素材"
-                  title="上传简历或项目素材"
-                  disabled={busy}
-                  onClick={() => quickFileRef.current?.click()}
-                  className="inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-1.5 text-xs font-medium text-[var(--md-sys-color-on-surface-variant)] transition-colors hover:bg-[var(--md-sys-color-surface-container-low)] hover:text-[var(--md-sys-color-on-surface)] disabled:opacity-50 sm:gap-1.5 sm:px-2.5"
-                >
-                  <Paperclip size={15} aria-hidden />
-                  <span>上传<span className="hidden sm:inline">素材</span></span>
-                </button>
-                {profile.experiences.length > 0 && !busy && (
-                  <button
-                    type="button"
-                    onClick={onGoToBuilder}
-                    className="shrink-0 rounded-full px-2 py-1.5 text-xs font-medium text-[var(--md-sys-color-primary)] transition-colors hover:bg-[var(--md-sys-color-primary-container)]/50 sm:px-2.5"
-                  >
-                    去写简历
-                  </button>
-                )}
-                <div ref={tonePopoverRef} className="relative ml-auto">
-                  <button
-                    ref={toneTriggerRef}
-                    type="button"
-                    disabled={busy}
-                    aria-expanded={tonePopoverOpen}
-                    aria-controls={tonePopoverId}
-                    onClick={() => setTonePopoverOpen((v) => !v)}
-                    className="inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-1.5 text-xs font-medium text-[var(--md-sys-color-on-surface-variant)] transition-colors hover:bg-[var(--md-sys-color-surface-container-low)] hover:text-[var(--md-sys-color-on-surface)] disabled:opacity-50 sm:px-2.5"
-                  >
-                    <span aria-hidden>
-                      {MENTOR_TONES.find((t) => t.id === tone)?.emoji}
-                    </span>
-                    <span>{MENTOR_TONES.find((t) => t.id === tone)?.label}</span>
-                    <ChevronDown
-                      size={13}
-                      aria-hidden
-                      className={`transition-transform ${tonePopoverOpen ? "rotate-180" : ""}`}
-                    />
-                  </button>
-                  {tonePopoverOpen && (
-                    <div
-                      id={tonePopoverId}
-                      className="absolute bottom-full right-0 z-30 mb-2.5 w-[min(17.5rem,calc(100vw-2rem))] rounded-2xl border border-[var(--md-sys-color-outline-variant)]/80 bg-white p-4 shadow-xl sm:w-64 sm:p-3.5"
-                    >
-                      <TactileStepSlider
-                        label="面试官风格"
-                        options={MENTOR_TONES}
-                        value={tone}
-                        disabled={busy}
-                        onChange={setTone}
-                        compact
-                      />
-                    </div>
-                  )}
-                </div>
-                <button
-                  type="submit"
-                  aria-label="发送"
-                  title="发送，Shift + Enter 换行"
-                  disabled={busy || !message.trim()}
-                  className="rounded-full bg-[var(--md-sys-color-primary)] p-2 text-white transition-all hover:opacity-90 disabled:bg-[var(--md-sys-color-surface-container)] disabled:text-[var(--md-sys-color-on-surface-variant)]"
-                >
-                  <ArrowUp size={17} aria-hidden />
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
+        <MentorChatComposer
+          inputRef={inputRef}
+          quickFileRef={quickFileRef}
+          answeringQuestion={answeringQuestion}
+          onClearAnsweringQuestion={handleClearAnsweringQuestion}
+          hasRecentChat={recentChat.length > 0}
+          running={running}
+          busy={busy}
+          hasExperiences={profile.experiences.length > 0}
+          tone={tone}
+          onToneChange={setTone}
+          onGoToBuilder={onGoToBuilder}
+          onUploadFiles={handleComposerUploadFiles}
+          onSubmitMessage={handleSubmitMessage}
+        />
       </section>
-      </TabPanel>
+        );
+        return isFirstVisitOnboarding ? (
+          <div className={reviewPanelClassName}>{reviewSection}</div>
+        ) : (
+          <TabPanel
+            value="review"
+            controlledVisibility
+            className={reviewPanelClassName}
+          >
+            {reviewSection}
+          </TabPanel>
+        );
+      })()}
     </div>
     </Tabs>
   );
-}
+});

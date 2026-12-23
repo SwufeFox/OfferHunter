@@ -1,10 +1,17 @@
 import { NextResponse } from "next/server";
+import {
+  combineAbortSignal,
+  createRouteAbortController,
+  getLlmTurnTimeoutMs,
+  isTimeoutError,
+} from "@/lib/abort-signal";
 import { AGENT_SKILLS } from "@/lib/agents/skills";
 import { buildLlmHeaders, forkOpenAIMessages } from "@/lib/llm-session";
 import { indexResumeSources, materialLimits } from "@/lib/resume-evidence";
 import { guardApiRequest } from "@/lib/security/access";
+import { acquireRunSlot, buildRunSlotBusyResponse } from "@/lib/security/rate-limit";
 import { recordBetaTokenUsage, type LlmUsagePayload } from "@/lib/security/beta-budget";
-import { projectClientResume, readStore, updateStore } from "@/lib/storage/db";
+import { projectClientOffer, projectClientResume, readStore, updateStore } from "@/lib/storage/db";
 import { patchResponse } from "@/lib/storage/store-http";
 import {
   applyCustomCssToOfferHtml,
@@ -85,9 +92,15 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: "服务端未配置模型密钥。" }, { status: 500 });
   }
 
+  const releaseRunSlot = acquireRunSlot(wid);
+  if (!releaseRunSlot) {
+    return buildRunSlotBusyResponse(access.workspaceCookie);
+  }
+
   const wantsSse = (req.headers.get("accept") ?? "").includes("text/event-stream");
 
-  async function executeTailor(emit?: (step: ProgressStepEvent) => void) {
+  async function executeTailor(signal: AbortSignal, emit?: (step: ProgressStepEvent) => void) {
+    signal.throwIfAborted();
     const step = (id: string, badge: string, label: string, status: ProgressStepEvent["status"] = "running") => {
       emit?.({ id, timestamp: Date.now(), status, label, badge });
     };
@@ -115,40 +128,30 @@ export async function POST(req: Request) {
       const visual =
         resolvedUrl && !target!.aestheticDna.liveInspected
           ? await (async () => {
-              const visualController = new AbortController();
-              const onReqAbort = () => visualController.abort(req.signal.reason);
-              if (req.signal.aborted) {
-                visualController.abort(req.signal.reason);
-              } else {
-                req.signal.addEventListener("abort", onReqAbort, { once: true });
-              }
-              const timeoutId = setTimeout(
-                () => visualController.abort(new Error("Website inspection timed out")),
-                10_000,
-              );
               try {
                 return await inspectEmployerWebsiteWithCss(resolvedUrl, {
                   generateCss: true,
-                  signal: visualController.signal,
+                  signal: combineAbortSignal(10_000, signal),
                 });
-              } catch {
+              } catch (err) {
+                if (signal.aborted) throw err;
                 return {
                   dna: neutralAesthetic(resolvedUrl, "使用标准清爽排版"),
                   customCss: null as string | null,
                 };
-              } finally {
-                clearTimeout(timeoutId);
-                req.signal.removeEventListener("abort", onReqAbort);
               }
             })()
           : target!.aestheticDna.website?.thumbnail
             ? await generateWebsiteMatchedCss({
                 dna: target!.aestheticDna,
                 imageDataUrls: [target!.aestheticDna.website.thumbnail],
-                signal: req.signal,
+                signal,
               })
                 .then((customCss) => ({ dna: target!.aestheticDna, customCss }))
-                .catch(() => ({ dna: target!.aestheticDna, customCss: null as string | null }))
+                .catch((err) => {
+                  if (signal.aborted) throw err;
+                  return { dna: target!.aestheticDna, customCss: null as string | null };
+                })
             : { dna: target!.aestheticDna, customCss: null as string | null };
 
       step(
@@ -164,7 +167,7 @@ export async function POST(req: Request) {
       aestheticPromise,
       fetch(`${baseUrl}/chat/completions`, {
         method: "POST",
-        signal: req.signal,
+        signal: combineAbortSignal(getLlmTurnTimeoutMs(), signal),
         headers: buildLlmHeaders(apiKey, wid),
         body: JSON.stringify({
           model: modelId,
@@ -246,6 +249,8 @@ export async function POST(req: Request) {
     const markdown = renderOfferHunterMarkdown({ header, projects });
     const evidence = indexResumeSources(db, materialLimits.hunt).snapshot(markdown);
 
+    signal.throwIfAborted();
+
     const updated = await updateStore(wid, (draft) => {
       const rec = draft.offers.find((o) => o.id === offerId);
       if (!rec) return;
@@ -302,8 +307,13 @@ export async function POST(req: Request) {
   }
 
   if (wantsSse) {
+    const routeAbort = createRouteAbortController(req.signal);
     const encoder = new TextEncoder();
     const stream = new ReadableStream({
+      cancel() {
+        routeAbort.abort();
+        releaseRunSlot();
+      },
       async start(controller) {
         const send = (event: string, payload: unknown) => {
           try {
@@ -313,22 +323,32 @@ export async function POST(req: Request) {
           }
         };
         try {
-          const updated = await executeTailor((ev) => send("trace", ev));
+          const updated = await executeTailor(routeAbort.signal, (ev) => send("trace", ev));
+          if (routeAbort.signal.aborted) return;
           const updatedOffer = updated.offers.find((o) => o.id === offerId);
           const linkedResume = updated.generatedResumes.find((r) => r.sourceOfferId === offerId);
           if (updatedOffer) {
             send("result", {
               patch: {
                 action: "tailor_offer",
-                offer: updatedOffer,
+                offer: projectClientOffer(updatedOffer, { includeBody: true }),
                 ...(linkedResume ? { linkedResume: projectClientResume(linkedResume) } : {}),
               },
               updatedAt: updated.profile.updatedAt,
             });
           }
         } catch (err) {
-          send("error", { message: err instanceof Error ? err.message : "定制生成失败，请重试。" });
+          if (!routeAbort.signal.aborted && !req.signal.aborted) {
+            const message = isTimeoutError(err)
+              ? "模型响应超时，请稍后重试。"
+              : err instanceof Error
+                ? err.message
+                : "定制生成失败，请重试。";
+            send("error", { message });
+          }
         } finally {
+          routeAbort.cleanup();
+          releaseRunSlot();
           try {
             controller.close();
           } catch {
@@ -348,7 +368,7 @@ export async function POST(req: Request) {
   }
 
   try {
-    const updated = await executeTailor();
+    const updated = await executeTailor(req.signal);
     const updatedOffer = updated.offers.find((o) => o.id === offerId);
     const linkedResume = updated.generatedResumes.find((r) => r.sourceOfferId === offerId);
     if (!updatedOffer) {
@@ -357,16 +377,24 @@ export async function POST(req: Request) {
     return patchResponse(
       {
         action: "tailor_offer",
-        offer: updatedOffer,
+        offer: projectClientOffer(updatedOffer, { includeBody: true }),
         ...(linkedResume ? { linkedResume: projectClientResume(linkedResume) } : {}),
       },
       updated.profile.updatedAt,
       access.workspaceCookie,
     );
   } catch (err) {
-    return NextResponse.json(
-      { error: err instanceof Error ? err.message : "定制生成失败，请重试。" },
-      { status: 502 },
-    );
+    if (req.signal.aborted) {
+      return new Response(null, { status: 499 });
+    }
+    const status = isTimeoutError(err) ? 504 : 502;
+    const message = isTimeoutError(err)
+      ? "模型响应超时，请稍后重试。"
+      : err instanceof Error
+        ? err.message
+        : "定制生成失败，请重试。";
+    return NextResponse.json({ error: message }, { status });
+  } finally {
+    releaseRunSlot();
   }
 }

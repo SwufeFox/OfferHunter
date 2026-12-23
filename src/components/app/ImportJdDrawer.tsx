@@ -1,18 +1,24 @@
 "use client";
 
-import { useId, useState } from "react";
-import { FormField } from "@/components/ui/FormField";
+import { useEffect, useId, useState } from "react";
+import { AccessibleInput, AccessibleTextarea, FormField } from "@/components/ui/FormField";
 import { useAnnounce } from "@/components/ui/LiveAnnouncer";
+import { useAbortableStreams } from "@/lib/client/use-abortable-streams";
+import { isAbortError } from "@/lib/sse";
 import type { StoreMutationResult } from "@/lib/store-mutations";
 
 const PLATFORMS = ["BOSS直聘", "实习僧", "牛客", "脉脉", "公司官网", "LinkedIn"] as const;
 
 export function ImportJdDrawer({
+  id,
   open,
+  resetSignal,
   onClose,
   onImported,
 }: {
+  id?: string;
   open: boolean;
+  resetSignal?: number;
   onClose: () => void;
   onImported: (result: StoreMutationResult, offerId: string) => void;
 }) {
@@ -24,6 +30,13 @@ export function ImportJdDrawer({
   const [error, setError] = useState<string | null>(null);
   const errorId = useId();
   const announcePolite = useAnnounce("polite");
+  const streams = useAbortableStreams(resetSignal);
+
+  useEffect(() => {
+    if (!open) {
+      streams.abortAll();
+    }
+  }, [open, streams]);
 
   if (!open) return null;
 
@@ -47,6 +60,7 @@ export function ImportJdDrawer({
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
     if (submitting || (!jdText.trim() && !jdUrl.trim() && !jdImage)) return;
+    const controller = streams.start("import-jd");
     setSubmitting(true);
     setError(null);
     try {
@@ -59,11 +73,14 @@ export function ImportJdDrawer({
           jdText: jdText.trim() || undefined,
           jdImageDataUrl: jdImage ?? undefined,
         }),
+        signal: controller.signal,
       });
+      if (controller.signal.aborted) return;
       const data = (await res.json().catch(() => ({}))) as Partial<StoreMutationResult> & {
         offerId?: string;
         error?: string;
       };
+      if (controller.signal.aborted) return;
       if (!res.ok || !data.patch || typeof data.updatedAt !== "number" || !data.offerId) {
         setError(data.error || "导入 JD 定制失败，请重试。");
         return;
@@ -73,15 +90,20 @@ export function ImportJdDrawer({
       setJdImage(null);
       onClose();
       onImported({ patch: data.patch, updatedAt: data.updatedAt }, data.offerId);
-    } catch {
-      setError("网络请求失败，请重试。");
+    } catch (err) {
+      if (!isAbortError(err)) {
+        setError("网络请求失败，请重试。");
+      }
     } finally {
-      setSubmitting(false);
+      if (streams.release("import-jd", controller)) {
+        setSubmitting(false);
+      }
     }
   }
 
   return (
     <form
+      id={id}
       onSubmit={handleSubmit}
       className="space-y-2.5 rounded-[16px] border border-[var(--md-sys-color-outline-variant)]/70 bg-white p-3.5"
     >
@@ -109,7 +131,7 @@ export function ImportJdDrawer({
               className="min-w-[240px] flex-1"
             >
               {(controlProps) => (
-                <input
+                <AccessibleInput
                   {...controlProps}
                   type="url"
                   value={jdUrl}
@@ -127,7 +149,7 @@ export function ImportJdDrawer({
             describedBy={error ? errorId : undefined}
           >
             {(controlProps) => (
-              <textarea
+              <AccessibleTextarea
                 {...controlProps}
                 rows={3}
                 value={jdText}

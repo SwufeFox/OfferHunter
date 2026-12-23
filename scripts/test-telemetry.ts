@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { describe, it } from "node:test";
 import { promisify } from "node:util";
-import { cfStoreListValues } from "@/lib/storage/cf-store";
+import { cfStoreListRange, cfStoreListValues } from "@/lib/storage/cf-store";
 import {
   createTelemetryAggregator,
   summarizeTelemetry,
@@ -46,9 +46,11 @@ function createMockD1(entries: Map<string, string>) {
           const start = String(bindings[0] ?? "");
           const end = String(bindings[1] ?? "");
           const limit = Number(bindings[2] ?? 500);
+          const strictLower = sql.includes("key > ?");
           const rows: Array<{ key: string; value: string }> = [];
           for (const key of sortedKeys) {
-            if (key >= start && key < end) {
+            const matchesLower = strictLower ? key > start : key >= start;
+            if (matchesLower && key < end) {
               rows.push({ key, value: entries.get(key)! });
               if (rows.length >= limit) break;
             }
@@ -250,9 +252,10 @@ function buildSyntheticDataset(days: number, eventsPerDay: number, now = Date.no
   return { entries, orderedRecords };
 }
 
-describe("cfStoreListValues & summarizeTelemetry", () => {
-  it("issues exactly 7 SQL queries for summarizeTelemetry(7) with 500 events/day on D1", async () => {
-    const { entries, orderedRecords } = buildSyntheticDataset(7, 500);
+describe("cfStoreListRange, cfStoreListValues & summarizeTelemetry", () => {
+  it("issues 1 SQL range query for summarizeTelemetry(7) with 500 events/day on D1", async () => {
+    const now = Date.now();
+    const { entries, orderedRecords } = buildSyntheticDataset(7, 500, now);
     const { db, queries } = createMockD1(entries);
 
     const summary = await withCloudflareEnv(
@@ -260,19 +263,18 @@ describe("cfStoreListValues & summarizeTelemetry", () => {
       () => summarizeTelemetry(7),
     );
 
-    assert.equal(queries.length, 7);
-    for (const q of queries) {
-      assert.equal(
-        q.sql,
-        "SELECT key, value FROM kv_blobs WHERE key >= ? AND key < ? ORDER BY key ASC LIMIT ?",
-      );
-      assert.equal(q.bindings[2], 500);
-    }
+    assert.equal(queries.length, 1);
+    assert.equal(
+      queries[0].sql,
+      "SELECT key, value FROM kv_blobs WHERE key >= ? AND key < ? ORDER BY key ASC LIMIT ?",
+    );
+    assert.equal(queries[0].bindings[2], 3500);
     assert.deepStrictEqual(summary, baselineSummarizeRecords(7, orderedRecords));
   });
 
-  it("issues exactly 30 SQL queries for summarizeTelemetry(30) with 500 events/day on D1", async () => {
-    const { entries, orderedRecords } = buildSyntheticDataset(30, 500);
+  it("issues 1 SQL range query for summarizeTelemetry(30) with 500 events/day on D1", async () => {
+    const now = Date.now();
+    const { entries, orderedRecords } = buildSyntheticDataset(30, 500, now);
     const { db, queries } = createMockD1(entries);
 
     const summary = await withCloudflareEnv(
@@ -280,15 +282,71 @@ describe("cfStoreListValues & summarizeTelemetry", () => {
       () => summarizeTelemetry(30),
     );
 
-    assert.equal(queries.length, 30);
+    assert.equal(queries.length, 1);
+    assert.equal(
+      queries[0].sql,
+      "SELECT key, value FROM kv_blobs WHERE key >= ? AND key < ? ORDER BY key ASC LIMIT ?",
+    );
+    assert.equal(queries[0].bindings[2], 15000);
     assert.deepStrictEqual(summary, baselineSummarizeRecords(30, orderedRecords));
   });
 
-  it("enforces the 500-key daily cap, days clamping [1, 30], and skips malformed JSON", async () => {
+  it("supports keyset pagination in cfStoreListRange when a D1 page reaches pageSize", async () => {
+    const entries = new Map<string, string>();
+    // Add keys before, inside, and after the target range
+    entries.set("telemetry/2026-12-19/0000.json", JSON.stringify({ idx: -1 }));
+    for (let i = 0; i < 35; i++) {
+      const key = `telemetry/2026-12-20/${String(i).padStart(4, "0")}.json`;
+      entries.set(key, JSON.stringify({ idx: i }));
+    }
+    entries.set("telemetry/2026-12-21/0000.json", JSON.stringify({ idx: 999 }));
+
+    const { db, queries } = createMockD1(entries);
+
+    // Case 1: Cap reached across 3 pages (10 + 10 + 5 = 25)
+    const capped = await withCloudflareEnv(
+      { OFFERHUNT_STORAGE: "d1", STORE_DB: db },
+      () => cfStoreListRange("telemetry/2026-12-20/", "telemetry/2026-12-21/", 25, 10),
+    );
+    assert.equal(queries.length, 3);
+    assert.equal(
+      queries[0].sql,
+      "SELECT key, value FROM kv_blobs WHERE key >= ? AND key < ? ORDER BY key ASC LIMIT ?",
+    );
+    assert.equal(
+      queries[1].sql,
+      "SELECT key, value FROM kv_blobs WHERE key > ? AND key < ? ORDER BY key ASC LIMIT ?",
+    );
+    assert.equal(
+      queries[2].sql,
+      "SELECT key, value FROM kv_blobs WHERE key > ? AND key < ? ORDER BY key ASC LIMIT ?",
+    );
+    assert.equal(capped.length, 25);
+    assert.deepStrictEqual(
+      capped.map((item) => JSON.parse(item.text).idx),
+      Array.from({ length: 25 }, (_, i) => i),
+    );
+
+    // Case 2: Exhausts range across 4 pages (10 + 10 + 10 + 5 = 35) without dropping events
+    queries.length = 0;
+    const allInRange = await withCloudflareEnv(
+      { OFFERHUNT_STORAGE: "d1", STORE_DB: db },
+      () => cfStoreListRange("telemetry/2026-12-20/", "telemetry/2026-12-21/", 100, 10),
+    );
+    assert.equal(queries.length, 4);
+    assert.equal(allInRange.length, 35);
+    assert.deepStrictEqual(
+      allInRange.map((item) => JSON.parse(item.text).idx),
+      Array.from({ length: 35 }, (_, i) => i),
+    );
+  });
+
+  it("enforces row cap, days clamping [1, 30], single-day equivalence, and skips malformed JSON", async () => {
     const now = Date.now();
     const today = formatDateKey(now);
     const entries = new Map<string, string>();
-    const validRecords: TelemetryRecord[] = [];
+    const cappedValidRecords: TelemetryRecord[] = [];
+    const allValidRecords: TelemetryRecord[] = [];
 
     // 520 keys for today, with malformed JSON mixed in
     for (let i = 0; i < 520; i++) {
@@ -303,7 +361,8 @@ describe("cfStoreListValues & summarizeTelemetry", () => {
           widHash: `u_${i}`,
         };
         entries.set(key, JSON.stringify(rec));
-        if (i < 500) validRecords.push(rec);
+        allValidRecords.push(rec);
+        if (i < 500) cappedValidRecords.push(rec);
       }
     }
 
@@ -315,7 +374,16 @@ describe("cfStoreListValues & summarizeTelemetry", () => {
     );
     assert.equal(low.days, 1);
     assert.equal(queries.length, 1);
-    assert.equal(low.totalEvents, validRecords.length);
+    assert.deepStrictEqual(low, baselineSummarizeRecords(1, cappedValidRecords));
+
+    queries.length = 0;
+    const oneDay = await withCloudflareEnv(
+      { OFFERHUNT_STORAGE: "d1", STORE_DB: db },
+      () => summarizeTelemetry(1),
+    );
+    assert.equal(oneDay.days, 1);
+    assert.equal(queries.length, 1);
+    assert.deepStrictEqual(oneDay, baselineSummarizeRecords(1, cappedValidRecords));
 
     queries.length = 0;
     const high = await withCloudflareEnv(
@@ -323,7 +391,8 @@ describe("cfStoreListValues & summarizeTelemetry", () => {
       () => summarizeTelemetry(99),
     );
     assert.equal(high.days, 30);
-    assert.equal(queries.length, 30);
+    assert.equal(queries.length, 1);
+    assert.deepStrictEqual(high, baselineSummarizeRecords(30, allValidRecords));
   });
 
   it("bounds R2 fallback fetches to concurrency 6, preserves key order, and skips null objects", async () => {
@@ -382,6 +451,68 @@ describe("cfStoreListValues & summarizeTelemetry", () => {
     );
   });
 
+  it("scans multi-day R2 prefixes concurrently while keeping total in-flight requests <= 6", async () => {
+    const now = Date.now();
+    const { entries, orderedRecords } = buildSyntheticDataset(7, 12, now);
+    const sortedKeys = [...entries.keys()].sort();
+    let activeRequests = 0;
+    let peakRequests = 0;
+    let peakListConcurrency = 0;
+    let activeLists = 0;
+    let listCalls = 0;
+
+    const mockBucket = {
+      async list(options?: { prefix?: string; limit?: number }) {
+        listCalls++;
+        activeLists++;
+        activeRequests++;
+        peakListConcurrency = Math.max(peakListConcurrency, activeLists);
+        peakRequests = Math.max(peakRequests, activeRequests);
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        activeLists--;
+        activeRequests--;
+        const prefix = options?.prefix ?? "";
+        const limit = options?.limit ?? 500;
+        return {
+          objects: sortedKeys
+            .filter((k) => k.startsWith(prefix))
+            .slice(0, limit)
+            .map((key) => ({ key })),
+        };
+      },
+      async get(key: string) {
+        activeRequests++;
+        peakRequests = Math.max(peakRequests, activeRequests);
+        await new Promise((resolve) => setTimeout(resolve, 5));
+        activeRequests--;
+        const text = entries.get(key);
+        if (text === undefined) return null;
+        return {
+          async text() {
+            return text;
+          },
+        };
+      },
+      async head() {
+        return null;
+      },
+      async put() {
+        return null;
+      },
+      async delete() {},
+    };
+
+    const summary = await withCloudflareEnv(
+      { OFFERHUNT_STORAGE: "r2", STORE_BUCKET: mockBucket },
+      () => summarizeTelemetry(7),
+    );
+
+    assert.equal(listCalls, 7);
+    assert.equal(peakListConcurrency, 6);
+    assert.ok(peakRequests <= 6, `Expected peak R2 concurrency <= 6, got ${peakRequests}`);
+    assert.deepStrictEqual(summary, baselineSummarizeRecords(7, orderedRecords));
+  });
+
   it("matches baseline exactly on error tie-breaking, feedback truncation, and all funnel stages", () => {
     const records: TelemetryRecord[] = [];
     const baseTs = 1_760_000_000_000;
@@ -427,11 +558,13 @@ describe("cfStoreListValues & summarizeTelemetry", () => {
     assert.deepStrictEqual(aggregator.finalize(), baselineSummarizeRecords(7, records));
   });
 
-  it("shares streaming aggregation on local filesystem NDJSON reads", async () => {
+  it("reads multiple local NDJSON files concurrently, skips old files, and matches baseline", async () => {
     const tmpDir = await mkdtemp(path.join(os.tmpdir(), "offerhunt-tel-test-"));
     const prevCwd = process.cwd();
     const now = Date.now();
     const today = formatDateKey(now);
+    const twoDaysAgo = formatDateKey(now - 2 * 24 * 60 * 60 * 1000);
+    const fiveDaysAgo = formatDateKey(now - 5 * 24 * 60 * 60 * 1000);
     const oldDate = formatDateKey(now - 20 * 24 * 60 * 60 * 1000);
 
     try {
@@ -449,6 +582,24 @@ describe("cfStoreListValues & summarizeTelemetry", () => {
           feedback: { rating: "up", context: "global", comment: "great" },
         },
       ];
+      const twoDaysAgoRecords: TelemetryRecord[] = [
+        {
+          ts: now - 2 * 24 * 60 * 60 * 1000,
+          date: twoDaysAgo,
+          event: "pricing_vote",
+          widHash: "u3",
+          meta: { price: "$19/mo" },
+        },
+      ];
+      const fiveDaysAgoRecords: TelemetryRecord[] = [
+        {
+          ts: now - 5 * 24 * 60 * 60 * 1000,
+          date: fiveDaysAgo,
+          event: "referral_attributed",
+          widHash: "u4",
+          meta: { ref: "FRIEND1" },
+        },
+      ];
       const oldRecord: TelemetryRecord = {
         ts: now - 20 * 24 * 60 * 60 * 1000,
         date: oldDate,
@@ -459,6 +610,16 @@ describe("cfStoreListValues & summarizeTelemetry", () => {
       await writeFile(
         path.join(telDir, `${today}.ndjson`),
         `${todayRecords.map((r) => JSON.stringify(r)).join("\n")}\n{malformed-json\n`,
+        "utf-8",
+      );
+      await writeFile(
+        path.join(telDir, `${twoDaysAgo}.ndjson`),
+        `${twoDaysAgoRecords.map((r) => JSON.stringify(r)).join("\n")}\n`,
+        "utf-8",
+      );
+      await writeFile(
+        path.join(telDir, `${fiveDaysAgo}.ndjson`),
+        `${fiveDaysAgoRecords.map((r) => JSON.stringify(r)).join("\n")}\n`,
         "utf-8",
       );
       await writeFile(
@@ -485,7 +646,8 @@ describe("cfStoreListValues & summarizeTelemetry", () => {
         },
       );
       const summary = JSON.parse(stdout.trim()) as TelemetrySummary;
-      assert.deepStrictEqual(summary, baselineSummarizeRecords(7, todayRecords));
+      const expectedRecords = [...fiveDaysAgoRecords, ...twoDaysAgoRecords, ...todayRecords];
+      assert.deepStrictEqual(summary, baselineSummarizeRecords(7, expectedRecords));
     } finally {
       process.chdir(prevCwd);
       await rm(tmpDir, { recursive: true, force: true });

@@ -1,6 +1,5 @@
 "use client";
 
-import { motion } from "framer-motion";
 import { Crown, User, Zap } from "lucide-react";
 import type { PublicAccount } from "@/lib/security/accounts";
 import type { BetaBudgetSnapshot } from "@/lib/security/beta-budget";
@@ -37,13 +36,10 @@ export function TierBadgeButton({
 
   if (tier === "ultra") {
     return (
-      <motion.button
-        initial={{ opacity: 0.4, scale: 0.94 }}
-        animate={{ opacity: 1, scale: 1 }}
-        transition={{ type: "spring", stiffness: 460, damping: 28 }}
+      <button
         type="button"
         onClick={onClick}
-        className="tier-ultra-ring group relative inline-flex rounded-full shadow-[0_2px_14px_rgba(139,92,246,0.3)] transition-transform hover:scale-[1.03] active:scale-[0.98]"
+        className="tier-ultra-ring tier-badge-enter group relative inline-flex rounded-full shadow-[0_2px_14px_rgba(139,92,246,0.3)] transition-transform hover:scale-[1.03] active:scale-[0.98]"
       >
         <span className="inline-flex h-8 items-center gap-1.5 rounded-full bg-[#0b0d17] px-3 text-xs font-bold tracking-wide text-white">
           <Crown className="size-3.5 text-amber-300" aria-hidden />
@@ -61,24 +57,21 @@ export function TierBadgeButton({
             </span>
           )}
         </span>
-      </motion.button>
+      </button>
     );
   }
 
   if (tier === "pro") {
     return (
-      <motion.button
-        initial={{ opacity: 0.4, scale: 0.94 }}
-        animate={{ opacity: 1, scale: 1 }}
-        transition={{ type: "spring", stiffness: 460, damping: 28 }}
+      <button
         type="button"
         onClick={onClick}
-        className="inline-flex h-8.5 items-center gap-1.5 rounded-full bg-gradient-to-r from-[#1d4ed8] via-[#4f46e5] to-[#7c3aed] px-3.5 text-xs font-semibold tracking-wide text-white shadow-[0_2px_10px_rgba(79,70,229,0.28)] transition-all hover:opacity-95 hover:shadow-[0_4px_14px_rgba(79,70,229,0.36)] active:scale-[0.98]"
+        className="tier-badge-enter inline-flex h-8.5 items-center gap-1.5 rounded-full bg-gradient-to-r from-[#1d4ed8] via-[#4f46e5] to-[#7c3aed] px-3.5 text-xs font-semibold tracking-wide text-white shadow-[0_2px_10px_rgba(79,70,229,0.28)] transition-all hover:opacity-95 hover:shadow-[0_4px_14px_rgba(79,70,229,0.36)] active:scale-[0.98]"
       >
         <Zap className="size-3.5 fill-current text-blue-100" aria-hidden />
         <span>PRO</span>
         {showNewTag && (
-          <span className="rounded-full bg-white/20 px-1.5 py-0.2 text-[9px] font-bold tracking-wider text-white">
+          <span className="rounded-full bg-[#0b0d17] px-1.5 py-0.2 text-[9px] font-bold tracking-wider text-white">
             NEW
           </span>
         )}
@@ -87,18 +80,15 @@ export function TierBadgeButton({
             {userLabel}
           </span>
         )}
-      </motion.button>
+      </button>
     );
   }
 
   return (
-    <motion.button
-      initial={{ opacity: 0.4, scale: 0.94 }}
-      animate={{ opacity: 1, scale: 1 }}
-      transition={{ type: "spring", stiffness: 460, damping: 28 }}
+    <button
       type="button"
       onClick={onClick}
-      className="inline-flex h-8.5 items-center gap-1.5 rounded-full border border-[var(--md-sys-color-outline-variant)] bg-white px-3 text-xs font-semibold text-[var(--md-sys-color-on-surface-variant)] transition-colors hover:bg-[var(--md-sys-color-surface-container-low)] hover:text-[var(--md-sys-color-on-surface)]"
+      className="tier-badge-enter inline-flex h-8.5 items-center gap-1.5 rounded-full border border-[var(--md-sys-color-outline-variant)] bg-white px-3 text-xs font-semibold text-[var(--md-sys-color-on-surface-variant)] transition-colors hover:bg-[var(--md-sys-color-surface-container-low)] hover:text-[var(--md-sys-color-on-surface)]"
     >
       <User className="size-3.5" aria-hidden />
       <span>FREE</span>
@@ -107,6 +97,6 @@ export function TierBadgeButton({
           {userLabel}
         </span>
       )}
-    </motion.button>
+    </button>
   );
 }
