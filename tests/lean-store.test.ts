@@ -297,21 +297,24 @@ describe("Conditional caching ETag matching and scoped mutations", () => {
     assert.equal(restored.profile.avatarUrl, SAMPLE_AVATAR);
     assert.equal(restored.materials[1]?.dataUrl, AVATAR_PLACEHOLDER);
 
-    // Toggle material
+    // Toggle material (non-profile mutation must preserve profile reference and profile.updatedAt)
     const toggled = applyStoreMutation(restored, {
       patch: { action: "toggle_material", id: "mat-note-1", enabled: false },
       updatedAt: 2002,
     });
     assert.equal(toggled.materials[0]?.enabled, false);
+    assert.strictEqual(toggled.profile, restored.profile);
+    assert.equal(toggled.profile.updatedAt, restored.profile.updatedAt);
 
-    // Delete material
+    // Delete material (non-profile mutation must preserve profile reference and profile.updatedAt)
     const deleted = applyStoreMutation(toggled, {
       patch: { action: "delete_material", id: "mat-note-1" },
       updatedAt: 2003,
     });
     assert.equal(deleted.materials.length, 1);
+    assert.strictEqual(deleted.profile, toggled.profile);
 
-    // Reorder offers
+    // Reorder offers (non-profile mutation must preserve profile reference and profile.updatedAt)
     const reordered = applyStoreMutation(deleted, {
       patch: {
         action: "reorder_offers",
@@ -324,12 +327,15 @@ describe("Conditional caching ETag matching and scoped mutations", () => {
     });
     assert.equal(reordered.offers[0]?.stage, "interview");
     assert.equal(reordered.offers[0]?.sortOrder, 0);
+    assert.strictEqual(reordered.profile, deleted.profile);
+    assert.equal(reordered.profile.updatedAt, deleted.profile.updatedAt);
 
-    // Preferences
+    // Preferences (profile mutation updates profile.updatedAt)
     const prefsUpdated = applyStoreMutation(reordered, {
       patch: { action: "set_preferences", preferences: ["Pref A", "Pref B"] },
       updatedAt: 2005,
     });
     assert.deepEqual(prefsUpdated.profile.preferences, ["Pref A", "Pref B"]);
+    assert.equal(prefsUpdated.profile.updatedAt, 2005);
   });
 });

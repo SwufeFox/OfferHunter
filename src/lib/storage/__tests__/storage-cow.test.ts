@@ -217,67 +217,237 @@ function makeSampleDb(now = 1_700_000_000_000): OfferHuntDatabase {
 
 function createMockD1() {
   const rows = new Map<string, { value: string; etag: string; updated_at: number }>();
+  const writtenKeys: string[] = [];
+  const deletedKeys: string[] = [];
+  let batchCount = 0;
+
+  function executeRun(sql: string, args: unknown[]) {
+    const norm = sql.replace(/\s+/g, " ").trim();
+    if (norm.startsWith("DELETE FROM kv_blobs WHERE key >= ? AND key < ?")) {
+      const [start, end] = args as [string, string];
+      let changes = 0;
+      for (const k of [...rows.keys()]) {
+        if (k >= start && k < end) {
+          rows.delete(k);
+          deletedKeys.push(k);
+          changes++;
+        }
+      }
+      return { success: true, meta: { changes } };
+    }
+    if (
+      norm.startsWith(
+        "INSERT OR IGNORE INTO kv_blobs (key, value, etag, updated_at) SELECT ?, ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM kv_blobs WHERE key = ?) AND EXISTS (SELECT 1 FROM kv_blobs WHERE key = ? AND etag = ?)",
+      )
+    ) {
+      const [key, value, etag, updatedAt, manifestKey, legacyKey, legacyEtag] = args as [
+        string,
+        string,
+        string,
+        number,
+        string,
+        string,
+        string,
+      ];
+      if (rows.has(manifestKey)) return { success: true, meta: { changes: 0 } };
+      const legacy = rows.get(legacyKey);
+      if (!legacy || legacy.etag !== legacyEtag) return { success: true, meta: { changes: 0 } };
+      if (rows.has(key)) return { success: true, meta: { changes: 0 } };
+      rows.set(key, { value, etag, updated_at: updatedAt });
+      writtenKeys.push(key);
+      return { success: true, meta: { changes: 1 } };
+    }
+    if (norm.startsWith("INSERT OR IGNORE")) {
+      const [key, value, etag, updatedAt] = args as [string, string, string, number];
+      if (rows.has(key)) return { success: true, meta: { changes: 0 } };
+      rows.set(key, { value, etag, updated_at: updatedAt });
+      writtenKeys.push(key);
+      return { success: true, meta: { changes: 1 } };
+    }
+    if (
+      norm.startsWith(
+        "INSERT INTO kv_blobs (key, value, etag, updated_at) SELECT ?, ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM kv_blobs WHERE key = ?) AND EXISTS (SELECT 1 FROM kv_blobs WHERE key = ? AND etag = ?)",
+      )
+    ) {
+      const [key, value, etag, updatedAt, manifestKey, legacyKey, legacyEtag] = args as [
+        string,
+        string,
+        string,
+        number,
+        string,
+        string,
+        string,
+      ];
+      if (rows.has(manifestKey)) return { success: true, meta: { changes: 0 } };
+      const legacy = rows.get(legacyKey);
+      if (!legacy || legacy.etag !== legacyEtag) return { success: true, meta: { changes: 0 } };
+      rows.set(key, { value, etag, updated_at: updatedAt });
+      writtenKeys.push(key);
+      return { success: true, meta: { changes: 1 } };
+    }
+    if (
+      norm.startsWith(
+        "INSERT INTO kv_blobs (key, value, etag, updated_at) SELECT ?, ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM kv_blobs WHERE key = ?)",
+      )
+    ) {
+      const [key, value, etag, updatedAt, manifestKey] = args as [
+        string,
+        string,
+        string,
+        number,
+        string,
+      ];
+      if (rows.has(manifestKey)) return { success: true, meta: { changes: 0 } };
+      rows.set(key, { value, etag, updated_at: updatedAt });
+      writtenKeys.push(key);
+      return { success: true, meta: { changes: 1 } };
+    }
+    if (
+      norm.startsWith(
+        "INSERT INTO kv_blobs (key, value, etag, updated_at) SELECT ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM kv_blobs WHERE key = ? AND etag = ?)",
+      )
+    ) {
+      const [key, value, etag, updatedAt, manifestKey, expectedEtag] = args as [
+        string,
+        string,
+        string,
+        number,
+        string,
+        string,
+      ];
+      const manifest = rows.get(manifestKey);
+      if (!manifest || manifest.etag !== expectedEtag) {
+        return { success: true, meta: { changes: 0 } };
+      }
+      rows.set(key, { value, etag, updated_at: updatedAt });
+      writtenKeys.push(key);
+      return { success: true, meta: { changes: 1 } };
+    }
+    if (norm.startsWith("UPDATE kv_blobs")) {
+      const [value, etag, updatedAt, key, expectedEtag] = args as [
+        string,
+        string,
+        number,
+        string,
+        string,
+      ];
+      const existing = rows.get(key);
+      if (!existing || existing.etag !== expectedEtag) {
+        return { success: true, meta: { changes: 0 } };
+      }
+      rows.set(key, { value, etag, updated_at: updatedAt });
+      writtenKeys.push(key);
+      return { success: true, meta: { changes: 1 } };
+    }
+    if (norm.startsWith("INSERT INTO kv_blobs")) {
+      const [key, value, etag, updatedAt] = args as [string, string, string, number];
+      rows.set(key, { value, etag, updated_at: updatedAt });
+      writtenKeys.push(key);
+      return { success: true, meta: { changes: 1 } };
+    }
+    if (
+      norm.startsWith(
+        "DELETE FROM kv_blobs WHERE key = ? AND EXISTS (SELECT 1 FROM kv_blobs WHERE key = ? AND etag = ?)",
+      )
+    ) {
+      const [key, manifestKey, expectedEtag] = args as [string, string, string];
+      const manifest = rows.get(manifestKey);
+      if (!manifest || manifest.etag !== expectedEtag) {
+        return { success: true, meta: { changes: 0 } };
+      }
+      const existed = rows.delete(key);
+      if (existed) deletedKeys.push(key);
+      return { success: true, meta: { changes: existed ? 1 : 0 } };
+    }
+    if (
+      norm.startsWith(
+        "DELETE FROM kv_blobs WHERE key = ? AND NOT EXISTS (SELECT 1 FROM kv_blobs WHERE key = ?)",
+      )
+    ) {
+      const [key, manifestKey] = args as [string, string];
+      if (rows.has(manifestKey)) return { success: true, meta: { changes: 0 } };
+      const existed = rows.delete(key);
+      if (existed) deletedKeys.push(key);
+      return { success: true, meta: { changes: existed ? 1 : 0 } };
+    }
+    if (norm.startsWith("DELETE FROM kv_blobs")) {
+      const key = String(args[0]);
+      const existed = rows.delete(key);
+      if (existed) deletedKeys.push(key);
+      return { success: true, meta: { changes: existed ? 1 : 0 } };
+    }
+    return { success: true, meta: { changes: 0 } };
+  }
+
   const db = {
     rows,
+    writtenKeys,
+    deletedKeys,
+    get batchCount() {
+      return batchCount;
+    },
+    resetTracking() {
+      writtenKeys.length = 0;
+      deletedKeys.length = 0;
+      batchCount = 0;
+    },
     prepare(sql: string) {
-      return {
+      let boundArgs: unknown[] = [];
+      const stmt = {
         bind(...args: unknown[]) {
-          return {
-            async first<T>() {
-              const key = String(args[0]);
-              const row = rows.get(key);
-              if (!row) return null;
-              if (sql.includes("SELECT value, etag")) {
-                return { value: row.value, etag: row.etag } as T;
-              }
-              return { etag: row.etag } as T;
-            },
-            async all<T>() {
-              const [start, end, limit] = args as [string, string, number];
-              const results = [...rows.keys()]
-                .filter((k) => k >= start && k < end)
-                .sort()
-                .slice(0, limit)
-                .map((key) => ({ key }));
-              return { results: results as T[] };
-            },
-            async run() {
-              if (sql.startsWith("INSERT OR IGNORE")) {
-                const [key, value, etag, updatedAt] = args as [string, string, string, number];
-                if (rows.has(key)) return { success: true, meta: { changes: 0 } };
-                rows.set(key, { value, etag, updated_at: updatedAt });
-                return { success: true, meta: { changes: 1 } };
-              }
-              if (sql.startsWith("UPDATE kv_blobs")) {
-                const [value, etag, updatedAt, key, expectedEtag] = args as [
-                  string,
-                  string,
-                  number,
-                  string,
-                  string,
-                ];
-                const existing = rows.get(key);
-                if (!existing || existing.etag !== expectedEtag) {
-                  return { success: true, meta: { changes: 0 } };
-                }
-                rows.set(key, { value, etag, updated_at: updatedAt });
-                return { success: true, meta: { changes: 1 } };
-              }
-              if (sql.startsWith("INSERT INTO kv_blobs")) {
-                const [key, value, etag, updatedAt] = args as [string, string, string, number];
-                rows.set(key, { value, etag, updated_at: updatedAt });
-                return { success: true, meta: { changes: 1 } };
-              }
-              if (sql.startsWith("DELETE FROM kv_blobs")) {
-                const key = String(args[0]);
-                const existed = rows.delete(key);
-                return { success: true, meta: { changes: existed ? 1 : 0 } };
-              }
-              return { success: true, meta: { changes: 0 } };
-            },
-          };
+          boundArgs = args;
+          return stmt;
+        },
+        async first<T>() {
+          const norm = sql.replace(/\s+/g, " ").trim();
+          if (norm.includes("CASE WHEN etag = ? THEN NULL ELSE value END")) {
+            const [knownEtag, key] = boundArgs as [string, string];
+            const row = rows.get(key);
+            if (!row) return null;
+            return {
+              etag: row.etag,
+              value: row.etag === knownEtag ? null : row.value,
+            } as T;
+          }
+          const key = String(boundArgs[0]);
+          const row = rows.get(key);
+          if (!row) return null;
+          if (norm.includes("SELECT value, etag")) {
+            return { value: row.value, etag: row.etag } as T;
+          }
+          return { etag: row.etag } as T;
+        },
+        async all<T>() {
+          const norm = sql.replace(/\s+/g, " ").trim();
+          if (norm.startsWith("SELECT key, value, etag FROM kv_blobs WHERE key IN")) {
+            const results: Array<{ key: string; value: string; etag: string }> = [];
+            for (const k of boundArgs as string[]) {
+              const row = rows.get(k);
+              if (row) results.push({ key: k, value: row.value, etag: row.etag });
+            }
+            return { results: results as T[] };
+          }
+          const [start, end, limit] = boundArgs as [string, string, number];
+          const results = [...rows.keys()]
+            .filter((k) => k >= start && k < end)
+            .sort()
+            .slice(0, limit)
+            .map((key) => ({ key, value: rows.get(key)!.value }));
+          return { results: results as T[] };
+        },
+        async run() {
+          return executeRun(sql, boundArgs);
         },
       };
+      return stmt;
+    },
+    async batch(statements: Array<{ run(): Promise<{ success: boolean; meta?: { changes?: number } }> }>) {
+      batchCount += 1;
+      const results = [];
+      for (const stmt of statements) {
+        results.push(await stmt.run());
+      }
+      return results;
     },
   };
   return db;
@@ -288,14 +458,22 @@ function createMockR2() {
   let version = 0;
   return {
     objects,
-    async get(key: string) {
+    async get(key: string, options?: { onlyIf?: { etagMatches?: string; etagDoesNotMatch?: string } }) {
       const item = objects.get(key);
       if (!item) return null;
+      const httpEtag = `"${item.etag}"`;
+      if (
+        options?.onlyIf?.etagDoesNotMatch &&
+        (options.onlyIf.etagDoesNotMatch === item.etag ||
+          options.onlyIf.etagDoesNotMatch === httpEtag)
+      ) {
+        return { httpEtag, etag: item.etag };
+      }
       return {
         async text() {
           return item.value;
         },
-        httpEtag: `"${item.etag}"`,
+        httpEtag,
         etag: item.etag,
       };
     },
@@ -382,9 +560,9 @@ describe("CoW draft & storage optimizations", () => {
       assert.strictEqual(after.offers[1], before.offers[1]);
       assert.notStrictEqual(after.offers, before.offers);
       assert.notStrictEqual(after.offers[0], before.offers[0]);
-      // profile.updatedAt updated without mutating cached before.profile
-      assert.ok(after.profile.updatedAt >= before.profile.updatedAt);
-      assert.notStrictEqual(after.profile, before.profile);
+      // Non-profile mutations preserve profile object identity and profile.updatedAt
+      assert.strictEqual(after.profile, before.profile);
+      assert.strictEqual(after.profile.updatedAt, before.profile.updatedAt);
       assert.strictEqual(after.profile.experiences, before.profile.experiences);
 
       // 2. Throwing mutator leaves cached db untouched
@@ -406,17 +584,29 @@ describe("CoW draft & storage optimizations", () => {
       // 3. ETag conflict retry: simulate concurrent writer modifying D1 between read and write
       const beforeConflict = await readStore(wid);
       let attempts = 0;
-      const key = `workspaces/${wid}/store.json`;
+      const manifestKey = `workspaces/${wid}/manifest.json`;
+      const offer2Key = `workspaces/${wid}/offers/off-2.json`;
       const afterConflict = await updateStore(wid, (draft) => {
         attempts += 1;
         if (attempts === 1) {
-          // Mutate draft AND simulate a concurrent external write to D1 so first conditional put fails
+          // Mutate draft AND simulate a concurrent external write to D1 so first conditional batch fails
           draft.offers[0]!.notes = "stale-attempt";
-          const currentRow = mockD1.rows.get(key)!;
-          const externalDb = JSON.parse(currentRow.value) as OfferHuntDatabase;
-          externalDb.offers[1]!.notes = "external-update";
-          mockD1.rows.set(key, {
-            value: JSON.stringify(externalDb),
+          const currentOffer2 = JSON.parse(mockD1.rows.get(offer2Key)!.value) as {
+            notes: string;
+          };
+          currentOffer2.notes = "external-update";
+          const nextOfferRev = createRevisionToken();
+          mockD1.rows.set(offer2Key, {
+            value: JSON.stringify(currentOffer2),
+            etag: nextOfferRev,
+            updated_at: Date.now(),
+          });
+          const manifest = JSON.parse(mockD1.rows.get(manifestKey)!.value) as {
+            offerRevs: Record<string, string>;
+          };
+          manifest.offerRevs["off-2"] = nextOfferRev;
+          mockD1.rows.set(manifestKey, {
+            value: JSON.stringify(manifest),
             etag: createRevisionToken(),
             updated_at: Date.now(),
           });
@@ -446,12 +636,13 @@ describe("CoW draft & storage optimizations", () => {
       await writeStore(wid, makeSampleDb());
       const initial = await readStore(wid);
 
-      // Non-profile mutation preserves skills reference and still updates updatedAt
+      // Non-profile mutation preserves profile reference, skills reference, and profile.updatedAt
       const afterOffer = await updateStore(wid, (draft) => {
         draft.offers[0]!.stage = "greeted";
       });
+      assert.strictEqual(afterOffer.profile, initial.profile);
       assert.strictEqual(afterOffer.profile.skills, initial.profile.skills);
-      assert.ok(afterOffer.profile.updatedAt >= initial.profile.updatedAt);
+      assert.strictEqual(afterOffer.profile.updatedAt, initial.profile.updatedAt);
 
       // Profile mutation runs sanitizeProfile (dedup + filter invalid) and recomputes completeness
       const afterProfile = await updateStore(wid, (draft) => {
@@ -749,6 +940,262 @@ describe("CoW draft & storage optimizations", () => {
         expectedProfileChanged,
         `wasDraftPropertyModified(profile) mismatch in ${name}`,
       );
+    }
+  });
+
+  it("writes only changed offer and manifest in one D1 batch without serializing profile or untouched entities", async () => {
+    const mockD1 = createMockD1();
+    setCfContext({ STORE_DB: mockD1, OFFERHUNT_STORAGE: "d1" });
+    const wid = "testpartitionedoffer0001";
+
+    try {
+      const sample = makeSampleDb();
+      sample.profile.avatarUrl = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAAB";
+      sample.offers[0]!.aestheticDna.website = {
+        capturedAt: 1700000000000,
+        headingColor: "#111111",
+        thumbnail: "data:image/jpeg;base64,/9j/4AAQSkZJRgABAQAAAQABAAD",
+        alignment: "left",
+        density: "regular",
+        structure: "columns",
+        radius: 8,
+        headingWeight: 600,
+        titleScale: 1.2,
+        divider: "hairline",
+      };
+      await writeStore(wid, sample);
+
+      // Verify blobs were externalized and entity JSON holds deterministic blob refs
+      const blobKeys = [...mockD1.rows.keys()].filter((k) =>
+        k.startsWith(`workspaces/${wid}/blobs/`),
+      );
+      assert.equal(blobKeys.length, 3, "Expected 3 distinct blobs (avatar, material image, website thumbnail)");
+      const storedProfile = mockD1.rows.get(`workspaces/${wid}/profile.json`)!.value;
+      assert.equal(storedProfile.includes("data:image/"), false);
+      assert.equal(storedProfile.includes("offerhunt-blob://"), true);
+      const storedOffer1 = mockD1.rows.get(`workspaces/${wid}/offers/off-1.json`)!.value;
+      assert.equal(storedOffer1.includes("data:image/"), false);
+      assert.equal(storedOffer1.includes("offerhunt-blob://"), true);
+
+      // Single-offer mutation should write ONLY offers/off-1.json and manifest.json in 1 D1 batch
+      mockD1.resetTracking();
+      const stringifiedTargets: unknown[] = [];
+      const origStringify = JSON.stringify;
+      JSON.stringify = ((value: unknown, ...rest: unknown[]) => {
+        stringifiedTargets.push(value);
+        return (origStringify as (...a: unknown[]) => string)(value, ...rest);
+      }) as typeof JSON.stringify;
+
+      let updated: OfferHuntDatabase;
+      try {
+        updated = await updateStore(wid, (draft) => {
+          const target = draft.offers.find((o) => o.id === "off-1");
+          if (target) {
+            target.stage = "interview";
+            target.notes = "Panel scheduled";
+          }
+        });
+      } finally {
+        JSON.stringify = origStringify;
+      }
+
+      assert.equal(mockD1.batchCount, 1, "Expected 1 atomic D1 batch commit");
+      assert.deepEqual(mockD1.writtenKeys, [
+        `workspaces/${wid}/offers/off-1.json`,
+        `workspaces/${wid}/manifest.json`,
+      ]);
+      assert.deepEqual(mockD1.deletedKeys, []);
+      assert.equal(stringifiedTargets.length, 2, "Only modified offer and manifest should be stringified");
+      assert.equal(updated.offers[0]!.stage, "interview");
+      assert.equal(
+        updated.offers[0]!.aestheticDna.website?.thumbnail,
+        "data:image/jpeg;base64,/9j/4AAQSkZJRgABAQAAAQABAAD",
+      );
+
+      // Deleting an offer deletes ONLY offers/off-2.json and updates manifest.json
+      mockD1.resetTracking();
+      await updateStore(wid, (draft) => {
+        draft.offers = draft.offers.filter((o) => o.id !== "off-2");
+      });
+      assert.equal(mockD1.batchCount, 1);
+      assert.deepEqual(mockD1.writtenKeys, [`workspaces/${wid}/manifest.json`]);
+      assert.deepEqual(mockD1.deletedKeys, [`workspaces/${wid}/offers/off-2.json`]);
+      assert.equal(mockD1.rows.has(`workspaces/${wid}/offers/off-2.json`), false);
+
+      // deleteStore cleans up manifest, branches, entities, blobs, and any legacy store.json
+      mockD1.rows.set(`workspaces/${wid}/store.json`, {
+        value: "{}",
+        etag: "legacy-etag",
+        updated_at: Date.now(),
+      });
+      await deleteStore(wid);
+      const remaining = [...mockD1.rows.keys()].filter((k) =>
+        k.startsWith(`workspaces/${wid}/`),
+      );
+      assert.deepEqual(remaining, []);
+    } finally {
+      setCfContext(undefined);
+    }
+  });
+
+  it("transparently reads legacy store.json and lazily migrates to partitioned keys on first write across D1, R2, and local disk", async () => {
+    const sample = makeSampleDb();
+    sample.profile.avatarUrl = "data:image/png;base64,LEGACYAVATAR";
+
+    // 1. D1 legacy read + lazy migration
+    const mockD1 = createMockD1();
+    setCfContext({ STORE_DB: mockD1, OFFERHUNT_STORAGE: "d1" });
+    const d1Wid = "testlegacymigd1000000001";
+    try {
+      mockD1.rows.set(`workspaces/${d1Wid}/store.json`, {
+        value: JSON.stringify(sample),
+        etag: "legacy-d1-etag",
+        updated_at: Date.now(),
+      });
+      const loaded = await readStore(d1Wid);
+      assert.equal(loaded.profile.name, "林知行");
+      assert.equal(loaded.profile.avatarUrl, "data:image/png;base64,LEGACYAVATAR");
+      assert.equal(loaded.offers.length, 2);
+
+      const migrated = await updateStore(d1Wid, (draft) => {
+        draft.offers[0]!.stage = "offer";
+      });
+      assert.equal(migrated.offers[0]!.stage, "offer");
+      assert.equal(migrated.profile.avatarUrl, "data:image/png;base64,LEGACYAVATAR");
+      assert.equal(mockD1.rows.has(`workspaces/${d1Wid}/manifest.json`), true);
+      assert.equal(mockD1.rows.has(`workspaces/${d1Wid}/offers/off-1.json`), true);
+      assert.equal(mockD1.rows.has(`workspaces/${d1Wid}/store.json`), false);
+    } finally {
+      setCfContext(undefined);
+    }
+
+    // 2. R2 legacy read + lazy migration + deleteStore cleanup
+    const mockR2 = createMockR2();
+    setCfContext({ STORE_BUCKET: mockR2, OFFERHUNT_STORAGE: "r2" });
+    const r2Wid = "testlegacymigr2000000001";
+    try {
+      await mockR2.put(`workspaces/${r2Wid}/store.json`, JSON.stringify(sample));
+      const loaded = await readStore(r2Wid);
+      assert.equal(loaded.offers.length, 2);
+      assert.equal(loaded.materials.length, 2);
+
+      const migrated = await updateStore(r2Wid, (draft) => {
+        draft.offers[1]!.notes = "migrated-r2";
+      });
+      assert.equal(migrated.offers[1]!.notes, "migrated-r2");
+      assert.equal(mockR2.objects.has(`workspaces/${r2Wid}/manifest.json`), true);
+      assert.equal(mockR2.objects.has(`workspaces/${r2Wid}/store.json`), false);
+
+      await deleteStore(r2Wid);
+      const remainingR2 = [...mockR2.objects.keys()].filter((k) =>
+        k.startsWith(`workspaces/${r2Wid}/`),
+      );
+      assert.deepEqual(remainingR2, []);
+    } finally {
+      setCfContext(undefined);
+    }
+
+    // 3. Local filesystem legacy store.json read + lazy migration + deleteStore cleanup
+    const localWid = "testlegacymigloc00000001";
+    const localDir = path.join(process.cwd(), ".offerhunt-data", "workspaces", localWid);
+    try {
+      const { mkdir, writeFile, stat } = await import("node:fs/promises");
+      await mkdir(localDir, { recursive: true });
+      await writeFile(path.join(localDir, "store.json"), JSON.stringify(sample), "utf-8");
+
+      const loaded = await readStore(localWid);
+      assert.equal(loaded.offers.length, 2);
+      assert.equal(loaded.profile.avatarUrl, "data:image/png;base64,LEGACYAVATAR");
+
+      const migrated = await updateStore(localWid, (draft) => {
+        draft.offers[0]!.notes = "migrated-local";
+      });
+      assert.equal(migrated.offers[0]!.notes, "migrated-local");
+      assert.equal(migrated.profile.avatarUrl, "data:image/png;base64,LEGACYAVATAR");
+      await stat(path.join(localDir, "manifest.json"));
+      await stat(path.join(localDir, "offers", "off-1.json"));
+      await assert.rejects(() => stat(path.join(localDir, "store.json")), { code: "ENOENT" });
+
+      await deleteStore(localWid);
+      await assert.rejects(() => stat(localDir), { code: "ENOENT" });
+    } finally {
+      await rm(localDir, { recursive: true, force: true });
+    }
+  });
+
+  it("revalidates only changed entity keys on cloud revalidation and avoids re-stringifying untouched records on next write", async () => {
+    const mockD1 = createMockD1();
+    setCfContext({ STORE_DB: mockD1, OFFERHUNT_STORAGE: "d1" });
+    const wid = "testcloudrevalcache00001";
+
+    try {
+      await writeStore(wid, makeSampleDb());
+      const snap1 = await getStoreSnapshot(wid);
+
+      // Simulate another isolate updating ONLY offers/off-2.json and manifest.json
+      const offer2Key = `workspaces/${wid}/offers/off-2.json`;
+      const manifestKey = `workspaces/${wid}/manifest.json`;
+      const externalOffer2 = JSON.parse(mockD1.rows.get(offer2Key)!.value) as { notes: string };
+      externalOffer2.notes = "from-other-isolate";
+      const newOffer2Rev = createRevisionToken();
+      mockD1.rows.set(offer2Key, {
+        value: JSON.stringify(externalOffer2),
+        etag: newOffer2Rev,
+        updated_at: Date.now(),
+      });
+      const manifest = JSON.parse(mockD1.rows.get(manifestKey)!.value) as {
+        offerRevs: Record<string, string>;
+      };
+      manifest.offerRevs["off-2"] = newOffer2Rev;
+      mockD1.rows.set(manifestKey, {
+        value: JSON.stringify(manifest),
+        etag: createRevisionToken(),
+        updated_at: Date.now(),
+      });
+
+      // Revalidate snapshot: must preserve untouched references and NOT stringify anything
+      let stringifyCount = 0;
+      const origStringify = JSON.stringify;
+      JSON.stringify = ((...args: Parameters<typeof JSON.stringify>) => {
+        stringifyCount++;
+        return origStringify(...args);
+      }) as typeof JSON.stringify;
+
+      let snap2;
+      try {
+        snap2 = await getStoreSnapshot(wid);
+      } finally {
+        JSON.stringify = origStringify;
+      }
+
+      assert.equal(stringifyCount, 0, "Cloud revalidation must not re-stringify unchanged data");
+      assert.equal(snap2.db.offers[1]!.notes, "from-other-isolate");
+      assert.strictEqual(snap2.db.profile, snap1.db.profile);
+      assert.strictEqual(snap2.db.materials, snap1.db.materials);
+      assert.strictEqual(snap2.db.generatedResumes, snap1.db.generatedResumes);
+      assert.strictEqual(snap2.db.offers[0], snap1.db.offers[0]);
+
+      // Subsequent updateStore on off-1 must stringify ONLY off-1 and manifest (2 calls)
+      mockD1.resetTracking();
+      stringifyCount = 0;
+      JSON.stringify = ((...args: Parameters<typeof JSON.stringify>) => {
+        stringifyCount++;
+        return origStringify(...args);
+      }) as typeof JSON.stringify;
+      try {
+        await updateStore(wid, (draft) => {
+          draft.offers[0]!.stage = "applied";
+        });
+      } finally {
+        JSON.stringify = origStringify;
+      }
+      assert.equal(stringifyCount, 2, "Post-revalidation updateStore must only stringify changed offer + manifest");
+      assert.deepEqual(mockD1.writtenKeys, [
+        `workspaces/${wid}/offers/off-1.json`,
+        `workspaces/${wid}/manifest.json`,
+      ]);
+    } finally {
+      setCfContext(undefined);
     }
   });
 });

@@ -9,6 +9,9 @@ interface D1PreparedStatement {
 
 interface D1DatabaseLike {
   prepare(query: string): D1PreparedStatement;
+  batch?<T = Record<string, unknown>>(
+    statements: D1PreparedStatement[],
+  ): Promise<Array<{ success: boolean; results?: T[]; meta?: { changes?: number } }>>;
 }
 
 interface R2ObjectLike {
@@ -273,6 +276,360 @@ export async function cfStoreListKeys(prefix: string, limit = 500): Promise<stri
 }
 
 const R2_LIST_VALUES_CONCURRENCY = 6;
+const D1_IN_CHUNK_SIZE = 90;
+
+async function runWithConcurrency<T>(
+  items: readonly T[],
+  concurrency: number,
+  fn: (item: T, index: number) => Promise<void>,
+): Promise<void> {
+  if (items.length === 0) return;
+  let nextIndex = 0;
+  const workerCount = Math.min(Math.max(1, concurrency), items.length);
+  await Promise.all(
+    Array.from({ length: workerCount }, async () => {
+      while (nextIndex < items.length) {
+        const idx = nextIndex++;
+        await fn(items[idx]!, idx);
+      }
+    }),
+  );
+}
+
+export async function cfStoreGetMany(
+  keys: readonly string[],
+): Promise<Map<string, { text: string; etag: string }>> {
+  const uniqueKeys = [...new Set(keys)];
+  const result = new Map<string, { text: string; etag: string }>();
+  if (uniqueKeys.length === 0) return result;
+
+  const mode = getCloudStorageMode();
+  const env = getCfEnv();
+
+  if (mode === "d1") {
+    if (!env.STORE_DB) throw new Error("STORE_DB D1 绑定缺失");
+    const db = env.STORE_DB;
+    for (let i = 0; i < uniqueKeys.length; i += D1_IN_CHUNK_SIZE) {
+      const chunk = uniqueKeys.slice(i, i + D1_IN_CHUNK_SIZE);
+      const placeholders = chunk.map(() => "?").join(", ");
+      const res = await db
+        .prepare(`SELECT key, value, etag FROM kv_blobs WHERE key IN (${placeholders})`)
+        .bind(...chunk)
+        .all<{ key: string; value: string; etag: string }>();
+      for (const row of res.results ?? []) {
+        result.set(row.key, { text: row.value, etag: row.etag });
+      }
+    }
+    return result;
+  }
+
+  if (mode === "r2") {
+    if (!env.STORE_BUCKET) throw new Error("STORE_BUCKET R2 绑定缺失");
+    const bucket = env.STORE_BUCKET;
+    await runWithConcurrency(uniqueKeys, R2_LIST_VALUES_CONCURRENCY, async (key) => {
+      const obj = await bucket.get(key);
+      if (!obj || !("text" in obj) || typeof obj.text !== "function") return;
+      const text = await obj.text();
+      result.set(key, { text, etag: obj.httpEtag ?? obj.etag ?? createRevisionToken() });
+    });
+    return result;
+  }
+
+  return result;
+}
+
+export async function cfStoreDeletePrefix(prefix: string): Promise<void> {
+  const mode = getCloudStorageMode();
+  const env = getCfEnv();
+
+  if (mode === "d1") {
+    if (!env.STORE_DB) throw new Error("STORE_DB D1 绑定缺失");
+    await env.STORE_DB.prepare("DELETE FROM kv_blobs WHERE key >= ? AND key < ?")
+      .bind(prefix, `${prefix}\uffff`)
+      .run();
+    return;
+  }
+
+  if (mode === "r2") {
+    if (!env.STORE_BUCKET) throw new Error("STORE_BUCKET R2 绑定缺失");
+    const bucket = env.STORE_BUCKET;
+    for (let guard = 0; guard < 100; guard++) {
+      const listed = await bucket.list({ prefix, limit: 500 });
+      const keys = listed.objects.map((o) => o.key);
+      if (keys.length === 0) break;
+      await runWithConcurrency(keys, R2_LIST_VALUES_CONCURRENCY, async (key) => {
+        await bucket.delete(key);
+      });
+      if (keys.length < 500) break;
+    }
+  }
+}
+
+export interface CloudBatchCommitOptions {
+  manifestKey: string;
+  manifestValue: string;
+  expectedEtag?: string;
+  onlyIfMissing?: boolean;
+  legacyGuard?: { key: string; expectedEtag: string };
+  replacePrefix?: string;
+  puts: Array<{ key: string; value: string }>;
+  blobs?: Array<{ key: string; value: string }>;
+  deletes?: string[];
+}
+
+export async function cfStoreBatchCommit(options: CloudBatchCommitOptions): Promise<string | null> {
+  const mode = getCloudStorageMode();
+  const env = getCfEnv();
+  const nextEtag = createRevisionToken();
+  const blobs = options.blobs ?? [];
+  const deletes = options.deletes ?? [];
+
+  if (mode === "d1") {
+    if (!env.STORE_DB) throw new Error("STORE_DB D1 绑定缺失");
+    const db = env.STORE_DB;
+    const now = Date.now();
+    const statements: D1PreparedStatement[] = [];
+    let manifestStmtIndex = -1;
+
+    if (options.replacePrefix) {
+      statements.push(
+        db
+          .prepare("DELETE FROM kv_blobs WHERE key >= ? AND key < ?")
+          .bind(options.replacePrefix, `${options.replacePrefix}\uffff`),
+      );
+      for (const blob of blobs) {
+        statements.push(
+          db
+            .prepare("INSERT OR IGNORE INTO kv_blobs (key, value, etag, updated_at) VALUES (?, ?, ?, ?)")
+            .bind(blob.key, blob.value, nextEtag, now),
+        );
+      }
+      for (const item of options.puts) {
+        statements.push(
+          db
+            .prepare(
+              "INSERT INTO kv_blobs (key, value, etag, updated_at) VALUES (?, ?, ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, etag = excluded.etag, updated_at = excluded.updated_at",
+            )
+            .bind(item.key, item.value, nextEtag, now),
+        );
+      }
+      manifestStmtIndex = statements.length;
+      statements.push(
+        db
+          .prepare(
+            "INSERT INTO kv_blobs (key, value, etag, updated_at) VALUES (?, ?, ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, etag = excluded.etag, updated_at = excluded.updated_at",
+          )
+          .bind(options.manifestKey, options.manifestValue, nextEtag, now),
+      );
+    } else if (options.onlyIfMissing && options.legacyGuard) {
+      const legacy = options.legacyGuard;
+      for (const blob of blobs) {
+        statements.push(
+          db
+            .prepare("INSERT OR IGNORE INTO kv_blobs (key, value, etag, updated_at) VALUES (?, ?, ?, ?)")
+            .bind(blob.key, blob.value, nextEtag, now),
+        );
+      }
+      for (const item of options.puts) {
+        statements.push(
+          db
+            .prepare(
+              "INSERT INTO kv_blobs (key, value, etag, updated_at) SELECT ?, ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM kv_blobs WHERE key = ?) AND EXISTS (SELECT 1 FROM kv_blobs WHERE key = ? AND etag = ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, etag = excluded.etag, updated_at = excluded.updated_at",
+            )
+            .bind(item.key, item.value, nextEtag, now, options.manifestKey, legacy.key, legacy.expectedEtag),
+        );
+      }
+      manifestStmtIndex = statements.length;
+      statements.push(
+        db
+          .prepare(
+            "INSERT OR IGNORE INTO kv_blobs (key, value, etag, updated_at) SELECT ?, ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM kv_blobs WHERE key = ?) AND EXISTS (SELECT 1 FROM kv_blobs WHERE key = ? AND etag = ?)",
+          )
+          .bind(
+            options.manifestKey,
+            options.manifestValue,
+            nextEtag,
+            now,
+            options.manifestKey,
+            legacy.key,
+            legacy.expectedEtag,
+          ),
+      );
+      statements.push(
+        db
+          .prepare("DELETE FROM kv_blobs WHERE key = ? AND EXISTS (SELECT 1 FROM kv_blobs WHERE key = ? AND etag = ?)")
+          .bind(legacy.key, options.manifestKey, nextEtag),
+      );
+    } else if (options.onlyIfMissing) {
+      for (const blob of blobs) {
+        statements.push(
+          db
+            .prepare("INSERT OR IGNORE INTO kv_blobs (key, value, etag, updated_at) VALUES (?, ?, ?, ?)")
+            .bind(blob.key, blob.value, nextEtag, now),
+        );
+      }
+      for (const item of options.puts) {
+        statements.push(
+          db
+            .prepare(
+              "INSERT INTO kv_blobs (key, value, etag, updated_at) SELECT ?, ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM kv_blobs WHERE key = ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, etag = excluded.etag, updated_at = excluded.updated_at",
+            )
+            .bind(item.key, item.value, nextEtag, now, options.manifestKey),
+        );
+      }
+      for (const key of deletes) {
+        statements.push(
+          db
+            .prepare("DELETE FROM kv_blobs WHERE key = ? AND NOT EXISTS (SELECT 1 FROM kv_blobs WHERE key = ?)")
+            .bind(key, options.manifestKey),
+        );
+      }
+      manifestStmtIndex = statements.length;
+      statements.push(
+        db
+          .prepare("INSERT OR IGNORE INTO kv_blobs (key, value, etag, updated_at) VALUES (?, ?, ?, ?)")
+          .bind(options.manifestKey, options.manifestValue, nextEtag, now),
+      );
+    } else if (options.expectedEtag) {
+      for (const blob of blobs) {
+        statements.push(
+          db
+            .prepare("INSERT OR IGNORE INTO kv_blobs (key, value, etag, updated_at) VALUES (?, ?, ?, ?)")
+            .bind(blob.key, blob.value, nextEtag, now),
+        );
+      }
+      for (const item of options.puts) {
+        statements.push(
+          db
+            .prepare(
+              "INSERT INTO kv_blobs (key, value, etag, updated_at) SELECT ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM kv_blobs WHERE key = ? AND etag = ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, etag = excluded.etag, updated_at = excluded.updated_at",
+            )
+            .bind(item.key, item.value, nextEtag, now, options.manifestKey, options.expectedEtag),
+        );
+      }
+      for (const key of deletes) {
+        statements.push(
+          db
+            .prepare("DELETE FROM kv_blobs WHERE key = ? AND EXISTS (SELECT 1 FROM kv_blobs WHERE key = ? AND etag = ?)")
+            .bind(key, options.manifestKey, options.expectedEtag),
+        );
+      }
+      manifestStmtIndex = statements.length;
+      statements.push(
+        db
+          .prepare("UPDATE kv_blobs SET value = ?, etag = ?, updated_at = ? WHERE key = ? AND etag = ?")
+          .bind(options.manifestValue, nextEtag, now, options.manifestKey, options.expectedEtag),
+      );
+    } else {
+      for (const blob of blobs) {
+        statements.push(
+          db
+            .prepare("INSERT OR IGNORE INTO kv_blobs (key, value, etag, updated_at) VALUES (?, ?, ?, ?)")
+            .bind(blob.key, blob.value, nextEtag, now),
+        );
+      }
+      for (const item of options.puts) {
+        statements.push(
+          db
+            .prepare(
+              "INSERT INTO kv_blobs (key, value, etag, updated_at) VALUES (?, ?, ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, etag = excluded.etag, updated_at = excluded.updated_at",
+            )
+            .bind(item.key, item.value, nextEtag, now),
+        );
+      }
+      for (const key of deletes) {
+        statements.push(db.prepare("DELETE FROM kv_blobs WHERE key = ?").bind(key));
+      }
+      manifestStmtIndex = statements.length;
+      statements.push(
+        db
+          .prepare(
+            "INSERT INTO kv_blobs (key, value, etag, updated_at) VALUES (?, ?, ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, etag = excluded.etag, updated_at = excluded.updated_at",
+          )
+          .bind(options.manifestKey, options.manifestValue, nextEtag, now),
+      );
+    }
+
+    if (typeof db.batch === "function") {
+      const results = await db.batch(statements);
+      const manifestRes = results[manifestStmtIndex];
+      return (manifestRes?.meta?.changes ?? 0) > 0 ? nextEtag : null;
+    }
+
+    let manifestChanges = 0;
+    for (let i = 0; i < statements.length; i++) {
+      const res = await statements[i]!.run();
+      if (i === manifestStmtIndex) {
+        manifestChanges = res.meta?.changes ?? 0;
+      }
+    }
+    return manifestChanges > 0 ? nextEtag : null;
+  }
+
+  if (mode === "r2") {
+    if (!env.STORE_BUCKET) throw new Error("STORE_BUCKET R2 绑定缺失");
+    const bucket = env.STORE_BUCKET;
+
+    if (options.onlyIfMissing && options.legacyGuard) {
+      const legacyCheck = await cfStoreGetIfChanged(
+        options.legacyGuard.key,
+        options.legacyGuard.expectedEtag,
+      );
+      if (legacyCheck.status !== "unchanged") {
+        return null;
+      }
+    }
+
+    // Write blobs and entities BEFORE updating manifest so readers never observe dangling refs.
+    await runWithConcurrency(blobs, R2_LIST_VALUES_CONCURRENCY, async (blob) => {
+      await bucket.put(blob.key, blob.value, {
+        httpMetadata: { contentType: "text/plain; charset=utf-8" },
+      });
+    });
+    await runWithConcurrency(options.puts, R2_LIST_VALUES_CONCURRENCY, async (item) => {
+      await bucket.put(item.key, item.value, {
+        httpMetadata: { contentType: "application/json; charset=utf-8" },
+      });
+    });
+
+    const onlyIf = options.onlyIfMissing
+      ? { etagDoesNotMatch: "*" }
+      : options.expectedEtag
+        ? { etagMatches: options.expectedEtag }
+        : undefined;
+
+    const saved = await bucket.put(options.manifestKey, options.manifestValue, {
+      ...(onlyIf ? { onlyIf } : {}),
+      httpMetadata: { contentType: "application/json; charset=utf-8" },
+    });
+    if (!saved) return null;
+
+    const committedEtag = saved.httpEtag ?? saved.etag ?? nextEtag;
+
+    if (options.replacePrefix) {
+      const keepKeys = new Set<string>([
+        options.manifestKey,
+        ...blobs.map((b) => b.key),
+        ...options.puts.map((p) => p.key),
+      ]);
+      const existingKeys = await cfStoreListKeys(options.replacePrefix, 1000);
+      const staleKeys = existingKeys.filter((k) => !keepKeys.has(k));
+      await runWithConcurrency(staleKeys, R2_LIST_VALUES_CONCURRENCY, async (key) => {
+        await bucket.delete(key);
+      });
+    } else {
+      const toDelete = [...deletes];
+      if (options.legacyGuard) toDelete.push(options.legacyGuard.key);
+      await runWithConcurrency(toDelete, R2_LIST_VALUES_CONCURRENCY, async (key) => {
+        await bucket.delete(key);
+      });
+    }
+
+    return committedEtag;
+  }
+
+  return null;
+}
 
 export async function cfStoreListValues(
   prefix: string,
