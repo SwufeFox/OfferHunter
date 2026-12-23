@@ -1,4 +1,10 @@
 import {
+  combineAbortSignal,
+  createRouteAbortController,
+  getLlmStreamTimeoutMs,
+  isTimeoutError,
+} from "@/lib/abort-signal";
+import {
   renderOfferHunterHtml,
   renderOfferHunterLatex,
   renderOfferHunterMarkdown,
@@ -6,6 +12,7 @@ import {
 import { AGENT_SKILLS } from "@/lib/agents/skills";
 import { buildLlmHeaders, forkOpenAIMessages } from "@/lib/llm-session";
 import { guardApiRequest } from "@/lib/security/access";
+import { acquireRunSlot, buildRunSlotBusyResponse } from "@/lib/security/rate-limit";
 import { recordBetaTokenUsage, type LlmUsagePayload } from "@/lib/security/beta-budget";
 import { projectClientResume, readStore, updateStore } from "@/lib/storage/db";
 import { indexResumeSources, materialLimits } from "@/lib/resume-evidence";
@@ -185,9 +192,19 @@ export async function POST(req: Request) {
     return new Response(JSON.stringify({ error: "服务端未配置模型密钥" }), { status: 500 });
   }
 
+  const releaseRunSlot = acquireRunSlot(wid);
+  if (!releaseRunSlot) {
+    return buildRunSlotBusyResponse(access.workspaceCookie);
+  }
+
+  const routeAbort = createRouteAbortController(req.signal);
   const encoder = new TextEncoder();
 
   const stream = new ReadableStream({
+    cancel() {
+      routeAbort.abort();
+      releaseRunSlot();
+    },
     async start(controller) {
       const send = (event: string, data: unknown) => {
         try {
@@ -217,7 +234,7 @@ export async function POST(req: Request) {
         const endpoint = `${baseUrl.replace(/\/+$/, "")}/chat/completions`;
         const upstream = await fetch(endpoint, {
           method: "POST",
-          signal: req.signal,
+          signal: combineAbortSignal(getLlmStreamTimeoutMs(), routeAbort.signal),
           headers: buildLlmHeaders(apiKey, wid),
           body: JSON.stringify({
             model: modelId,
@@ -286,6 +303,8 @@ export async function POST(req: Request) {
           projects: parsed.projects,
         });
 
+        if (routeAbort.signal.aborted) return;
+
         const now = Date.now();
         const recordId = `gen-${now}-${Math.random().toString(36).slice(2, 6)}`;
 
@@ -327,8 +346,12 @@ export async function POST(req: Request) {
           meta: { style, durationMs: Date.now() - startedAt },
         });
       } catch (err) {
-        if (!req.signal.aborted) {
-          const message = err instanceof Error ? err.message : String(err);
+        if (!routeAbort.signal.aborted && !req.signal.aborted) {
+          const message = isTimeoutError(err)
+            ? "模型响应超时，请稍后重试。"
+            : err instanceof Error
+              ? err.message
+              : String(err);
           void recordTelemetryEvent({
             workspaceId: wid,
             event: "resume_error",
@@ -337,6 +360,8 @@ export async function POST(req: Request) {
           send("error", { message });
         }
       } finally {
+        routeAbort.cleanup();
+        releaseRunSlot();
         try {
           controller.close();
         } catch {

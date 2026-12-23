@@ -1,3 +1,4 @@
+import { combineAbortSignal } from "@/lib/abort-signal";
 import { buildLlmHeaders } from "@/lib/llm-session";
 import { sanitizeResumeCss } from "@/lib/resume-html";
 import { SafeUrlError, safeFetch, validateSafeUrl } from "@/lib/security/safe-fetch";
@@ -90,11 +91,6 @@ export function neutralAesthetic(url: string, reason: string): EmployerAesthetic
     inspectedUrl: url,
     liveInspected: false,
   };
-}
-
-function combineAbortSignal(timeoutMs: number, signal?: AbortSignal): AbortSignal {
-  const timeoutSignal = AbortSignal.timeout(timeoutMs);
-  return signal ? AbortSignal.any([signal, timeoutSignal]) : timeoutSignal;
 }
 
 export async function inspectEmployerWebsite(

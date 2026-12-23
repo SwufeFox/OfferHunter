@@ -78,12 +78,14 @@ export function createMentorTools(state: MentorRunState, firstProfile = false): 
           },
         } as never,
       },
-      async execute(args) {
+      async execute(args, _ctx, signal) {
+        signal?.throwIfAborted();
         const text = await inspectPublicWork({
           url: typeof args.url === "string" ? args.url : undefined,
           githubAuthor: typeof args.githubAuthor === "string" ? args.githubAuthor : undefined,
           repoKeyword: typeof args.repoKeyword === "string" ? args.repoKeyword : undefined,
         });
+        signal?.throwIfAborted();
         return { text };
       },
     },
@@ -124,9 +126,11 @@ export function createMentorTools(state: MentorRunState, firstProfile = false): 
           required: ["urls"],
         } as never,
       },
-      async execute(args) {
+      async execute(args, _ctx, signal) {
+        signal?.throwIfAborted();
         const urls = Array.isArray(args.urls) ? args.urls.map(String) : [];
         const audits = await auditUrlsAccessibility(urls);
+        signal?.throwIfAborted();
         state.linkAudits = audits;
         return {
           text: JSON.stringify(audits, null, 2),
@@ -291,6 +295,7 @@ export const toxicMentorProgram: Program = async (task, run) => {
   let nudged = false;
 
   for (let turn = 1; turn <= 6; turn++) {
+    run.signal?.throwIfAborted();
     const forceCommit = turn >= 3;
     if (forceCommit && !nudged) {
       nudged = true;
@@ -320,6 +325,7 @@ export const toxicMentorProgram: Program = async (task, run) => {
     }
 
     const results = await session.execute(reply, context, turn);
+    run.signal?.throwIfAborted();
     history = [...history, reply, ...results];
 
     const committed = results.some((r) => r.toolName === "commit_mentor_turn" && !r.isError);
