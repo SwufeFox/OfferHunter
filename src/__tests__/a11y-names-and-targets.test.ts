@@ -5,6 +5,7 @@ import path from "node:path";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { FeedbackAndPrivacyBar } from "../components/app/FeedbackAndPrivacyBar.tsx";
+import { MaterialVaultPanel } from "../components/app/MaterialVaultPanel.tsx";
 
 const repoRoot = process.cwd();
 
@@ -134,6 +135,113 @@ describe("ResumeEvidence line-edit button label-in-name", () => {
     assert.ok(
       ariaLabelTemplate.startsWith("编辑这一行"),
       `Expected line-edit button aria-label to start with "编辑这一行", got: ${ariaLabelTemplate}`,
+    );
+  });
+});
+
+describe("MaterialVaultPanel note disclosure state (WCAG 4.1.2 / G108)", () => {
+  it("renders collapsed 零散笔记 button with aria-expanded=\"false\" and no aria-controls", () => {
+    const html = renderToStaticMarkup(
+      React.createElement(MaterialVaultPanel, {
+        materials: [],
+        onStoreUpdated: () => {},
+      }),
+    );
+
+    const noteButtonMatch = html.match(
+      /<md-outlined-button[^>]*>[\s\S]*?零散笔记[\s\S]*?<\/md-outlined-button>/,
+    );
+    assert.ok(noteButtonMatch, "Expected 零散笔记 <md-outlined-button> in rendered HTML");
+    assert.match(
+      noteButtonMatch[0],
+      /\baria-expanded="false"/,
+      "Collapsed note toggle button must serialize aria-expanded=\"false\"",
+    );
+    assert.doesNotMatch(
+      noteButtonMatch[0],
+      /\baria-controls=/,
+      "Collapsed note toggle button must omit aria-controls when the form is unmounted",
+    );
+  });
+
+  it("wires useId, aria-expanded, conditional aria-controls, and matching form id in source", () => {
+    const source = readSource("src/components/app/MaterialVaultPanel.tsx");
+    assert.match(source, /import\s*\{[^}]*\buseId\b[^}]*\}\s*from\s*"react"/);
+    assert.match(source, /const\s+noteFormId\s*=\s*useId\(\)/);
+
+    const noteButtonBlock = source.match(
+      /<md-outlined-button[\s\S]*?\{addingNote \? "收起笔记" : "零散笔记"\}[\s\S]*?<\/md-outlined-button>/,
+    );
+    assert.ok(noteButtonBlock, "Expected 零散笔记 <md-outlined-button> in MaterialVaultPanel.tsx");
+    assert.match(noteButtonBlock[0], /aria-expanded=\{addingNote \? "true" : "false"\}/);
+    assert.match(
+      noteButtonBlock[0],
+      /aria-controls=\{addingNote \? noteFormId : undefined\}/,
+    );
+
+    const noteFormBlock = source.match(/\{addingNote && \(\s*<div[\s\S]*?记一条零散素材/);
+    assert.ok(noteFormBlock, "Expected inline note form container in MaterialVaultPanel.tsx");
+    assert.match(noteFormBlock[0], /id=\{noteFormId\}/);
+  });
+});
+
+describe("InviteGateModal loading fallback landmark (WCAG 1.3.1 & 4.1.2 / H101, ARIA11)", () => {
+  it("preserves native <main> landmark and nests <div role=\"status\" aria-live=\"polite\">", () => {
+    const source = readSource("src/app/page.tsx");
+    const inviteGateBlock = source.match(
+      /const InviteGateModal = dynamic\([\s\S]*?\);\n/,
+    );
+    assert.ok(inviteGateBlock, "Expected InviteGateModal dynamic import in src/app/page.tsx");
+
+    const mainOpenTag = inviteGateBlock[0].match(/<main\b[^>]*>/);
+    assert.ok(mainOpenTag, "Expected <main> in InviteGateModal loading fallback");
+    assert.doesNotMatch(
+      mainOpenTag[0],
+      /\brole=/,
+      "<main> must not have role=\"status\" overriding its native main landmark",
+    );
+
+    assert.match(
+      inviteGateBlock[0],
+      /<div\b[^>]*role="status"[^>]*aria-live="polite"[^>]*>[\s\S]*?<md-circular-progress\b[\s\S]*?<\/div>/,
+      "Expected nested <div role=\"status\" aria-live=\"polite\"> wrapping <md-circular-progress>",
+    );
+  });
+});
+
+describe("ResumeBuilderView renderOutlineLine heading levels (WCAG 1.3.1 & F43 / G115)", () => {
+  it("maps Markdown # through #### headings to h2 through h5 with no h1", () => {
+    const source = readSource("src/components/app/ResumeBuilderView.tsx");
+    const fnMatch = source.match(
+      /function renderOutlineLine\([\s\S]*?\n\}\n/,
+    );
+    assert.ok(fnMatch, "Expected renderOutlineLine in ResumeBuilderView.tsx");
+    const fnBody = fnMatch[0];
+
+    assert.doesNotMatch(
+      fnBody,
+      /<h1\b/,
+      "renderOutlineLine must not render <h1> inside <main> where page.tsx already renders <h1>",
+    );
+    assert.match(
+      fnBody,
+      /if \(line\.startsWith\("# "\) && !line\.startsWith\("##"\)\)[\s\S]*?<h2\b[\s\S]*?<\/h2>/,
+      "Expected # line to render <h2>",
+    );
+    assert.match(
+      fnBody,
+      /if \(line\.startsWith\("## "\)\)[\s\S]*?<h3\b[\s\S]*?<\/h3>/,
+      "Expected ## line to render <h3>",
+    );
+    assert.match(
+      fnBody,
+      /if \(line\.startsWith\("### "\)\)[\s\S]*?<h4\b[\s\S]*?<\/h4>/,
+      "Expected ### line to render <h4>",
+    );
+    assert.match(
+      fnBody,
+      /if \(line\.startsWith\("#### "\)\)[\s\S]*?<h5\b[\s\S]*?<\/h5>/,
+      "Expected #### line to render <h5>",
     );
   });
 });
