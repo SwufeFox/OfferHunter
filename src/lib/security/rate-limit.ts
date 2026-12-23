@@ -1,5 +1,13 @@
 import { createHash } from "node:crypto";
-import { cfStoreGet, cfStorePut, usesCloudStorage } from "@/lib/storage/cf-store";
+import {
+  cfD1RateLimitCheck,
+  cfD1RateLimitCheckBatch,
+  cfD1RateLimitPeek,
+  cfStoreGet,
+  cfStorePut,
+  getCloudStorageMode,
+  usesCloudStorage,
+} from "@/lib/storage/cf-store";
 
 interface BucketState {
   timestamps: number[];
@@ -18,8 +26,15 @@ export interface RateLimitResult {
   remaining: number;
 }
 
+export interface RateLimitCheckEntry {
+  key: string;
+  limit: number;
+  windowMs: number;
+}
+
 export interface RateLimitBackend {
   check(key: string, limit: number, windowMs: number): Promise<RateLimitResult>;
+  checkBatch?(entries: RateLimitCheckEntry[]): Promise<RateLimitResult[]>;
   peek(key: string, windowMs: number): Promise<number>;
 }
 
@@ -132,6 +147,9 @@ export class CloudRateLimitBackend implements RateLimitBackend {
   async check(key: string, limit: number, windowMs: number): Promise<RateLimitResult> {
     const storageKey = toCloudBucketKey(key);
     try {
+      if (getCloudStorageMode() === "d1") {
+        return await cfD1RateLimitCheck(storageKey, limit, windowMs);
+      }
       for (let attempt = 0; attempt < MAX_CAS_RETRIES; attempt++) {
         const now = Date.now();
         const cutoff = now - windowMs;
@@ -170,9 +188,37 @@ export class CloudRateLimitBackend implements RateLimitBackend {
     }
   }
 
+  async checkBatch(entries: RateLimitCheckEntry[]): Promise<RateLimitResult[]> {
+    if (entries.length === 0) return [];
+    if (entries.length === 1) {
+      const entry = entries[0];
+      return [await this.check(entry.key, entry.limit, entry.windowMs)];
+    }
+    if (getCloudStorageMode() === "d1") {
+      try {
+        return await cfD1RateLimitCheckBatch(
+          entries.map((entry) => ({
+            key: toCloudBucketKey(entry.key),
+            limit: entry.limit,
+            windowMs: entry.windowMs,
+          })),
+        );
+      } catch (err) {
+        console.error("[rate-limit] cloud store batch check failed, using local fallback:", err);
+        return Promise.all(
+          entries.map((entry) => this.fallback.check(entry.key, entry.limit, entry.windowMs)),
+        );
+      }
+    }
+    return Promise.all(entries.map((entry) => this.check(entry.key, entry.limit, entry.windowMs)));
+  }
+
   async peek(key: string, windowMs: number): Promise<number> {
     const storageKey = toCloudBucketKey(key);
     try {
+      if (getCloudStorageMode() === "d1") {
+        return await cfD1RateLimitPeek(storageKey, windowMs);
+      }
       const existing = await cfStoreGet(storageKey);
       if (!existing) return 0;
       const cutoff = Date.now() - windowMs;
@@ -210,6 +256,17 @@ export async function checkRateLimit(
   windowMs: number,
 ): Promise<RateLimitResult> {
   return getRateLimitBackend().check(key, limit, windowMs);
+}
+
+export async function checkRateLimits(
+  entries: RateLimitCheckEntry[],
+): Promise<RateLimitResult[]> {
+  if (entries.length === 0) return [];
+  const backend = getRateLimitBackend();
+  if (backend.checkBatch) {
+    return backend.checkBatch(entries);
+  }
+  return Promise.all(entries.map((entry) => backend.check(entry.key, entry.limit, entry.windowMs)));
 }
 
 export async function peekRateLimitCount(key: string, windowMs: number): Promise<number> {

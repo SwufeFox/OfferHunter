@@ -22,7 +22,7 @@ import {
   isRequestAuthenticated,
 } from "@/lib/security/access";
 import { getBetaBudgetSnapshot } from "@/lib/security/beta-budget";
-import { checkRateLimit, peekRateLimitCount } from "@/lib/security/rate-limit";
+import { checkRateLimit, checkRateLimits, peekRateLimitCount } from "@/lib/security/rate-limit";
 import {
   claimReferralAttribution,
   getOrCreateReferralStats,
@@ -251,15 +251,17 @@ export async function POST(req: Request) {
       );
     }
   } else if (body.action === "claim_referral") {
-    const ipRl = await checkRateLimit(`acct:referral:ip:${ip}`, 5, 10 * 60 * 1000);
+    const refBucket = sanitizeRefCode(body.refCode).toLowerCase() || "empty";
+    const [ipRl, refRl] = await checkRateLimits([
+      { key: `acct:referral:ip:${ip}`, limit: 5, windowMs: 10 * 60 * 1000 },
+      { key: `acct:referral:code:${refBucket}`, limit: 10, windowMs: 10 * 60 * 1000 },
+    ]);
     if (!ipRl.allowed) {
       return NextResponse.json(
         { error: `邀请码核验过于频繁，请 ${ipRl.retryAfterSec} 秒后再试。` },
         { status: 429, headers: { "Retry-After": String(ipRl.retryAfterSec) } },
       );
     }
-    const refBucket = sanitizeRefCode(body.refCode).toLowerCase() || "empty";
-    const refRl = await checkRateLimit(`acct:referral:code:${refBucket}`, 10, 10 * 60 * 1000);
     if (!refRl.allowed) {
       return NextResponse.json(
         { error: `该邀请码当前请求过多，请 ${refRl.retryAfterSec} 秒后再试。` },

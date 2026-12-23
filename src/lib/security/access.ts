@@ -12,7 +12,7 @@ import {
 } from "./session";
 import { getAccountById, readAccountCookie, readEffectiveTier } from "./accounts";
 import { recordBetaAiCall } from "./beta-budget";
-import { checkRateLimit } from "./rate-limit";
+import { checkRateLimits } from "./rate-limit";
 import { deriveSigningKey, safeEqual } from "./signing-secret";
 import { getDefaultTier, getTierConfig, type TierConfig, type UserTier } from "./tiers";
 
@@ -208,7 +208,14 @@ export async function guardApiRequest(
       ip,
       accountId: account?.id ?? null,
     });
-    const shortCheck = await checkRateLimit(shortKey, cfg.shortLimit, cfg.shortWindowMs);
+    const checks = cfg.dailyLimit
+      ? [
+          { key: shortKey, limit: cfg.shortLimit, windowMs: cfg.shortWindowMs },
+          { key: dailyKey, limit: cfg.dailyLimit, windowMs: 24 * 60 * 60 * 1000 },
+        ]
+      : [{ key: shortKey, limit: cfg.shortLimit, windowMs: cfg.shortWindowMs }];
+
+    const [shortCheck, dailyCheck] = await checkRateLimits(checks);
     if (!shortCheck.allowed) {
       const upgradeHint =
         tier === "free"
@@ -236,30 +243,27 @@ export async function guardApiRequest(
       };
     }
 
-    if (cfg.dailyLimit) {
-      const dailyCheck = await checkRateLimit(dailyKey, cfg.dailyLimit, 24 * 60 * 60 * 1000);
-      if (!dailyCheck.allowed) {
-        const upgradeHint =
-          tier !== "ultra" ? `升级 ${tier === "free" ? "Pro / Ultra" : "Ultra"} 即可解锁更高每日配额。` : "";
-        return {
-          ok: false,
-          response: new Response(
-            JSON.stringify({
-              error: `今日 ${tierConfig.name} 档位使用额度已达上限。${upgradeHint}`,
-              code: "DAILY_LIMIT_REACHED",
-              tier,
-            }),
-            {
-              status: 429,
-              headers: {
-                "Content-Type": "application/json; charset=utf-8",
-                "Cache-Control": "private, no-store",
-                "Retry-After": String(dailyCheck.retryAfterSec),
-              },
+    if (dailyCheck && !dailyCheck.allowed) {
+      const upgradeHint =
+        tier !== "ultra" ? `升级 ${tier === "free" ? "Pro / Ultra" : "Ultra"} 即可解锁更高每日配额。` : "";
+      return {
+        ok: false,
+        response: new Response(
+          JSON.stringify({
+            error: `今日 ${tierConfig.name} 档位使用额度已达上限。${upgradeHint}`,
+            code: "DAILY_LIMIT_REACHED",
+            tier,
+          }),
+          {
+            status: 429,
+            headers: {
+              "Content-Type": "application/json; charset=utf-8",
+              "Cache-Control": "private, no-store",
+              "Retry-After": String(dailyCheck.retryAfterSec),
             },
-          ),
-        };
-      }
+          },
+        ),
+      };
     }
 
     if (options.rateLimit === "ai") {
