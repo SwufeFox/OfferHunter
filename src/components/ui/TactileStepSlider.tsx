@@ -147,7 +147,7 @@ export function TactileStepSlider<T extends string>({
       >
         {/* Outer thick rounded pill rail */}
         <div
-          className={`relative w-full overflow-hidden rounded-full bg-[var(--md-sys-color-surface-container)] shadow-inner ${
+          className={`relative w-full overflow-hidden rounded-full border border-[var(--app-color-input-border)] bg-[var(--md-sys-color-surface-container)] shadow-inner ${
             compact ? "h-4 sm:h-3.5" : "h-4.5 sm:h-4"
           }`}
         >
@@ -199,7 +199,11 @@ export function TactileStepSlider<T extends string>({
 
         {/* Large crisp white draggable thumb */}
         <div
-          className="slider-thumb-transition pointer-events-none absolute top-1/2 z-20 -translate-x-1/2 -translate-y-1/2 rounded-full bg-white"
+          className={`slider-thumb-transition pointer-events-none absolute top-1/2 z-20 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 bg-white ${
+            dragging
+              ? "border-[var(--app-color-input-border-focus)]"
+              : "border-[var(--app-color-input-border)]"
+          }`}
           data-dragging={dragging ? "true" : undefined}
           style={{
             left: `calc(${visualPct}% * 0.90 + 5%)`,

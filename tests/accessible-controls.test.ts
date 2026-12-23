@@ -37,11 +37,14 @@ describe("WCAG 2.2 AA contrast tokens & MaterialProvider hydration", () => {
     const css = fs.readFileSync(path.join(ROOT, "src/app/globals.css"), "utf8");
 
     const placeholderMatch = css.match(/--app-color-placeholder:\s*(#[0-9a-fA-F]{6})\s*;/);
+    const iconMutedMatch = css.match(/--app-color-icon-muted:\s*(#[0-9a-fA-F]{6})\s*;/);
     const borderMatch = css.match(/--app-color-input-border:\s*(#[0-9a-fA-F]{6})\s*;/);
     assert.ok(placeholderMatch, "Expected --app-color-placeholder token in globals.css");
+    assert.ok(iconMutedMatch, "Expected --app-color-icon-muted token in globals.css");
     assert.ok(borderMatch, "Expected --app-color-input-border token in globals.css");
 
     const placeholderHex = placeholderMatch[1];
+    const iconMutedHex = iconMutedMatch[1];
     const borderHex = borderMatch[1];
 
     // SC 1.4.3 (>= 4.5:1) for placeholder text on both white and surface-container-low
@@ -54,7 +57,17 @@ describe("WCAG 2.2 AA contrast tokens & MaterialProvider hydration", () => {
       `Expected ${placeholderHex} on #f0f4f9 >= 4.5:1`,
     );
 
-    // SC 1.4.11 (>= 3.0:1) for input borders on both white and surface-container-low
+    // SC 1.4.11 (>= 3.0:1) for muted icons on white and bg-slate-50/60 (#fbfcfd) / slate-50 (#f8fafc)
+    assert.ok(
+      contrastRatio(iconMutedHex, "#ffffff") >= 3.0,
+      `Expected ${iconMutedHex} on #ffffff >= 3:1`,
+    );
+    assert.ok(
+      contrastRatio(iconMutedHex, "#f8fafc") >= 3.0,
+      `Expected ${iconMutedHex} on #f8fafc >= 3:1`,
+    );
+
+    // SC 1.4.11 (>= 3.0:1) for input/slider borders on white, surface-container-low, and surface-container
     assert.ok(
       contrastRatio(borderHex, "#ffffff") >= 3.0,
       `Expected ${borderHex} on #ffffff >= 3:1`,
@@ -62,6 +75,10 @@ describe("WCAG 2.2 AA contrast tokens & MaterialProvider hydration", () => {
     assert.ok(
       contrastRatio(borderHex, "#f0f4f9") >= 3.0,
       `Expected ${borderHex} on #f0f4f9 >= 3:1`,
+    );
+    assert.ok(
+      contrastRatio(borderHex, "#e9eef6") >= 3.0,
+      `Expected ${borderHex} on #e9eef6 >= 3:1`,
     );
 
     // .gemini-spark-box uses --app-color-input-border at rest and keeps :focus-within
@@ -77,6 +94,7 @@ describe("WCAG 2.2 AA contrast tokens & MaterialProvider hydration", () => {
       path.join(ROOT, "src/components/material/MaterialProvider.tsx"),
       "utf8",
     );
+    assert.match(providerSrc, /setProperty\("--app-color-icon-muted",\s*mutedColor\)/);
     assert.match(providerSrc, /setProperty\("--app-color-placeholder",\s*mutedColor\)/);
     assert.match(providerSrc, /setProperty\("--app-color-input-border",\s*inputBorderColor\)/);
     assert.match(
@@ -92,16 +110,19 @@ describe("WCAG 2.2 AA contrast tokens & MaterialProvider hydration", () => {
 
       assert.ok(
         contrastRatio(placeholderHex, "#ffffff") >= 4.5 &&
-          contrastRatio(placeholderHex, "#f0f4f9") >= 4.5,
-        `Seed ${seed}: placeholder ${placeholderHex} must be >= 4.5:1`,
+          contrastRatio(placeholderHex, "#f0f4f9") >= 4.5 &&
+          contrastRatio(placeholderHex, "#f8fafc") >= 3.0,
+        `Seed ${seed}: placeholder/icon-muted ${placeholderHex} must meet contrast requirements`,
       );
       assert.ok(
         contrastRatio(borderHex, "#ffffff") >= 3.0 &&
-          contrastRatio(borderHex, "#f0f4f9") >= 3.0,
-        `Seed ${seed}: border ${borderHex} must be >= 3:1`,
+          contrastRatio(borderHex, "#f0f4f9") >= 3.0 &&
+          contrastRatio(borderHex, "#e9eef6") >= 3.0,
+        `Seed ${seed}: border ${borderHex} must be >= 3:1 on #ffffff, #f0f4f9, and #e9eef6`,
       );
       assert.ok(
-        contrastRatio(focusHex, "#ffffff") >= 3.0,
+        contrastRatio(focusHex, "#ffffff") >= 3.0 &&
+          contrastRatio(focusHex, "#e9eef6") >= 3.0,
         `Seed ${seed}: focus border ${focusHex} must be >= 3:1`,
       );
     }
@@ -125,6 +146,8 @@ import {
   AccessibleSelect,
 } from "../../src/components/ui/FormField.tsx";
 import { TierBadgeButton } from "../../src/components/app/TierBadgeButton.tsx";
+import { TactileStepSlider } from "../../src/components/ui/TactileStepSlider.tsx";
+import { StepStatusIndicator } from "../../src/components/ui/StepStatusIndicator.tsx";
 
 const outlinedHtml = renderToStaticMarkup(
   <FormField label="邮箱" error="格式不正确" id="email-field">
@@ -168,7 +191,24 @@ const proBadgeHtml = renderToStaticMarkup(
   />
 );
 
-console.log(JSON.stringify({ outlinedHtml, embeddedHtml, textareaHtml, selectHtml, proBadgeHtml }));
+const sliderHtml = renderToStaticMarkup(
+  <TactileStepSlider
+    label="面试官风格"
+    options={[
+      { id: "mild", label: "温和引导" },
+      { id: "sharp", label: "犀利面试官" },
+      { id: "roast", label: "魔鬼压面" },
+    ]}
+    value="mild"
+    onChange={() => {}}
+  />
+);
+
+const pendingStepHtml = renderToStaticMarkup(
+  <StepStatusIndicator status="pending" />
+);
+
+console.log(JSON.stringify({ outlinedHtml, embeddedHtml, textareaHtml, selectHtml, proBadgeHtml, sliderHtml, pendingStepHtml }));
 `,
       "utf8",
     );
@@ -188,9 +228,15 @@ console.log(JSON.stringify({ outlinedHtml, embeddedHtml, textareaHtml, selectHtm
     );
 
     const stdout = execFileSync(process.execPath, [outFile], { cwd: ROOT, encoding: "utf8" });
-    const { outlinedHtml, embeddedHtml, textareaHtml, selectHtml, proBadgeHtml } = JSON.parse(
-      stdout,
-    ) as Record<string, string>;
+    const {
+      outlinedHtml,
+      embeddedHtml,
+      textareaHtml,
+      selectHtml,
+      proBadgeHtml,
+      sliderHtml,
+      pendingStepHtml,
+    } = JSON.parse(stdout) as Record<string, string>;
 
     // Outlined input preserves FormField ARIA contract + border/focus/placeholder tokens
     assert.match(outlinedHtml, /id="email-field"/);
@@ -216,10 +262,38 @@ console.log(JSON.stringify({ outlinedHtml, embeddedHtml, textareaHtml, selectHtm
     assert.match(proBadgeHtml, /bg-\[#0b0d17\][^"]*text-white[^>]*>NEW</);
     assert.doesNotMatch(proBadgeHtml, /bg-white\/20[^>]*>NEW</);
     assert.ok(contrastRatio("#ffffff", "#0b0d17") >= 19.0);
+
+    // TactileStepSlider binds pill rail (1px) and white thumb (2px) to semantic contrast border tokens
+    assert.match(
+      sliderHtml,
+      /rounded-full border border-\[var\(--app-color-input-border\)\] bg-\[var\(--md-sys-color-surface-container\)\]/,
+    );
+    assert.match(
+      sliderHtml,
+      /slider-thumb-transition[^>]*rounded-full border-2 bg-white border-\[var\(--app-color-input-border\)\]/,
+    );
+    const sliderSrc = fs.readFileSync(
+      path.join(ROOT, "src/components/ui/TactileStepSlider.tsx"),
+      "utf8",
+    );
+    assert.match(
+      sliderSrc,
+      /dragging\s*\?\s*"border-\[var\(--app-color-input-border-focus\)\]"\s*:\s*"border-\[var\(--app-color-input-border\)\]"/,
+    );
+
+    // StepStatusIndicator pending icon uses --app-color-icon-muted instead of text-slate-400
+    assert.match(pendingStepHtml, /text-\[var\(--app-color-icon-muted\)\]/);
+    assert.doesNotMatch(pendingStepHtml, /\btext-slate-400\b/);
+    const stepIndicatorSrc = fs.readFileSync(
+      path.join(ROOT, "src/components/ui/StepStatusIndicator.tsx"),
+      "utf8",
+    );
+    assert.doesNotMatch(stepIndicatorSrc, /\btext-slate-400\b/);
   });
 
-  it("migrates all eight audited components to shared accessible primitives without raw text inputs or dimmed placeholders", () => {
+  it("migrates all nine audited components to shared accessible primitives without raw text inputs or dimmed placeholders", () => {
     const auditedFiles = [
+      "src/components/app/ProfileMentorView.tsx",
       "src/components/app/ResumeBuilderView.tsx",
       "src/components/OfferHuntWorkspace.tsx",
       "src/components/app/ImportJdDrawer.tsx",
