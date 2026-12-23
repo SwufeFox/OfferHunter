@@ -43,7 +43,12 @@ function getAgentBaseUrl(): string {
   return (process.env.OFFERHUNT_AGENT_URL ?? "").trim().replace(/\/+$/, "");
 }
 
-function buildAgentHeaders(): HeadersInit {
+export const AGENT_INTERNAL_HEADER = "x-offerhunt-agent-internal";
+
+const MAX_ACTIVE_STAGE_LENGTH = 120;
+const MAX_LAST_ERROR_LENGTH = 500;
+
+function buildAgentHeaders(internal = false): HeadersInit {
   const headers: Record<string, string> = {
     "Content-Type": "application/json",
   };
@@ -51,23 +56,21 @@ function buildAgentHeaders(): HeadersInit {
   if (secret) {
     headers["x-offerhunt-agent-secret"] = secret;
   }
+  if (internal) {
+    headers[AGENT_INTERNAL_HEADER] = "1";
+  }
   return headers;
 }
 
-/**
- * Sends a request to the per-workspace Cloudflare Agent Durable Object
- * (`/agents/offer-hunt-agent/{workspaceId}`).
- * Uses zero-hop Service Binding when running on Cloudflare Workers,
- * or HTTP fetch when OFFERHUNT_AGENT_URL is configured (e.g. local `wrangler dev`).
- */
-export async function callCloudflareAgent(
+async function sendCloudflareAgentRequest(
   workspaceId: string,
-  init: { method?: "GET" | "POST"; body?: Record<string, unknown> } = {},
+  init: { method?: "GET" | "POST"; body?: Record<string, unknown> },
+  internal: boolean,
 ): Promise<Response | null> {
   const safeWid = workspaceId.replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 64) || "default";
   const agentPath = `/agents/offer-hunt-agent/${safeWid}`;
   const method = init.method ?? "GET";
-  const headers = buildAgentHeaders();
+  const headers = buildAgentHeaders(internal);
   const body = init.body ? JSON.stringify({ ...init.body, workspaceId: safeWid }) : undefined;
 
   const binding = getServiceBinding();
@@ -96,6 +99,19 @@ export async function callCloudflareAgent(
   } catch {
     return null;
   }
+}
+
+/**
+ * Sends a request to the per-workspace Cloudflare Agent Durable Object
+ * (`/agents/offer-hunt-agent/{workspaceId}`).
+ * Uses zero-hop Service Binding when running on Cloudflare Workers,
+ * or HTTP fetch when OFFERHUNT_AGENT_URL is configured (e.g. local `wrangler dev`).
+ */
+export async function callCloudflareAgent(
+  workspaceId: string,
+  init: { method?: "GET" | "POST"; body?: Record<string, unknown> } = {},
+): Promise<Response | null> {
+  return sendCloudflareAgentRequest(workspaceId, init, false);
 }
 
 export async function getAgentRuntimeSnapshot(
@@ -130,8 +146,26 @@ export async function syncAgentStatus(
   },
 ): Promise<void> {
   if (!getServiceBinding() && !getAgentBaseUrl()) return;
-  await callCloudflareAgent(workspaceId, {
-    method: "POST",
-    body: { action: "sync_status", ...patch },
-  }).catch(() => undefined);
+  const sanitizedPatch = {
+    status: patch.status,
+    ...(patch.activeStage !== undefined
+      ? { activeStage: patch.activeStage.slice(0, MAX_ACTIVE_STAGE_LENGTH) }
+      : {}),
+    ...(patch.lastError !== undefined
+      ? {
+          lastError:
+            typeof patch.lastError === "string"
+              ? patch.lastError.slice(0, MAX_LAST_ERROR_LENGTH)
+              : null,
+        }
+      : {}),
+  };
+  await sendCloudflareAgentRequest(
+    workspaceId,
+    {
+      method: "POST",
+      body: { action: "sync_status", ...sanitizedPatch },
+    },
+    true,
+  ).catch(() => undefined);
 }
