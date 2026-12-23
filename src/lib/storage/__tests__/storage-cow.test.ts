@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
+import { AsyncLocalStorage } from "node:async_hooks";
 import { rm } from "node:fs/promises";
 import path from "node:path";
+import { performance } from "node:perf_hooks";
 import { describe, it } from "node:test";
 import { types } from "node:util";
 import {
@@ -1196,6 +1198,486 @@ describe("CoW draft & storage optimizations", () => {
       ]);
     } finally {
       setCfContext(undefined);
+    }
+  });
+});
+
+function createDeferred<T = void>() {
+  let resolve!: (value: T | PromiseLike<T>) => void;
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+interface InternalWorkspaceCache {
+  snapshot: { fingerprint: string; db: OfferHuntDatabase } | null;
+  pending: unknown;
+  lastCheckedAt: number;
+  cacheGeneration: number;
+}
+
+interface InternalStoreLock {
+  readers: number;
+  writer: boolean;
+  waiters: Array<{ type: "read" | "write" }>;
+}
+
+function getWorkspaceCacheEntry(wid: string): InternalWorkspaceCache | undefined {
+  const holder = globalThis as unknown as {
+    __offerhuntStoreCache?: { byWorkspace: Map<string, InternalWorkspaceCache> };
+  };
+  return holder.__offerhuntStoreCache?.byWorkspace.get(wid);
+}
+
+function getWorkspaceLockState(wid: string): InternalStoreLock | undefined {
+  const holder = globalThis as unknown as {
+    __offerhuntStoreLocks?: Map<string, InternalStoreLock>;
+  };
+  return holder.__offerhuntStoreLocks?.get(wid);
+}
+
+describe("Cloud lock bypass & monotonic cache publishing", () => {
+  it("resolves concurrent cloud getStoreSnapshot calls before a delayed updateStore finishes without acquiring store lock", async () => {
+    const mockD1 = createMockD1();
+    const wid = "testcloudconcwrite000001";
+    const writeStarted = createDeferred();
+    const releaseWrite = createDeferred();
+    let delayNextBatch = false;
+
+    const origBatch = mockD1.batch.bind(mockD1);
+    mockD1.batch = async (statements) => {
+      if (delayNextBatch) {
+        delayNextBatch = false;
+        writeStarted.resolve();
+        await releaseWrite.promise;
+      }
+      return origBatch(statements);
+    };
+
+    setCfContext({ STORE_DB: mockD1, OFFERHUNT_STORAGE: "d1" });
+    try {
+      await writeStore(wid, makeSampleDb());
+      await getStoreSnapshot(wid);
+
+      // Verify cloud operations do not create or acquire an in-process store lock
+      assert.equal(getWorkspaceLockState(wid), undefined);
+
+      delayNextBatch = true;
+      let writeFinished = false;
+      const writePromise = updateStore(wid, (draft) => {
+        draft.profile.name = "Updated During Concurrency";
+      }).then((res) => {
+        writeFinished = true;
+        return res;
+      });
+
+      await writeStarted.promise;
+      assert.equal(writeFinished, false);
+      assert.equal(getWorkspaceLockState(wid), undefined);
+
+      // Launch 5 concurrent reads while the cloud write is paused in-flight
+      const t0 = performance.now();
+      const snapshots = await Promise.all(
+        Array.from({ length: 5 }, () => getStoreSnapshot(wid)),
+      );
+      const elapsedMs = performance.now() - t0;
+
+      assert.equal(
+        writeFinished,
+        false,
+        "Concurrent cloud getStoreSnapshot calls must resolve before delayed updateStore finishes",
+      );
+      assert.ok(elapsedMs < 50, `Expected non-blocking concurrent reads, got ${elapsedMs.toFixed(2)}ms`);
+      for (const snap of snapshots) {
+        assert.equal(snap.db.profile.name, "林知行");
+      }
+
+      releaseWrite.resolve();
+      const updated = await writePromise;
+      assert.equal(writeFinished, true);
+      assert.equal(updated.profile.name, "Updated During Concurrency");
+
+      const afterSnap = await getStoreSnapshot(wid);
+      assert.equal(afterSnap.db.profile.name, "Updated During Concurrency");
+    } finally {
+      releaseWrite.resolve();
+      setCfContext(undefined);
+    }
+  });
+
+  it("resolves concurrent cloud getStoreSnapshot calls without blocking during a delayed multi-page R2 deleteStore", async () => {
+    const mockR2 = createMockR2();
+    const wid = "testcloudconcdelete00001";
+    const deletePageStarted = createDeferred();
+    const releaseDeletePage = createDeferred();
+    let trackDeletePages = false;
+    let listCalls = 0;
+
+    // Pause on the first deleteStore list page; cfStoreDeletePrefix paginates in chunks of 500
+    const origList = mockR2.list.bind(mockR2);
+    mockR2.list = async (options) => {
+      if (trackDeletePages) {
+        listCalls += 1;
+        if (listCalls === 1) {
+          deletePageStarted.resolve();
+          await releaseDeletePage.promise;
+        }
+      }
+      return origList(options);
+    };
+
+    setCfContext({ STORE_BUCKET: mockR2, OFFERHUNT_STORAGE: "r2" });
+    try {
+      await writeStore(wid, makeSampleDb());
+      // Seed >500 blob keys under the workspace prefix so cfStoreDeletePrefix takes >=2 pages
+      for (let i = 0; i < 505; i++) {
+        mockR2.objects.set(`workspaces/${wid}/blobs/pad-${i}`, {
+          value: "x",
+          etag: `pad-${i}`,
+        });
+      }
+      const beforeSnap = await getStoreSnapshot(wid);
+      assert.equal(beforeSnap.db.profile.name, "林知行");
+      assert.equal(getWorkspaceLockState(wid), undefined);
+
+      trackDeletePages = true;
+      let deleteFinished = false;
+      const deletePromise = deleteStore(wid).then((res) => {
+        deleteFinished = true;
+        return res;
+      });
+
+      await deletePageStarted.promise;
+      assert.equal(deleteFinished, false);
+
+      // Concurrent reads must not block on multi-page R2 delete pagination
+      const concurrentSnaps = await Promise.all([
+        getStoreSnapshot(wid),
+        getStoreSnapshot(wid),
+        getStoreSnapshot(wid),
+      ]);
+      assert.equal(
+        deleteFinished,
+        false,
+        "Concurrent cloud getStoreSnapshot calls must resolve before deleteStore finishes",
+      );
+      for (const snap of concurrentSnaps) {
+        assert.equal(snap.db.profile.name, "林知行");
+      }
+
+      releaseDeletePage.resolve();
+      const deletedDb = await deletePromise;
+      assert.equal(deleteFinished, true);
+      assert.equal(deletedDb.profile.name, "");
+      assert.ok(listCalls >= 2, `Expected multi-page R2 delete, saw ${listCalls} list calls`);
+
+      // Once reset completes, subsequent reads observe the empty workspace state
+      const afterSnap = await getStoreSnapshot(wid);
+      assert.equal(afterSnap.fingerprint, "missing");
+      assert.equal(afterSnap.db.profile.name, "");
+      assert.equal(afterSnap.db.offers.length, 0);
+    } finally {
+      releaseDeletePage.resolve();
+      setCfContext(undefined);
+    }
+  });
+
+  it("prevents a slow cloud getStoreSnapshot started before updateStore or deleteStore from overwriting newer cached snapshots", async () => {
+    const mockD1 = createMockD1();
+    const wid = "teststalereadrace0000001";
+    const manifestKey = `workspaces/${wid}/manifest.json`;
+    const profileKey = `workspaces/${wid}/profile.json`;
+
+    let pauseNextEntityFetch = false;
+    let pauseNextManifestRead = false;
+    let readPaused = createDeferred();
+    let releaseRead = createDeferred();
+
+    const origPrepare = mockD1.prepare.bind(mockD1);
+    mockD1.prepare = (sql: string) => {
+      const stmt = origPrepare(sql);
+      const origBind = stmt.bind.bind(stmt);
+      let boundArgs: unknown[] = [];
+      stmt.bind = (...args: unknown[]) => {
+        boundArgs = args;
+        return origBind(...args);
+      };
+      const origFirst = stmt.first.bind(stmt);
+      stmt.first = async <T>() => {
+        const result = await origFirst<T>();
+        if (pauseNextManifestRead && boundArgs.includes(manifestKey)) {
+          pauseNextManifestRead = false;
+          readPaused.resolve();
+          await releaseRead.promise;
+        }
+        return result;
+      };
+      const origAll = stmt.all.bind(stmt);
+      stmt.all = async <T>() => {
+        const result = await origAll<T>();
+        if (pauseNextEntityFetch && boundArgs.includes(profileKey)) {
+          pauseNextEntityFetch = false;
+          readPaused.resolve();
+          await releaseRead.promise;
+        }
+        return result;
+      };
+      return stmt;
+    };
+
+    setCfContext({ STORE_DB: mockD1, OFFERHUNT_STORAGE: "d1" });
+    try {
+      // Seed v1
+      await writeStore(wid, makeSampleDb());
+      const entryAfterSeed = getWorkspaceCacheEntry(wid)!;
+      assert.ok(entryAfterSeed);
+      const genAfterSeed = entryAfterSeed.cacheGeneration;
+      assert.equal(genAfterSeed, 1);
+
+      // Simulate another isolate writing v1-external so our slow read takes the "changed" publish path
+      const extProfile = JSON.parse(mockD1.rows.get(profileKey)!.value) as { name: string };
+      extProfile.name = "Stale External v1";
+      const extProfileRev = createRevisionToken();
+      mockD1.rows.set(profileKey, {
+        value: JSON.stringify(extProfile),
+        etag: extProfileRev,
+        updated_at: Date.now(),
+      });
+      const extManifest = JSON.parse(mockD1.rows.get(manifestKey)!.value) as {
+        branches: { profile: string };
+      };
+      extManifest.branches.profile = extProfileRev;
+      mockD1.rows.set(manifestKey, {
+        value: JSON.stringify(extManifest),
+        etag: createRevisionToken(),
+        updated_at: Date.now(),
+      });
+
+      // Part 1: Slow read fetches "Stale External v1" before committed updateStore, then pauses before publishSnapshot
+      pauseNextEntityFetch = true;
+      const slowReadBeforeUpdate = getStoreSnapshot(wid);
+      await readPaused.promise;
+
+      // Commit a newer updateStore while the slow read is paused
+      const committedV2 = await updateStore(wid, (draft) => {
+        draft.profile.name = "Committed v2";
+      });
+      assert.equal(committedV2.profile.name, "Committed v2");
+      const entryAfterUpdate = getWorkspaceCacheEntry(wid)!;
+      assert.equal(entryAfterUpdate.cacheGeneration, genAfterSeed + 1);
+      assert.equal(entryAfterUpdate.snapshot?.db.profile.name, "Committed v2");
+
+      // Release slow read — it must NOT regress WorkspaceCacheEntry.snapshot
+      releaseRead.resolve();
+      const slowResult1 = await slowReadBeforeUpdate;
+      assert.equal(slowResult1.db.profile.name, "Stale External v1");
+      assert.equal(
+        entryAfterUpdate.snapshot?.db.profile.name,
+        "Committed v2",
+        "Stale read must not overwrite newer snapshot from committed updateStore",
+      );
+      assert.equal(entryAfterUpdate.cacheGeneration, genAfterSeed + 1);
+
+      // Part 2: Slow read starts before committed deleteStore
+      readPaused = createDeferred();
+      releaseRead = createDeferred();
+      // Force the slow read to see a manifest change so it will attempt publishSnapshot
+      const extManifest2 = JSON.parse(mockD1.rows.get(manifestKey)!.value) as {
+        updatedAt: number;
+      };
+      extManifest2.updatedAt += 1;
+      mockD1.rows.set(manifestKey, {
+        value: JSON.stringify(extManifest2),
+        etag: createRevisionToken(),
+        updated_at: Date.now(),
+      });
+
+      pauseNextManifestRead = true;
+      const slowReadBeforeDelete = getStoreSnapshot(wid);
+      await readPaused.promise;
+
+      // Commit deleteStore while slow read is paused
+      await deleteStore(wid);
+      const entryAfterDelete = getWorkspaceCacheEntry(wid)!;
+      assert.equal(entryAfterDelete.cacheGeneration, genAfterSeed + 2);
+      assert.equal(entryAfterDelete.snapshot?.fingerprint, "missing");
+
+      // Release slow read — it must NOT resurrect pre-delete snapshot in cache
+      releaseRead.resolve();
+      await slowReadBeforeDelete;
+      assert.equal(
+        entryAfterDelete.snapshot?.fingerprint,
+        "missing",
+        "Stale read must not overwrite empty snapshot from committed deleteStore",
+      );
+      assert.equal(entryAfterDelete.snapshot?.db.profile.name, "");
+      assert.equal(entryAfterDelete.cacheGeneration, genAfterSeed + 2);
+    } finally {
+      releaseRead.resolve();
+      setCfContext(undefined);
+    }
+  });
+
+  it("keeps acquireStoreLock active to serialize local filesystem writeStore, updateStore, deleteStore, and reads", async () => {
+    setCfContext(undefined);
+    const localWid = "testlocallockserial00001";
+    const localDir = path.join(process.cwd(), ".offerhunt-data", "workspaces", localWid);
+
+    try {
+      await writeStore(localWid, makeSampleDb());
+
+      const order: string[] = [];
+      let queuedReadPromise!: Promise<Awaited<ReturnType<typeof getStoreSnapshot>>>;
+      let queuedUpdatePromise!: Promise<OfferHuntDatabase>;
+      let queuedWritePromise!: Promise<void>;
+      let queuedDeletePromise!: Promise<OfferHuntDatabase>;
+
+      const firstUpdatePromise = updateStore(localWid, (draft) => {
+        const lock = getWorkspaceLockState(localWid);
+        assert.ok(lock, "Local updateStore must acquire per-workspace store lock");
+        assert.equal(lock.writer, true, "Local updateStore must hold exclusive write lock");
+        draft.profile.name = "Local v1";
+
+        // Enqueue concurrent read, update, write, and delete while first writer holds lock
+        queuedReadPromise = getStoreSnapshot(localWid).then((snap) => {
+          order.push(`read:${snap.db.profile.name}`);
+          return snap;
+        });
+        queuedUpdatePromise = updateStore(localWid, (d2) => {
+          d2.profile.name = `${d2.profile.name}->v2`;
+        }).then((db) => {
+          order.push(`update2:${db.profile.name}`);
+          return db;
+        });
+        const replacement = makeSampleDb();
+        replacement.profile.name = "Local v3";
+        queuedWritePromise = writeStore(localWid, replacement).then(() => {
+          order.push("write3:Local v3");
+        });
+        queuedDeletePromise = deleteStore(localWid).then((db) => {
+          order.push(`delete:${db.profile.name}`);
+          return db;
+        });
+
+        assert.equal(lock.waiters.length, 4, "Concurrent local ops must wait in FIFO lock queue");
+        assert.deepEqual(
+          lock.waiters.map((w) => w.type),
+          ["read", "write", "write", "write"],
+        );
+      }).then((db) => {
+        order.push(`update1:${db.profile.name}`);
+        return db;
+      });
+
+      await firstUpdatePromise;
+      await Promise.all([
+        queuedReadPromise,
+        queuedUpdatePromise,
+        queuedWritePromise,
+        queuedDeletePromise,
+      ]);
+
+      assert.deepEqual(order, [
+        "update1:Local v1",
+        "read:Local v1",
+        "update2:Local v1->v2",
+        "write3:Local v3",
+        "delete:",
+      ]);
+
+      const lockAfter = getWorkspaceLockState(localWid);
+      assert.ok(lockAfter);
+      assert.equal(lockAfter.writer, false);
+      assert.equal(lockAfter.readers, 0);
+      assert.equal(lockAfter.waiters.length, 0);
+    } finally {
+      await rm(localDir, { recursive: true, force: true });
+    }
+  });
+
+  it("isolates in-flight cloud read promises across distinct Cloudflare Workers getCloudRequestContext() objects", async () => {
+    const cfContextALS = new AsyncLocalStorage<Record<string, unknown>>();
+    const mockD1 = createMockD1();
+    const wid = "testcfreqisolation000001";
+    const manifestKey = `workspaces/${wid}/manifest.json`;
+
+    const reqAPaused = createDeferred();
+    const releaseReqA = createDeferred();
+    let manifestReadCount = 0;
+
+    const origPrepare = mockD1.prepare.bind(mockD1);
+    mockD1.prepare = (sql: string) => {
+      const stmt = origPrepare(sql);
+      const origBind = stmt.bind.bind(stmt);
+      let boundArgs: unknown[] = [];
+      stmt.bind = (...args: unknown[]) => {
+        boundArgs = args;
+        return origBind(...args);
+      };
+      const origFirst = stmt.first.bind(stmt);
+      stmt.first = async <T>() => {
+        if (boundArgs.includes(manifestKey)) {
+          manifestReadCount += 1;
+          if (manifestReadCount === 1) {
+            reqAPaused.resolve();
+            await releaseReqA.promise;
+          }
+        }
+        return origFirst<T>();
+      };
+      return stmt;
+    };
+
+    const origDescriptor = Object.getOwnPropertyDescriptor(globalThis, CF_CONTEXT_SYMBOL);
+    Object.defineProperty(globalThis, CF_CONTEXT_SYMBOL, {
+      configurable: true,
+      get() {
+        return cfContextALS.getStore();
+      },
+    });
+
+    const env = { STORE_DB: mockD1, OFFERHUNT_STORAGE: "d1" };
+    try {
+      // Seed workspace in an initial request context
+      await cfContextALS.run({ env, ctx: {}, cf: {} }, () => writeStore(wid, makeSampleDb()));
+      manifestReadCount = 0;
+
+      // Start Request A (distinct context object) — its manifest read pauses at reqAPaused
+      let reqAFinished = false;
+      const reqAPromise = cfContextALS
+        .run({ env, ctx: {}, cf: {} }, () => getStoreSnapshot(wid))
+        .then((snap) => {
+          reqAFinished = true;
+          return snap;
+        });
+
+      await reqAPaused.promise;
+      assert.equal(reqAFinished, false);
+
+      // Start Request B (distinct context object) — must NOT await Request A's promise
+      const reqBSnap = await cfContextALS.run({ env, ctx: {}, cf: {} }, () =>
+        getStoreSnapshot(wid),
+      );
+      assert.equal(reqBSnap.db.profile.name, "林知行");
+      assert.equal(
+        reqAFinished,
+        false,
+        "Request B must resolve independently without awaiting Request A's in-flight promise",
+      );
+      assert.equal(manifestReadCount, 2, "Each distinct request context must run its own cloud read");
+
+      releaseReqA.resolve();
+      const reqASnap = await reqAPromise;
+      assert.equal(reqASnap.db.profile.name, "林知行");
+    } finally {
+      releaseReqA.resolve();
+      delete (globalThis as Record<PropertyKey, unknown>)[CF_CONTEXT_SYMBOL];
+      if (origDescriptor) {
+        Object.defineProperty(globalThis, CF_CONTEXT_SYMBOL, origDescriptor);
+      }
     }
   });
 });
