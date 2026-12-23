@@ -1,6 +1,10 @@
 import { createHash } from "node:crypto";
 import { NextResponse } from "next/server";
-import { AVATAR_PLACEHOLDER, resolveMaterialImageUrl } from "@/lib/avatar-placeholder";
+import {
+  AVATAR_PLACEHOLDER,
+  resolveMaterialImageUrl,
+  validateRasterAvatarDataUrl,
+} from "@/lib/avatar-placeholder";
 import { buildResumeDocumentHtml } from "@/lib/resume-html";
 import { createSampleDatabase } from "@/lib/sample-profile";
 import { guardApiRequest } from "@/lib/security/access";
@@ -204,20 +208,51 @@ export async function POST(req: Request) {
     if (body.materialId !== undefined && typeof body.materialId !== "string") {
       return NextResponse.json({ error: "素材标识格式无效。" }, { status: 400 });
     }
+    const hasMaterialId = typeof body.materialId === "string" && body.materialId.trim().length > 0;
+    const isClearingAvatar =
+      !hasMaterialId &&
+      (body.avatarUrl === null || body.avatarUrl === undefined || body.avatarUrl === "");
+
+    if (!hasMaterialId && !isClearingAvatar) {
+      const validation = validateRasterAvatarDataUrl(body.avatarUrl as string);
+      if (!validation.ok) {
+        return NextResponse.json(
+          {
+            error:
+              validation.reason === "too_large"
+                ? "头像图片过大，请使用不超过 5 MB 的 PNG、JPEG、WebP 或 GIF 图片。"
+                : "头像仅支持 PNG、JPEG、WebP 或 GIF 格式的 Base64 图片。",
+          },
+          { status: validation.reason === "too_large" ? 413 : 400 },
+        );
+      }
+    }
     let matchedMaterialId: string | undefined;
     let cleared = true;
+    let validationError: { status: 400 | 413; error: string } | null = null;
     const db = await updateStore(wid, (draft) => {
       const prevAvatar = draft.profile.avatarUrl;
       let nextAvatar: string | undefined;
 
-      if (typeof body.materialId === "string" && body.materialId.trim()) {
+      if (hasMaterialId) {
         const mat = draft.materials.find((m) => m.id === body.materialId);
         const resolved = resolveMaterialImageUrl(mat?.dataUrl, prevAvatar);
-        if (resolved && resolved.startsWith("data:image/")) {
+        if (resolved) {
+          const validation = validateRasterAvatarDataUrl(resolved);
+          if (!validation.ok) {
+            validationError = {
+              status: validation.reason === "too_large" ? 413 : 400,
+              error:
+                validation.reason === "too_large"
+                  ? "头像图片过大，请使用不超过 5 MB 的 PNG、JPEG、WebP 或 GIF 图片。"
+                  : "头像仅支持 PNG、JPEG、WebP 或 GIF 格式的 Base64 图片。",
+            };
+            return;
+          }
           nextAvatar = resolved;
           matchedMaterialId = mat?.id;
         }
-      } else if (typeof body.avatarUrl === "string" && body.avatarUrl.startsWith("data:image/")) {
+      } else if (typeof body.avatarUrl === "string" && body.avatarUrl.length > 0) {
         nextAvatar = body.avatarUrl;
         const matched = draft.materials.find(
           (m) => resolveMaterialImageUrl(m.dataUrl, prevAvatar) === nextAvatar,
@@ -238,6 +273,10 @@ export async function POST(req: Request) {
       draft.profile.avatarUrl = nextAvatar;
       cleared = !nextAvatar;
     });
+    if (validationError !== null) {
+      const err: { status: 400 | 413; error: string } = validationError;
+      return NextResponse.json({ error: err.error }, { status: err.status });
+    }
     return patchResponse(
       {
         action: "set_avatar",

@@ -1,7 +1,44 @@
 export const AVATAR_PLACEHOLDER = "{{OFFERHUNT_AVATAR}}";
 
+export const MAX_AVATAR_BYTES = 5 * 1024 * 1024; // 5 MB (consistent with MAX_FILE_BYTES)
+export const MAX_AVATAR_DATA_URL_LENGTH = MAX_AVATAR_BYTES;
+
+const RASTER_AVATAR_PREFIX_RE = /^data:image\/(png|jpeg|webp|gif);base64,/;
+const SAFE_RASTER_AVATAR_RE = /^data:image\/(png|jpeg|webp|gif);base64,[A-Za-z0-9+/=]+$/;
+
 const INLINED_IMG_AVATAR_RE = /(<img\b[^>]*?\bsrc=)(["'])data:image\/[^"']+\2([^>]*>)/gi;
 const PLACEHOLDER_IMG_TAG_RE = /<img\b[^>]*\bsrc=(["'])\{\{OFFERHUNT_AVATAR\}\}\1[^>]*\/?>/gi;
+
+export type RasterAvatarValidationResult =
+  | { ok: true }
+  | { ok: false; reason: "invalid_type" | "too_large" };
+
+/**
+ * Validates that a string is a base64-encoded raster image data URL
+ * (PNG, JPEG, WebP, or GIF) within the maximum allowed payload length.
+ */
+export function validateRasterAvatarDataUrl(
+  value?: string | null,
+): RasterAvatarValidationResult {
+  if (typeof value !== "string" || !RASTER_AVATAR_PREFIX_RE.test(value)) {
+    return { ok: false, reason: "invalid_type" };
+  }
+  if (value.length > MAX_AVATAR_DATA_URL_LENGTH) {
+    return { ok: false, reason: "too_large" };
+  }
+  if (!SAFE_RASTER_AVATAR_RE.test(value)) {
+    return { ok: false, reason: "invalid_type" };
+  }
+  return { ok: true };
+}
+
+/**
+ * Returns true if the supplied string is a validated base64 raster avatar data URL
+ * (PNG, JPEG, WebP, or GIF) within the 5 MB limit.
+ */
+export function isSafeRasterAvatarDataUrl(value?: string | null): boolean {
+  return validateRasterAvatarDataUrl(value).ok;
+}
 
 function escapeHtmlAttr(value: string): string {
   return value
@@ -12,12 +49,13 @@ function escapeHtmlAttr(value: string): string {
 }
 
 /**
- * Returns true if the supplied avatar URL is a valid image source or placeholder token.
+ * Returns true if the supplied avatar URL is a validated raster image data URL,
+ * a `blob:` preview URL, or the avatar placeholder token.
  */
 export function hasAvatarSource(avatarUrl?: string | null): boolean {
   return Boolean(
     avatarUrl &&
-      (avatarUrl.startsWith("data:image/") ||
+      (isSafeRasterAvatarDataUrl(avatarUrl) ||
         avatarUrl.startsWith("blob:") ||
         avatarUrl === AVATAR_PLACEHOLDER),
   );
@@ -25,13 +63,13 @@ export function hasAvatarSource(avatarUrl?: string | null): boolean {
 
 /**
  * Replaces the deterministic avatar placeholder token in resume/offer HTML
- * with a live `blob:` URL (for iframe previews) or an inline `data:image/` URL
+ * with a live `blob:` URL (for iframe previews) or a validated inline raster `data:image/` URL
  * (for standalone HTML downloads and server-side Playwright rendering).
- * When no avatar URL is available, removes the placeholder `<img>` element cleanly.
+ * When no valid avatar URL is available, removes the placeholder `<img>` element cleanly.
  */
 export function hydrateAvatarHtml(html: string, avatarUrl?: string | null): string {
   if (!html || !html.includes(AVATAR_PLACEHOLDER)) return html;
-  if (avatarUrl && (avatarUrl.startsWith("data:image/") || avatarUrl.startsWith("blob:"))) {
+  if (avatarUrl && (isSafeRasterAvatarDataUrl(avatarUrl) || avatarUrl.startsWith("blob:"))) {
     const safeUrl = escapeHtmlAttr(avatarUrl);
     return html.replaceAll(AVATAR_PLACEHOLDER, safeUrl);
   }
