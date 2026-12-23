@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import {
   ArrowDown,
@@ -24,6 +24,7 @@ import { WebsiteStyle } from "@/components/app/WebsiteStyle";
 import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
 import { AgentStageTimeline, type AgentStageItem } from "@/components/ui/AgentStageTimeline";
 import { DinoRunnerGame } from "@/components/ui/DinoRunnerGame";
+import { ElapsedTimer } from "@/components/ui/ElapsedTimer";
 import { useAnnounce } from "@/components/ui/LiveAnnouncer";
 import { Tab, TabList, TabPanel, Tabs } from "@/components/ui/Tabs";
 import { TactileStepSlider, type StepSliderOption } from "@/components/ui/TactileStepSlider";
@@ -92,7 +93,15 @@ function formatShortTime(ts?: number): string {
   return `${d.getMonth() + 1}/${d.getDate()}`;
 }
 
-function sortOffersByOrderAndTime(list: StoredOfferRecord[]): StoredOfferRecord[] {
+const STAGE_DISPLAY_ORDER: readonly OfferStage[] = [
+  "offer",
+  "interview",
+  "applied",
+  "greeted",
+  "saved",
+];
+
+export function sortOffersByOrderAndTime(list: StoredOfferRecord[]): StoredOfferRecord[] {
   return [...list].sort((a, b) => {
     const aHasOrder = typeof a.sortOrder === "number";
     const bHasOrder = typeof b.sortOrder === "number";
@@ -164,6 +173,147 @@ function renderActionableStep(text: string) {
   });
 }
 
+interface OfferSearchBarProps {
+  initialQuery: string;
+  hasData: boolean;
+  running: boolean;
+  importJdOpen: boolean;
+  onToggleImportJd: () => void;
+  onSubmit: (searchQuery: string, companyScale: CompanyScale) => void;
+}
+
+const OfferSearchBar = memo(function OfferSearchBar({
+  initialQuery,
+  hasData,
+  running,
+  importJdOpen,
+  onToggleImportJd,
+  onSubmit,
+}: OfferSearchBarProps) {
+  const [query, setQuery] = useState(initialQuery);
+  const [companyScale, setCompanyScale] = useState<CompanyScale>("all");
+
+  return (
+    <form
+      className="flex flex-wrap items-center gap-2.5 rounded-[18px] bg-white p-3 sm:gap-3"
+      onSubmit={(e) => {
+        e.preventDefault();
+        onSubmit(query, companyScale);
+      }}
+    >
+      <input
+        name="query"
+        aria-label="搜索岗位"
+        value={query}
+        onChange={(e) => setQuery(e.target.value)}
+        disabled={running}
+        placeholder="留空按素材自动开猎，或输入指定岗位…"
+        className="min-w-0 basis-full rounded-xl bg-[var(--md-sys-color-surface-container-low)] px-3.5 py-2.5 text-sm sm:flex-1 sm:basis-60 sm:px-4"
+      />
+      <div className="w-full px-0.5 sm:w-auto sm:px-1">
+        <TactileStepSlider
+          label="公司体量"
+          options={SCALE_OPTIONS}
+          value={companyScale}
+          disabled={running}
+          onChange={setCompanyScale}
+        />
+      </div>
+      <div className="flex w-full items-center justify-between gap-2 sm:ml-auto sm:w-auto sm:justify-end sm:gap-1.5">
+        <button
+          type="button"
+          disabled={!hasData || running}
+          onClick={onToggleImportJd}
+          title="粘贴外部岗位 JD 或 Ctrl+V 截图一键定制"
+          className={`inline-flex h-10 shrink-0 items-center gap-1 rounded-full px-3.5 text-xs font-medium transition-colors disabled:opacity-45 sm:h-9 sm:px-3 ${
+            importJdOpen
+              ? "bg-[var(--md-sys-color-primary-container)] text-[var(--md-sys-color-on-primary-container)]"
+              : "bg-[var(--md-sys-color-surface-container-low)]/75 text-[var(--md-sys-color-on-surface-variant)] hover:bg-[var(--md-sys-color-surface-container-low)] hover:text-[var(--md-sys-color-on-surface)] sm:bg-transparent"
+          }`}
+        >
+          <span>+ 贴 JD</span>
+        </button>
+        <button
+          type="submit"
+          disabled={running || !hasData}
+          className="flex-1 rounded-full bg-[var(--md-sys-color-primary)] px-5 py-2.5 text-center text-sm font-medium text-white hover:opacity-90 disabled:opacity-50 sm:flex-none"
+        >
+          {running ? (
+            <ElapsedTimer prefix="扫描中 " suffix="s" />
+          ) : companyScale === "all" ? (
+            "开猎岗位"
+          ) : (
+            "开猎公司"
+          )}
+        </button>
+      </div>
+    </form>
+  );
+});
+
+const HuntProgressPanel = memo(function HuntProgressPanel({
+  traceSteps,
+  onStop,
+}: {
+  traceSteps: ProgressStepEvent[];
+  onStop: () => void;
+}) {
+  const [elapsedSec, setElapsedSec] = useState(0);
+
+  useEffect(() => {
+    const timer = setInterval(() => setElapsedSec((s) => s + 1), 1000);
+    return () => clearInterval(timer);
+  }, []);
+
+  const scoutDone = traceSteps.filter((s) => s.badge === "抓岗");
+  const styleDone = traceSteps.filter((s) => s.badge === "审美");
+  const submitDone = traceSteps.find((s) => s.badge === "入库" || s.badge === "完成");
+  const huntStages: AgentStageItem[] = [
+    {
+      id: "scout",
+      role: "检索岗位",
+      title: "规划检索词并搜寻在招岗位…",
+      status: scoutDone.length > 0 ? "done" : "running",
+      detail: scoutDone.at(-1)?.label,
+    },
+    {
+      id: "aesthetic",
+      role: "筛选匹配",
+      title: "按城市与方向硬约束精选岗位…",
+      status:
+        styleDone.length > 0 || submitDone
+          ? "done"
+          : scoutDone.length > 0
+            ? "running"
+            : "pending",
+      detail: styleDone.at(-1)?.label,
+    },
+    {
+      id: "tailor",
+      role: "整理入库",
+      title: "整理岗位信息与投递入口…",
+      status: submitDone
+        ? "done"
+        : styleDone.length > 0 || (scoutDone.length > 0 && elapsedSec >= 10)
+          ? "running"
+          : "pending",
+      detail: submitDone?.label,
+    },
+  ];
+  const searchedQueries = [
+    ...new Set(scoutDone.map((s) => s.detail).filter((d): d is string => Boolean(d))),
+  ];
+
+  return (
+    <AgentStageTimeline
+      stages={huntStages}
+      elapsedSec={elapsedSec}
+      queries={searchedQueries}
+      onStop={onStop}
+    />
+  );
+});
+
 interface OfferHuntWorkspaceProps {
   active?: boolean;
   store: ClientOfferHuntDatabase;
@@ -179,7 +329,7 @@ interface OfferHuntWorkspaceProps {
   onDeleteOffer: (id: string) => Promise<void>;
 }
 
-export function OfferHuntWorkspace({
+export const OfferHuntWorkspace = memo(function OfferHuntWorkspace({
   active = true,
   store,
   onStoreUpdated,
@@ -197,14 +347,15 @@ export function OfferHuntWorkspace({
   const [running, setRunning] = useState(false);
   const [tailoringIds, setTailoringIds] = useState<string[]>([]);
   const [tailorProgress, setTailorProgress] = useState<Record<string, string>>({});
-  const [tailorElapsedById, setTailorElapsedById] = useState<Record<string, number>>({});
-  const [elapsedSec, setElapsedSec] = useState(0);
+  const [tailorStartedAtById, setTailorStartedAtById] = useState<Record<string, number>>({});
   const [traceSteps, setTraceSteps] = useState<ProgressStepEvent[]>([]);
-  const [query, setQuery] = useState(
-    store.profile.targetRoles[0] ||
+  const initialQuery = useMemo(
+    () =>
+      store.profile.targetRoles[0] ||
       store.profile.experiences[0]?.role ||
       store.profile.skills.slice(0, 2).join(" ") ||
       "",
+    [store.profile.targetRoles, store.profile.experiences, store.profile.skills],
   );
   const [error, setError] = useState<string | null>(null);
   const [selectedOfferId, setSelectedOfferId] = useState<string | null>(store.offers[0]?.id ?? null);
@@ -213,7 +364,6 @@ export function OfferHuntWorkspace({
   const [dragOverOfferId, setDragOverOfferId] = useState<string | null>(null);
   const [dragOverStage, setDragOverStage] = useState<OfferStage | null>(null);
   const [reorderAnnouncement, setReorderAnnouncement] = useState("");
-  const [companyScale, setCompanyScale] = useState<CompanyScale>("all");
   const [detailTab, setDetailTab] = useState<DetailTab>("resume");
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [pendingDeleteOffer, setPendingDeleteOffer] = useState<StoredOfferRecord | null>(null);
@@ -286,109 +436,97 @@ export function OfferHuntWorkspace({
       store.materials.some((m) => m.enabled),
   );
 
-  useEffect(() => {
-    if (!running) {
-      setElapsedSec(0);
-      return;
-    }
-    const timer = setInterval(() => setElapsedSec((s) => s + 1), 1000);
-    return () => clearInterval(timer);
-  }, [running]);
-
-  useEffect(() => {
-    if (tailoringIds.length === 0) {
-      setTailorElapsedById({});
-      return;
-    }
-    const timer = setInterval(() => {
-      setTailorElapsedById((prev) => {
-        const next: Record<string, number> = {};
-        for (const id of tailoringIds) {
-          next[id] = (prev[id] ?? 0) + 1;
-        }
-        return next;
-      });
-    }, 1000);
-    return () => clearInterval(timer);
-  }, [tailoringIds]);
-
   const handleStopHunt = useCallback(() => {
     abortRef.current?.abort();
     abortRef.current = null;
     trackEvent("hunt_aborted");
   }, []);
 
-  const handleAutoHunt = useCallback(async () => {
-    if (!hasData || running) return;
-    const controller = new AbortController();
-    abortRef.current = controller;
-    setError(null);
-    setRunning(true);
-    setTraceSteps([]);
+  const handleToggleImportJd = useCallback(() => {
+    setImportJdOpen((v) => !v);
+  }, []);
 
-    try {
-      await streamPostSse<
-        Partial<StoreMutationResult> & {
-          report: OfferHuntReport | null;
-          summary: RunSummary;
-          searchSessionId?: string;
-        }
-      >(
-        "/api/hunt",
-        { companyScale, searchQuery: query.trim() },
-        {
-          onTrace(ev) {
-            setTraceSteps((prev) => [...prev, ev as ProgressStepEvent]);
-          },
-          onResult(data) {
-            if (data.patch && typeof data.updatedAt === "number") {
-              const result: StoreMutationResult = {
-                patch: data.patch,
-                updatedAt: data.updatedAt,
-              };
-              onStoreUpdated((prev) => applyStoreMutation(prev, result));
-              const nextOffers =
-                data.patch.action === "hunt_results" ? data.patch.offers : store.offers;
-              const nextSessionId =
-                data.searchSessionId ??
-                nextOffers.find((o) => o.searchSessionId)?.searchSessionId ??
-                null;
-              const sessionOffers = nextSessionId
-                ? nextOffers.filter((o) => o.searchSessionId === nextSessionId)
-                : nextOffers;
-              const first =
-                sessionOffers.find((o) => !o.isAlternate) ??
-                sessionOffers[0] ??
-                nextOffers[0];
-              setSelectedOfferId(first?.id ?? null);
-              setDetailTab("resume");
-              if (first?.aestheticDna.primaryColor) {
-                applyMaterialDynamicSeed(first.aestheticDna.primaryColor);
+  const handleAutoHunt = useCallback(
+    async (searchQuery: string, companyScale: CompanyScale = "all") => {
+      if (!hasData || running) return;
+      const controller = new AbortController();
+      abortRef.current = controller;
+      setError(null);
+      setRunning(true);
+      setTraceSteps([]);
+
+      try {
+        await streamPostSse<
+          Partial<StoreMutationResult> & {
+            report: OfferHuntReport | null;
+            summary: RunSummary;
+            searchSessionId?: string;
+          }
+        >(
+          "/api/hunt",
+          { companyScale, searchQuery: searchQuery.trim() },
+          {
+            onTrace(ev) {
+              setTraceSteps((prev) => [...prev, ev as ProgressStepEvent]);
+            },
+            onResult(data) {
+              if (data.patch && typeof data.updatedAt === "number") {
+                const result: StoreMutationResult = {
+                  patch: data.patch,
+                  updatedAt: data.updatedAt,
+                };
+                onStoreUpdated((prev) => applyStoreMutation(prev, result));
+                const nextOffers =
+                  data.patch.action === "hunt_results" ? data.patch.offers : store.offers;
+                const nextSessionId =
+                  data.searchSessionId ??
+                  nextOffers.find((o) => o.searchSessionId)?.searchSessionId ??
+                  null;
+                const sessionOffers = nextSessionId
+                  ? nextOffers.filter((o) => o.searchSessionId === nextSessionId)
+                  : nextOffers;
+                const first =
+                  sessionOffers.find((o) => !o.isAlternate) ??
+                  sessionOffers[0] ??
+                  nextOffers[0];
+                setSelectedOfferId(first?.id ?? null);
+                setDetailTab("resume");
+                if (first?.aestheticDna.primaryColor) {
+                  applyMaterialDynamicSeed(first.aestheticDna.primaryColor);
+                }
               }
-            }
+            },
+            onError(msg) {
+              setError(msg);
+            },
           },
-          onError(msg) {
-            setError(msg);
-          },
-        },
-        controller.signal,
-      );
-    } catch (e) {
-      if (!(e instanceof DOMException && e.name === "AbortError")) {
-        setError(e instanceof Error ? e.message : "抓取失败");
+          controller.signal,
+        );
+      } catch (e) {
+        if (!(e instanceof DOMException && e.name === "AbortError")) {
+          setError(e instanceof Error ? e.message : "抓取失败");
+        }
+      } finally {
+        if (abortRef.current === controller) abortRef.current = null;
+        setRunning(false);
       }
-    } finally {
-      if (abortRef.current === controller) abortRef.current = null;
-      setRunning(false);
-    }
-  }, [hasData, running, companyScale, query, onStoreUpdated]);
+    },
+    [hasData, running, onStoreUpdated, store.offers],
+  );
+
+  const handleSearchSubmit = useCallback(
+    (searchQuery: string, companyScale: CompanyScale) => {
+      void handleAutoHunt(searchQuery, companyScale);
+    },
+    [handleAutoHunt],
+  );
 
   useEffect(() => {
     if (!active || autoTriggeredRef.current) return;
     autoTriggeredRef.current = true;
     // Only Ultra auto-hunts when user actually enters the radar tab
-    if (isUltra && hasData && !store.offers.length) void handleAutoHunt();
-  }, [active, isUltra, hasData, store.offers.length, handleAutoHunt]);
+    if (isUltra && hasData && !store.offers.length) void handleAutoHunt(initialQuery, "all");
+  }, [active, isUltra, hasData, store.offers.length, handleAutoHunt, initialQuery]);
 
   async function handleTailorOffer(offerId: string) {
     // Free & Pro: strictly serial (no concurrent generation)
@@ -396,7 +534,7 @@ export function OfferHuntWorkspace({
     if (tailoringIds.includes(offerId)) return;
     setError(null);
     setTailoringIds((prev) => [...prev, offerId]);
-    setTailorElapsedById((prev) => ({ ...prev, [offerId]: 0 }));
+    setTailorStartedAtById((prev) => ({ ...prev, [offerId]: Date.now() }));
     const initialMilestone = "已锁定岗位，正在分析匹配度…";
     setTailorProgress((prev) => ({ ...prev, [offerId]: initialMilestone }));
     announcePolite(initialMilestone);
@@ -440,6 +578,11 @@ export function OfferHuntWorkspace({
       setError("网络中断，定制生成失败。");
     } finally {
       setTailoringIds((prev) => prev.filter((id) => id !== offerId));
+      setTailorStartedAtById((prev) => {
+        const next = { ...prev };
+        delete next[offerId];
+        return next;
+      });
       setTailorProgress((prev) => {
         const next = { ...prev };
         delete next[offerId];
@@ -469,6 +612,27 @@ export function OfferHuntWorkspace({
   }
 
   const offers: StoredOfferRecord[] = store.offers;
+  const unreadyOfferCount = useMemo(
+    () => offers.reduce((count, o) => count + (o.packageReady === false ? 1 : 0), 0),
+    [offers],
+  );
+  const sortedStageGroups = useMemo(() => {
+    const buckets: Record<OfferStage, StoredOfferRecord[]> = {
+      offer: [],
+      interview: [],
+      applied: [],
+      greeted: [],
+      saved: [],
+    };
+    for (const offer of offers) {
+      buckets[offer.stage].push(offer);
+    }
+    return STAGE_DISPLAY_ORDER.map((stageId) => ({
+      stageId,
+      meta: STAGES.find((s) => s.id === stageId)!,
+      offers: sortOffersByOrderAndTime(buckets[stageId]),
+    }));
+  }, [offers]);
   const selectedOffer = offers.find((o) => o.id === selectedOfferId) ?? offers[0] ?? null;
   const avatarPreviewUrl = useAvatarPreviewUrl(store.profile.avatarUrl);
   const selectedOfferPreviewHtml = useMemo(
@@ -597,54 +761,14 @@ export function OfferHuntWorkspace({
   return (
     <div className="space-y-3">
       <div className={mobileDetailOpen && selectedOffer ? "hidden lg:block" : "space-y-3"}>
-      <form
-        className="flex flex-wrap items-center gap-2.5 rounded-[18px] bg-white p-3 sm:gap-3"
-        onSubmit={(e) => {
-          e.preventDefault();
-          void handleAutoHunt();
-        }}
-      >
-        <input
-          name="query"
-          aria-label="搜索岗位"
-          value={query}
-          onChange={(e) => setQuery(e.target.value)}
-          disabled={running}
-          placeholder="留空按素材自动开猎，或输入指定岗位…"
-          className="min-w-0 basis-full rounded-xl bg-[var(--md-sys-color-surface-container-low)] px-3.5 py-2.5 text-sm sm:flex-1 sm:basis-60 sm:px-4"
-        />
-        <div className="w-full px-0.5 sm:w-auto sm:px-1">
-          <TactileStepSlider
-            label="公司体量"
-            options={SCALE_OPTIONS}
-            value={companyScale}
-            disabled={running}
-            onChange={setCompanyScale}
-          />
-        </div>
-        <div className="flex w-full items-center justify-between gap-2 sm:ml-auto sm:w-auto sm:justify-end sm:gap-1.5">
-          <button
-            type="button"
-            disabled={!hasData || running}
-            onClick={() => setImportJdOpen((v) => !v)}
-            title="粘贴外部岗位 JD 或 Ctrl+V 截图一键定制"
-            className={`inline-flex h-10 shrink-0 items-center gap-1 rounded-full px-3.5 text-xs font-medium transition-colors disabled:opacity-45 sm:h-9 sm:px-3 ${
-              importJdOpen
-                ? "bg-[var(--md-sys-color-primary-container)] text-[var(--md-sys-color-on-primary-container)]"
-                : "bg-[var(--md-sys-color-surface-container-low)]/75 text-[var(--md-sys-color-on-surface-variant)] hover:bg-[var(--md-sys-color-surface-container-low)] hover:text-[var(--md-sys-color-on-surface)] sm:bg-transparent"
-            }`}
-          >
-            <span>+ 贴 JD</span>
-          </button>
-          <button
-            type="submit"
-            disabled={running || !hasData}
-            className="flex-1 rounded-full bg-[var(--md-sys-color-primary)] px-5 py-2.5 text-center text-sm font-medium text-white hover:opacity-90 disabled:opacity-50 sm:flex-none"
-          >
-            {running ? `扫描中 ${elapsedSec}s` : companyScale === "all" ? "开猎岗位" : "开猎公司"}
-          </button>
-        </div>
-      </form>
+      <OfferSearchBar
+        initialQuery={initialQuery}
+        hasData={hasData}
+        running={running}
+        importJdOpen={importJdOpen}
+        onToggleImportJd={handleToggleImportJd}
+        onSubmit={handleSearchSubmit}
+      />
       <ImportJdDrawer
         open={importJdOpen}
         onClose={() => setImportJdOpen(false)}
@@ -663,55 +787,12 @@ export function OfferHuntWorkspace({
           {error}
         </p>
       )}
-      {running && (() => {
-        const scoutDone = traceSteps.filter((s) => s.badge === "抓岗");
-        const styleDone = traceSteps.filter((s) => s.badge === "审美");
-        const submitDone = traceSteps.find((s) => s.badge === "入库" || s.badge === "完成");
-        const huntStages: AgentStageItem[] = [
-          {
-            id: "scout",
-            role: "检索岗位",
-            title: "规划检索词并搜寻在招岗位…",
-            status: scoutDone.length > 0 ? "done" : "running",
-            detail: scoutDone.at(-1)?.label,
-          },
-          {
-            id: "aesthetic",
-            role: "筛选匹配",
-            title: "按城市与方向硬约束精选岗位…",
-            status:
-              styleDone.length > 0 || submitDone
-                ? "done"
-                : scoutDone.length > 0
-                  ? "running"
-                  : "pending",
-            detail: styleDone.at(-1)?.label,
-          },
-          {
-            id: "tailor",
-            role: "整理入库",
-            title: "整理岗位信息与投递入口…",
-            status: submitDone
-              ? "done"
-              : styleDone.length > 0 || (scoutDone.length > 0 && elapsedSec >= 10)
-                ? "running"
-                : "pending",
-            detail: submitDone?.label,
-          },
-        ];
-        const searchedQueries = [...new Set(scoutDone.map((s) => s.detail).filter((d): d is string => Boolean(d)))];
-        return (
-          <div>
-            <AgentStageTimeline
-              stages={huntStages}
-              elapsedSec={elapsedSec}
-              queries={searchedQueries}
-              onStop={handleStopHunt}
-            />
-            <DinoRunnerGame />
-          </div>
-        );
-      })()}
+      {running && (
+        <div>
+          <HuntProgressPanel traceSteps={traceSteps} onStop={handleStopHunt} />
+          <DinoRunnerGame />
+        </div>
+      )}
       </div>
       {!offers.length ? (
         !running && (
@@ -726,10 +807,10 @@ export function OfferHuntWorkspace({
               mobileDetailOpen && selectedOffer ? "hidden lg:block" : "block"
             } space-y-2 lg:col-span-3 lg:space-y-1.5`}
           >
-            {!isUltra && offers.filter((o) => o.packageReady === false).length >= 2 && onOpenAccountModal && (
+            {!isUltra && unreadyOfferCount >= 2 && onOpenAccountModal && (
               <div className="flex items-center justify-between gap-2 rounded-xl border border-indigo-100 bg-indigo-50/70 px-3 py-2 text-[11px] text-indigo-900">
                 <span className="truncate">
-                  {offers.filter((o) => o.packageReady === false).length} 家待定制 · Ultra 可一键并发
+                  {unreadyOfferCount} 家待定制 · Ultra 可一键并发
                 </span>
                 <button
                   type="button"
@@ -741,14 +822,6 @@ export function OfferHuntWorkspace({
               </div>
             )}
             {(() => {
-              const stageDisplayOrder: OfferStage[] = [
-                "offer",
-                "interview",
-                "applied",
-                "greeted",
-                "saved",
-              ];
-
               const renderOfferCard = (
                 offer: StoredOfferRecord,
                 idx: number,
@@ -879,7 +952,7 @@ export function OfferHuntWorkspace({
                           }}
                           className="min-h-6 h-7 min-w-0 flex-1 rounded-lg border border-[var(--md-sys-color-outline-variant)]/70 bg-[var(--md-sys-color-surface-container-low)]/75 px-2 text-[11px] font-medium text-[var(--md-sys-color-on-surface-variant)] transition-colors hover:bg-[var(--md-sys-color-surface-container-low)] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--md-sys-color-primary)]"
                         >
-                          {stageDisplayOrder.map((stId) => {
+                          {STAGE_DISPLAY_ORDER.map((stId) => {
                             const stageMeta = STAGES.find((s) => s.id === stId)!;
                             return (
                               <option key={stId} value={stId}>
@@ -954,11 +1027,7 @@ export function OfferHuntWorkspace({
                   >
                     {reorderAnnouncement}
                   </div>
-                  {stageDisplayOrder.map((stageId) => {
-                    const meta = STAGES.find((s) => s.id === stageId)!;
-                    const groupOffers = sortOffersByOrderAndTime(
-                      offers.filter((o) => o.stage === stageId),
-                    );
+                  {sortedStageGroups.map(({ stageId, meta, offers: groupOffers }) => {
                     if (groupOffers.length === 0 && !draggingOfferId) return null;
                     const isStageTarget = dragOverStage === stageId && draggingOfferId !== null;
                     return (
@@ -1428,15 +1497,21 @@ export function OfferHuntWorkspace({
                                     : "bg-[var(--md-sys-color-primary)] text-white"
                                 }`}
                               >
-                                {tailoringIds.includes(selectedOffer.id)
-                                  ? `定制中 ${tailorElapsedById[selectedOffer.id] ?? 0}s…`
-                                  : !isUltra && tailoringIds.length > 0
-                                    ? "等待当前公司完成…"
-                                    : selectedOffer.matchScore < 60
-                                      ? "仍要生成定制简历"
-                                      : "生成定制简历与打招呼"}
+                                {tailoringIds.includes(selectedOffer.id) ? (
+                                  <ElapsedTimer
+                                    startedAt={tailorStartedAtById[selectedOffer.id]}
+                                    prefix="定制中 "
+                                    suffix="s…"
+                                  />
+                                ) : !isUltra && tailoringIds.length > 0 ? (
+                                  "等待当前公司完成…"
+                                ) : selectedOffer.matchScore < 60 ? (
+                                  "仍要生成定制简历"
+                                ) : (
+                                  "生成定制简历与打招呼"
+                                )}
                               </button>
-                              {isUltra && offers.filter((o) => o.packageReady === false).length > 1 && (
+                              {isUltra && unreadyOfferCount > 1 && (
                                 <button
                                   type="button"
                                   disabled={tailoringIds.length > 0}
@@ -1455,9 +1530,11 @@ export function OfferHuntWorkspace({
                                   <span className="size-2 animate-pulse rounded-full bg-[var(--md-sys-color-primary)]" />
                                   <span>{tailorProgress[selectedOffer.id] || "正在定制简历与打招呼话术…"}</span>
                                 </span>
-                                <span className="shrink-0 tabular-nums text-[var(--md-sys-color-on-surface-variant)]">
-                                  {tailorElapsedById[selectedOffer.id] ?? 0}s
-                                </span>
+                                <ElapsedTimer
+                                  startedAt={tailorStartedAtById[selectedOffer.id]}
+                                  suffix="s"
+                                  className="shrink-0 tabular-nums text-[var(--md-sys-color-on-surface-variant)]"
+                                />
                               </div>
                               <DinoRunnerGame />
                             </div>
@@ -1685,4 +1762,4 @@ export function OfferHuntWorkspace({
       />
     </div>
   );
-}
+});

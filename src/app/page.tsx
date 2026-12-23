@@ -2,15 +2,18 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import dynamic from "next/dynamic";
-import { AnimatePresence, motion } from "framer-motion";
+import { motion } from "framer-motion";
+import {
+  APP_VIEWS,
+  BrandCharmButton,
+  DesktopNavBar,
+  type AppView,
+} from "@/components/app/AppHeaderIslands";
 import { FeedbackAndPrivacyBar } from "@/components/app/FeedbackAndPrivacyBar";
 import { ProfileMentorView, type MentorExternalTopic } from "@/components/app/ProfileMentorView";
 import { TierBadgeButton, type AccountSnapshot } from "@/components/app/TierBadgeButton";
 import { applyMaterialDynamicSeed } from "@/components/material/MaterialProvider";
-import { BriefcaseIcon, ProfileBookIcon, ResumeDocIcon } from "@/components/ui/DynamicNavIcons";
-import { GeminiSpark } from "@/components/ui/GeminiSpark";
-import { useAnnounce } from "@/components/ui/LiveAnnouncer";
-import type { ClientOfferHuntDatabase } from "@/lib/storage/db";
+import type { ClientOfferHuntDatabase, OfferStage } from "@/lib/storage/db";
 import { applyStoreMutation, type StoreMutationResult, type StoreUpdater } from "@/lib/store-mutations";
 import { trackEvent } from "@/lib/telemetry/client";
 
@@ -48,63 +51,21 @@ const InviteGateModal = dynamic(
   },
 );
 
-const views = [
-  { id: "mentor", label: "建档", Icon: ProfileBookIcon },
-  { id: "builder", label: "简历", Icon: ResumeDocIcon },
-  { id: "radar", label: "投递", Icon: BriefcaseIcon },
-] as const;
-
-type AppView = (typeof views)[number]["id"];
-
 const VIEW_HEADINGS: Record<AppView, string> = {
   mentor: "建档 — 个人档案与 AI 简历点评",
   builder: "简历 — AI 简历生成与精修",
   radar: "投递 — 全网猎 Offer 与投递看板",
 };
 
-const LUCKY_CHARMS = [
-  "Offer +1 ✨",
-  "简历直通二面 🚀",
-  "HR 秒回你 🎯",
-  "面试官频频点头 💡",
-  "薪资超预期 🎉",
-  "算法题秒出最优解 ⚡",
-  "系统设计正中下怀 🧠",
-  "一投就约面 📬",
-  "免笔试直通终面 🪪",
-  "SP Offer 正在路上 🏆",
-  "手握三家随便挑 🃏",
-  "总监面聊成老朋友 ☕",
-  "今日投递已读必回 💌",
-  "八股刚好全背过 📖",
-  "反问环节直接封神 🎤",
-  "内推直达业务老大 🔑",
-  "冷邮件意外收获回复 ✉️",
-  "代码 Review 零槽点 ✅",
-  "谈薪稳稳多加 20% 💰",
-  "心仪团队正好扩招 🌱",
-  "简历 6 秒一眼锁定 👁️",
-  "转正名额提前锁定 🔒",
-  "PR 刚好在面试前合入 🔀",
-  "拒绝泡池子，当晚出结果 ⏱️",
-  "技术面聊到超时不舍得挂 📞",
-  "今日宜投递，忌内耗 🧭",
-  "上上签：双选皆大欢喜 🏮",
-  "隐藏签：Dream Company 向你招手 🌟",
-] as const;
-
 export default function OfferHuntApp() {
   const [view, setView] = useState<AppView>("mentor");
+  const viewRef = useRef<AppView>(view);
+  viewRef.current = view;
   const [mountedViews, setMountedViews] = useState<Record<AppView, boolean>>({
     mentor: true,
     builder: false,
     radar: false,
   });
-  const [hoveredView, setHoveredView] = useState<AppView | null>(null);
-  const [luckyCharm, setLuckyCharm] = useState<{ id: number; text: string } | null>(null);
-  const [sparkSpin, setSparkSpin] = useState(0);
-  const announcePolite = useAnnounce("polite");
-  const charmTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [store, setStore] = useState<ClientOfferHuntDatabase | null>(null);
   const updateStoreState: StoreUpdater = useCallback((next) => {
     setStore((current) => {
@@ -252,7 +213,10 @@ export default function OfferHuntApp() {
     });
   }, [store, authRequired, view]);
 
-  async function mutateStore(payload: Record<string, unknown>) {
+  const accountTierRef = useRef<AccountSnapshot["tier"]>("pro");
+  accountTierRef.current = accountSnapshot?.tier ?? "pro";
+
+  const mutateStore = useCallback(async (payload: Record<string, unknown>) => {
     const res = await fetch("/api/store", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -265,9 +229,9 @@ export default function OfferHuntApp() {
     if (!res.ok) return;
     const result = (await res.json()) as StoreMutationResult;
     setStore((current) => (current ? applyStoreMutation(current, result) : current));
-  }
+  }, []);
 
-  async function handleResetAllData() {
+  const handleResetAllData = useCallback(async () => {
     const res = await fetch("/api/store", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -278,25 +242,92 @@ export default function OfferHuntApp() {
       applyMaterialDynamicSeed();
       setView("mentor");
     }
-  }
+  }, []);
 
-  function navigate(next: AppView) {
-    if (view === "radar") applyMaterialDynamicSeed();
-    if (next !== view) {
-      trackEvent("view_changed", { from: view, to: next });
+  const navigate = useCallback((next: AppView) => {
+    const current = viewRef.current;
+    if (current === "radar") applyMaterialDynamicSeed();
+    if (next !== current) {
+      trackEvent("view_changed", { from: current, to: next });
     }
     setMountedViews((prev) => (prev[next] ? prev : { ...prev, [next]: true }));
     setView(next);
-  }
+  }, []);
 
-  async function openAccountModal(source = "header") {
+  const openAccountModal = useCallback(async (source = "header") => {
     setShowNewTierTag(false);
-    trackEvent("tier_modal_opened", { source, tier: accountSnapshot?.tier ?? "pro" });
+    trackEvent("tier_modal_opened", { source, tier: accountTierRef.current });
     setAccountModalMounted(true);
     setAccountModalOpen(true);
     const res = await fetch("/api/account");
     if (res.ok) setAccountSnapshot((await res.json()) as AccountSnapshot);
-  }
+  }, []);
+
+  const handleOpenAccountModalHeader = useCallback(() => {
+    void openAccountModal("header");
+  }, [openAccountModal]);
+
+  const handleGoToBuilder = useCallback(() => {
+    navigate("builder");
+  }, [navigate]);
+
+  const handleGoToProfile = useCallback(() => {
+    navigate("mentor");
+  }, [navigate]);
+
+  const handleExternalTopicConsumed = useCallback(() => {
+    setMentorTopic(null);
+  }, []);
+
+  const handleReturnToOffer = useCallback(
+    (offerId: string, autoRetailor: boolean) => {
+      setFocusOfferRequest({ id: offerId, autoRetailor, ts: Date.now() });
+      navigate("radar");
+    },
+    [navigate],
+  );
+
+  const handleFocusResumeConsumed = useCallback(() => {
+    setBuilderResumeId(null);
+  }, []);
+
+  const handleOpenAccountModalRadar = useCallback(
+    (src?: string) => {
+      void openAccountModal(src ?? "radar");
+    },
+    [openAccountModal],
+  );
+
+  const handleDiscussGap = useCallback(
+    (topic: string, relatedOffer: { id: string; company: string; role: string }) => {
+      setMentorTopic({ id: Date.now(), text: topic, relatedOffer });
+      navigate("mentor");
+    },
+    [navigate],
+  );
+
+  const handleOpenInResumeBuilder = useCallback(
+    (resumeId: string) => {
+      setBuilderResumeId(resumeId);
+      navigate("builder");
+    },
+    [navigate],
+  );
+
+  const handleFocusOfferConsumed = useCallback(() => {
+    setFocusOfferRequest(null);
+  }, []);
+
+  const handleUpdateOffer = useCallback(
+    (id: string, patch: { stage?: OfferStage; notes?: string }) =>
+      mutateStore({ action: "update_offer", id, ...patch }),
+    [mutateStore],
+  );
+
+  const handleDeleteOffer = useCallback(
+    (id: string) => mutateStore({ action: "delete_offer", id }),
+    [mutateStore],
+  );
 
   if (authRequired) {
     return (
@@ -337,100 +368,17 @@ export default function OfferHuntApp() {
       </a>
         <header className="shrink-0 [scrollbar-gutter:stable]">
           <div className="mx-auto flex h-14 max-w-7xl items-center justify-between gap-1.5 px-2.5 sm:h-16 sm:gap-3 sm:px-6">
-            <div className="relative flex min-w-0 items-center">
-              <button
-                type="button"
-                onClick={() => {
-                  setSparkSpin((n) => n + 180);
-                  const pool = LUCKY_CHARMS.filter((c) => c !== luckyCharm?.text);
-                  const text = pool[Math.floor(Math.random() * pool.length)] ?? LUCKY_CHARMS[0];
-                  const id = Date.now();
-                  setLuckyCharm({ id, text });
-                  announcePolite(`抽中求职好运签：${text}`);
-                  if (charmTimerRef.current) clearTimeout(charmTimerRef.current);
-                  charmTimerRef.current = setTimeout(() => {
-                    setLuckyCharm(null);
-                  }, 1800);
-                }}
-                title="点一下抽求职好运签"
-                className="group -ml-1 flex items-center gap-1.5 rounded-xl px-1 py-1 transition-colors hover:bg-zinc-900/[0.04] sm:-ml-1.5 sm:gap-2 sm:px-1.5"
-              >
-                <motion.span
-                  animate={{ rotate: sparkSpin }}
-                  whileHover={{ scale: 1.06 }}
-                  whileTap={{ scale: 0.94 }}
-                  transition={{ type: "spring", stiffness: 420, damping: 24 }}
-                  className="inline-flex shrink-0 rounded-[9px] shadow-[0_2px_8px_rgba(9,9,11,0.16)]"
-                >
-                  <GeminiSpark className="size-6 sm:size-[30px]" />
-                </motion.span>
-                <span className="flex items-baseline gap-1.5" translate="no">
-                  <span className="text-[15px] tracking-[-0.04em] text-zinc-950 sm:text-[18px]">
-                    <span className="font-bold">Offer</span>
-                    <span className="font-medium text-zinc-600">Hunt</span>
-                  </span>
-                  <span className="hidden rounded-[5px] border border-zinc-200/90 bg-zinc-50 px-1.5 py-[1px] text-[9px] font-semibold tracking-[0.12em] text-zinc-500 uppercase sm:inline-block">
-                    BETA
-                  </span>
-                </span>
-              </button>
-              <AnimatePresence mode="popLayout">
-                {luckyCharm && (
-                  <motion.span
-                    key={luckyCharm.id}
-                    initial={{ opacity: 0, y: 6, scale: 0.92 }}
-                    animate={{ opacity: 1, y: 0, scale: 1 }}
-                    exit={{ opacity: 0, y: -8, scale: 0.92 }}
-                    transition={{ type: "spring", stiffness: 460, damping: 28 }}
-                    className="pointer-events-none absolute left-full top-1/2 ml-2 hidden -translate-y-1/2 whitespace-nowrap rounded-full bg-[var(--md-sys-color-primary-container)] px-2.5 py-0.5 text-xs font-medium text-[var(--md-sys-color-on-primary-container)] shadow-xs sm:inline-block"
-                  >
-                    {luckyCharm.text}
-                  </motion.span>
-                )}
-              </AnimatePresence>
-            </div>
+            <BrandCharmButton />
             <div className="flex shrink-0 items-center gap-1.5 sm:gap-3">
-              <nav aria-label="求职工作台" className="hidden gap-1 sm:flex">
-                {views.map((item) => {
-                  const isActive = view === item.id;
-                  const isHovered = hoveredView === item.id;
-                  const Icon = item.Icon;
-                  return (
-                    <button
-                      key={item.id}
-                      type="button"
-                      aria-current={isActive ? "page" : undefined}
-                      onClick={() => navigate(item.id)}
-                      onMouseEnter={() => setHoveredView(item.id)}
-                      onMouseLeave={() => setHoveredView((cur) => (cur === item.id ? null : cur))}
-                      className={`relative flex h-9 items-center gap-1.5 rounded-full px-2.5 text-[13px] font-medium transition-colors sm:h-10 sm:gap-2 sm:px-5 sm:text-sm ${
-                        isActive
-                          ? "text-[var(--md-sys-color-on-primary-container)]"
-                          : "text-[var(--md-sys-color-on-surface-variant)] hover:bg-[var(--md-sys-color-surface-container)]/70"
-                      }`}
-                    >
-                      {isActive && (
-                        <motion.span
-                          layoutId="offerhunt-nav-pill"
-                          transition={{ type: "spring", stiffness: 420, damping: 32 }}
-                          className="absolute inset-0 rounded-full bg-[var(--md-sys-color-primary-container)]"
-                        />
-                      )}
-                      <span className="relative z-10 flex items-center gap-2">
-                        <Icon active={isActive} hovered={isHovered} className="hidden size-[18px] sm:inline-block" />
-                        {item.label}
-                        {item.id === "radar" && store.offers.length > 0 && (
-                          <span className="hidden text-xs tabular-nums sm:inline">{store.offers.length}</span>
-                        )}
-                      </span>
-                    </button>
-                  );
-                })}
-              </nav>
+              <DesktopNavBar
+                activeView={view}
+                offerCount={store.offers.length}
+                onNavigate={navigate}
+              />
               <TierBadgeButton
                 snapshot={accountSnapshot}
                 showNewTag={showNewTierTag}
-                onClick={() => void openAccountModal("header")}
+                onClick={handleOpenAccountModalHeader}
               />
             </div>
           </div>
@@ -438,7 +386,7 @@ export default function OfferHuntApp() {
         <main id="main-content" tabIndex={-1} className="relative min-h-0 flex-1 overflow-hidden">
           <h1 className="sr-only">{VIEW_HEADINGS[view]}</h1>
           {(() => {
-            const activeIndex = views.findIndex((v) => v.id === view);
+            const activeIndex = APP_VIEWS.findIndex((v) => v.id === view);
             const tabMotion = (idx: number) => {
               const isCurrent = idx === activeIndex;
               const offsetX = isCurrent ? 0 : idx < activeIndex ? -26 : 26;
@@ -477,13 +425,10 @@ export default function OfferHuntApp() {
                     <ProfileMentorView
                       store={store}
                       onStoreUpdated={updateStoreState}
-                      onGoToBuilder={() => navigate("builder")}
+                      onGoToBuilder={handleGoToBuilder}
                       externalTopic={mentorTopic}
-                      onExternalTopicConsumed={() => setMentorTopic(null)}
-                      onReturnToOffer={(offerId, autoRetailor) => {
-                        setFocusOfferRequest({ id: offerId, autoRetailor, ts: Date.now() });
-                        navigate("radar");
-                      }}
+                      onExternalTopicConsumed={handleExternalTopicConsumed}
+                      onReturnToOffer={handleReturnToOffer}
                     />
                   </div>
                 </motion.div>
@@ -494,9 +439,9 @@ export default function OfferHuntApp() {
                       <ResumeBuilderView
                         store={store}
                         onStoreUpdated={updateStoreState}
-                        onGoToProfile={() => navigate("mentor")}
+                        onGoToProfile={handleGoToProfile}
                         focusResumeId={builderResumeId}
-                        onFocusResumeConsumed={() => setBuilderResumeId(null)}
+                        onFocusResumeConsumed={handleFocusResumeConsumed}
                       />
                     </div>
                   )}
@@ -511,19 +456,13 @@ export default function OfferHuntApp() {
                         onStoreUpdated={updateStoreState}
                         userTier={accountSnapshot?.tier ?? "pro"}
                         websiteCaptureSupported={websiteCaptureSupported}
-                        onOpenAccountModal={(src) => void openAccountModal(src ?? "radar")}
-                        onDiscussGap={(topic, relatedOffer) => {
-                          setMentorTopic({ id: Date.now(), text: topic, relatedOffer });
-                          navigate("mentor");
-                        }}
-                        onOpenInResumeBuilder={(resumeId) => {
-                          setBuilderResumeId(resumeId);
-                          navigate("builder");
-                        }}
+                        onOpenAccountModal={handleOpenAccountModalRadar}
+                        onDiscussGap={handleDiscussGap}
+                        onOpenInResumeBuilder={handleOpenInResumeBuilder}
                         focusOfferRequest={focusOfferRequest}
-                        onFocusOfferConsumed={() => setFocusOfferRequest(null)}
-                        onUpdateOffer={(id, patch) => mutateStore({ action: "update_offer", id, ...patch })}
-                        onDeleteOffer={(id) => mutateStore({ action: "delete_offer", id })}
+                        onFocusOfferConsumed={handleFocusOfferConsumed}
+                        onUpdateOffer={handleUpdateOffer}
+                        onDeleteOffer={handleDeleteOffer}
                       />
                     </div>
                   )}
@@ -537,7 +476,7 @@ export default function OfferHuntApp() {
           aria-label="底部导航"
           className="grid shrink-0 grid-cols-3 border-t border-[var(--md-sys-color-outline-variant)]/60 bg-[var(--md-sys-color-surface-container-lowest)] px-2 pt-1.5 pb-[max(8px,env(safe-area-inset-bottom))] sm:hidden"
         >
-          {views.map((item) => {
+          {APP_VIEWS.map((item) => {
             const isActive = view === item.id;
             const Icon = item.Icon;
             return (

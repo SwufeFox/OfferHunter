@@ -1,6 +1,16 @@
 "use client";
 
-import { memo, type ReactNode, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import {
+  memo,
+  type ReactNode,
+  type RefObject,
+  useCallback,
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import {
   AlertCircle,
@@ -25,6 +35,7 @@ import { useMotionPreference } from "@/components/app/MotionPreferenceProvider";
 import { ResumeEvidence } from "@/components/app/ResumeEvidence";
 import { ResumePreviewFrame } from "@/components/app/ResumePreviewFrame";
 import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
+import { ElapsedTimer } from "@/components/ui/ElapsedTimer";
 import { FormField } from "@/components/ui/FormField";
 import { useAnnounce } from "@/components/ui/LiveAnnouncer";
 import { TactileStepSlider, type StepSliderOption } from "@/components/ui/TactileStepSlider";
@@ -55,6 +66,22 @@ const STYLE_INSPIRATIONS = [
   { label: "杂志衬线编辑风", prompt: "高端杂志编辑风：温暖米白极淡底色页首、优雅衬线标题、舒展行距与克制墨绿色强调" },
   { label: "极简高密度黑白", prompt: "极简工程风黑白单栏，紧凑高密度，等宽字体做标题与时间标签，纯黑白灰无彩色" },
 ] as const;
+
+const AI_EDIT_PRESETS = [
+  { label: "精简到一页", prompt: "在不丢失核心亮点的前提下，把全文精简压缩到标准单页 A4 最佳篇幅，去掉冗余措辞。" },
+  { label: "强化技术深度", prompt: "突出工程架构取舍、并发/状态持久化与可核验交付，让技术面试官一眼看到深度。" },
+  { label: "业务/产品视角", prompt: "把底层技术实现转译为解决什么业务痛点、带来什么效率与体验价值，减少纯底层黑话。" },
+  { label: "转为英文版", prompt: "将整份简历润色为地道、简洁的硅谷技术简历英文版，保持事实与分工 100% 一致。" },
+] as const;
+
+export const HISTORY_TIME_FORMATTER = new Intl.DateTimeFormat("zh-CN", {
+  hour: "2-digit",
+  minute: "2-digit",
+});
+
+export function formatHistoryTime(createdAt: number): string {
+  return HISTORY_TIME_FORMATTER.format(createdAt);
+}
 
 type VisualTheme = "offerhunter" | "minimal" | "academic";
 
@@ -619,18 +646,21 @@ function M3WavyProgress({
   );
 }
 
-function GeneratingResumeCanvas({
+const GeneratingResumeCanvas = memo(function GeneratingResumeCanvas({
   targetRole,
-  elapsedSec,
   theme,
   experienceTitles,
 }: {
   targetRole: string;
-  elapsedSec: number;
   theme: VisualTheme;
   experienceTitles: string[];
 }) {
   const { reducedMotion } = useMotionPreference();
+  const [elapsedSec, setElapsedSec] = useState(0);
+  useEffect(() => {
+    const timer = setInterval(() => setElapsedSec((s) => s + 1), 1000);
+    return () => clearInterval(timer);
+  }, []);
   const t = THEMES[theme];
   const stageIdx = GENERATION_STAGES.reduce(
     (acc, stage, idx) => (elapsedSec >= stage.minSec ? idx : acc),
@@ -754,18 +784,21 @@ function GeneratingResumeCanvas({
       </div>
     </div>
   );
-}
+});
 
-function DesigningOverlay({
-  elapsedSec,
+const DesigningOverlay = memo(function DesigningOverlay({
   prompt,
   aiStages,
 }: {
-  elapsedSec: number;
   prompt: string;
   aiStages: string[];
 }) {
   const { reducedMotion } = useMotionPreference();
+  const [elapsedSec, setElapsedSec] = useState(0);
+  useEffect(() => {
+    const timer = setInterval(() => setElapsedSec((s) => s + 1), 1000);
+    return () => clearInterval(timer);
+  }, []);
   const activeStage = aiStages.at(-1) || `正在构思「${prompt || "定制"}」视觉方案…`;
   const progressPct = Math.min(94, 18 + aiStages.length * 18 + elapsedSec * 3.5);
 
@@ -852,7 +885,350 @@ function DesigningOverlay({
       </motion.div>
     </motion.div>
   );
+});
+
+interface ResumeBuildControlsProps {
+  defaultRole: string;
+  externalRoleSync: { role: string; ts: number } | null;
+  targetJdRef: RefObject<string>;
+  hasData: boolean;
+  streaming: boolean;
+  onBuild: (targetRole: string, targetJd: string) => void;
+  onStopBuild: () => void;
+  onGoToProfile: () => void;
 }
+
+const ResumeBuildControls = memo(function ResumeBuildControls({
+  defaultRole,
+  externalRoleSync,
+  targetJdRef,
+  hasData,
+  streaming,
+  onBuild,
+  onStopBuild,
+  onGoToProfile,
+}: ResumeBuildControlsProps) {
+  const [roleInput, setRoleInput] = useState<string>();
+  const [targetJd, setTargetJd] = useState("");
+  const targetRole = roleInput ?? defaultRole;
+
+  useEffect(() => {
+    if (!externalRoleSync) return;
+    setRoleInput(externalRoleSync.role);
+  }, [externalRoleSync]);
+
+  return (
+    <div className="rounded-[18px] bg-white p-3">
+      <div className="flex flex-wrap items-end gap-2.5 sm:gap-3">
+        <FormField label="目标岗位" className="min-w-0 basis-full sm:basis-64">
+          {(controlProps) => (
+            <input
+              {...controlProps}
+              name="role"
+              value={targetRole}
+              disabled={streaming}
+              onChange={(e) => setRoleInput(e.target.value)}
+              placeholder="如前端开发实习生…"
+              className="w-full rounded-xl bg-[var(--md-sys-color-surface-container-low)] px-3.5 py-2.5 text-sm text-[var(--md-sys-color-on-surface)] transition-colors focus:bg-white focus:ring-1 focus:ring-[var(--md-sys-color-primary)]/45 disabled:opacity-60 sm:px-4"
+            />
+          )}
+        </FormField>
+        <FormField label="岗位要求（选填）" className="min-w-0 basis-full sm:flex-1 sm:basis-56">
+          {(controlProps) => (
+            <textarea
+              {...controlProps}
+              name="requirements"
+              rows={1}
+              value={targetJd}
+              disabled={streaming}
+              onChange={(e) => {
+                const next = e.target.value;
+                targetJdRef.current = next;
+                setTargetJd(next);
+              }}
+              placeholder="粘贴招聘原文或关键词…"
+              className="max-h-32 w-full resize-none rounded-xl bg-[var(--md-sys-color-surface-container-low)] px-3.5 py-2.5 text-sm text-[var(--md-sys-color-on-surface)] transition-colors [field-sizing:content] focus:bg-white focus:ring-1 focus:ring-[var(--md-sys-color-primary)]/45 disabled:opacity-60 sm:px-4"
+            />
+          )}
+        </FormField>
+        {hasData ? (
+          streaming ? (
+            <button
+              type="button"
+              onClick={onStopBuild}
+              className="inline-flex h-10 w-full shrink-0 items-center justify-center gap-2 rounded-full border border-[var(--md-sys-color-outline-variant)] bg-white px-4 text-sm font-medium text-[var(--md-sys-color-on-surface)] transition-colors hover:border-[var(--md-sys-color-error)]/40 hover:bg-[var(--md-sys-color-error-container)]/40 hover:text-[var(--md-sys-color-error)] sm:w-auto"
+            >
+              <Square className="size-3.5 fill-current" />
+              停止生成
+            </button>
+          ) : (
+            <button
+              type="button"
+              disabled={!targetRole.trim()}
+              onClick={() => onBuild(targetRole, targetJd)}
+              className="inline-flex h-10 w-full shrink-0 items-center justify-center gap-1.5 rounded-full bg-[var(--md-sys-color-primary)] px-5 text-sm font-medium text-white transition-opacity hover:opacity-90 disabled:opacity-45 sm:w-auto"
+            >
+              <Sparkles className="size-4" />
+              生成简历
+            </button>
+          )
+        ) : (
+          <button
+            type="button"
+            onClick={onGoToProfile}
+            className="inline-flex h-10 w-full shrink-0 items-center justify-center rounded-full border border-[var(--md-sys-color-outline-variant)] px-4 text-sm font-medium text-[var(--md-sys-color-primary)] hover:bg-[var(--md-sys-color-primary-container)]/40 sm:w-auto"
+          >
+            去建档
+          </button>
+        )}
+      </div>
+    </div>
+  );
+});
+
+interface VisualDesignPanelProps {
+  visualPanelId: string;
+  designing: boolean;
+  hasCustomCss: boolean;
+  designNote?: string;
+  designError: string | null;
+  designErrorId: string;
+  draftPromptRef: RefObject<string>;
+  draftBoldnessRef: RefObject<DesignBoldness>;
+  resetPromptSignal: number;
+  onDesignVisual: (prompt: string, boldness: DesignBoldness) => void;
+  onResetVisual: () => void;
+}
+
+const VisualDesignPanel = memo(function VisualDesignPanel({
+  visualPanelId,
+  designing,
+  hasCustomCss,
+  designNote,
+  designError,
+  designErrorId,
+  draftPromptRef,
+  draftBoldnessRef,
+  resetPromptSignal,
+  onDesignVisual,
+  onResetVisual,
+}: VisualDesignPanelProps) {
+  const [visualPrompt, setVisualPrompt] = useState(() => draftPromptRef.current);
+  const [boldness, setBoldness] = useState<DesignBoldness>(() => draftBoldnessRef.current);
+  const lastResetSignalRef = useRef(resetPromptSignal);
+
+  useEffect(() => {
+    if (resetPromptSignal !== lastResetSignalRef.current) {
+      lastResetSignalRef.current = resetPromptSignal;
+      draftPromptRef.current = "";
+      setVisualPrompt("");
+    }
+  }, [resetPromptSignal, draftPromptRef]);
+
+  return (
+    <motion.div
+      id={visualPanelId}
+      initial={{ opacity: 0, height: 0 }}
+      animate={{ opacity: 1, height: "auto" }}
+      exit={{ opacity: 0, height: 0 }}
+      transition={{ duration: 0.18 }}
+      className="overflow-hidden"
+    >
+      <div className="mt-2.5 space-y-2.5 border-t border-[var(--md-sys-color-outline-variant)]/50 pt-3">
+        <form
+          className="flex flex-wrap items-center gap-2"
+          onSubmit={(e) => {
+            e.preventDefault();
+            onDesignVisual(visualPrompt, boldness);
+          }}
+        >
+          <FormField
+            label="视觉风格描述"
+            layout="inline"
+            invalid={Boolean(designError)}
+            describedBy={designError ? designErrorId : undefined}
+            className="min-w-0 flex-1 basis-56"
+          >
+            {(controlProps) => (
+              <input
+                {...controlProps}
+                type="text"
+                value={visualPrompt}
+                disabled={designing}
+                onChange={(e) => {
+                  const next = e.target.value;
+                  draftPromptRef.current = next;
+                  setVisualPrompt(next);
+                }}
+                placeholder="输入风格或官网链接（如：瑞士两栏 / Linear 深色页首）"
+                className="min-w-0 flex-1 rounded-xl border border-transparent bg-[var(--md-sys-color-surface-container-low)] px-3.5 py-2 text-xs text-[var(--md-sys-color-on-surface)] transition-colors focus:border-[var(--md-sys-color-primary)]/50 focus:bg-white disabled:opacity-60"
+              />
+            )}
+          </FormField>
+          <button
+            type="submit"
+            disabled={designing || !visualPrompt.trim()}
+            className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-xl bg-[var(--md-sys-color-primary)] px-3.5 text-xs font-medium text-white transition-opacity hover:opacity-90 disabled:opacity-45"
+          >
+            <Sparkles className={`size-3.5 ${designing ? "animate-spin" : ""}`} />
+            {designing ? "设计中…" : "应用"}
+          </button>
+          {hasCustomCss && (
+            <button
+              type="button"
+              disabled={designing}
+              onClick={onResetVisual}
+              className="inline-flex h-8 shrink-0 items-center gap-1 rounded-xl border border-[var(--md-sys-color-outline-variant)] px-3 text-xs font-medium text-[var(--md-sys-color-on-surface-variant)] hover:bg-[var(--md-sys-color-surface-container-low)] disabled:opacity-45"
+            >
+              <RotateCcw className="size-3" />
+              默认
+            </button>
+          )}
+        </form>
+        <div className="flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between">
+          <div className="flex flex-wrap items-center gap-1.5">
+            {STYLE_INSPIRATIONS.map((item) => (
+              <button
+                key={item.label}
+                type="button"
+                disabled={designing}
+                onClick={() => {
+                  draftPromptRef.current = item.prompt;
+                  setVisualPrompt(item.prompt);
+                  onDesignVisual(item.prompt, boldness);
+                }}
+                className="compact-target rounded-full bg-[var(--md-sys-color-surface-container-low)] px-2.5 py-1 text-[11px] text-[var(--md-sys-color-on-surface-variant)] transition-colors hover:bg-[var(--md-sys-color-primary-container)]/60 hover:text-[var(--md-sys-color-on-primary-container)] disabled:opacity-50"
+              >
+                {item.label}
+              </button>
+            ))}
+          </div>
+          <div className="w-full sm:w-auto">
+            <TactileStepSlider
+              label="视觉张力"
+              options={BOLDNESS_OPTIONS}
+              value={boldness}
+              disabled={designing}
+              onChange={(next) => {
+                draftBoldnessRef.current = next;
+                setBoldness(next);
+              }}
+              compact
+            />
+          </div>
+        </div>
+        {designNote && (
+          <p className="text-[11px] text-[var(--md-sys-color-on-surface-variant)]">
+            当前风格：{designNote}
+          </p>
+        )}
+        {designError && (
+          <p
+            id={designErrorId}
+            role="alert"
+            className="text-xs text-[var(--md-sys-color-error)]"
+          >
+            {designError}
+          </p>
+        )}
+      </div>
+    </motion.div>
+  );
+});
+
+interface AiEditCommandBarProps {
+  aiEditing: boolean;
+  aiEditError: string | null;
+  aiEditErrorId: string;
+  onAiEdit: (instruction: string) => Promise<boolean>;
+}
+
+const AiEditCommandBar = memo(function AiEditCommandBar({
+  aiEditing,
+  aiEditError,
+  aiEditErrorId,
+  onAiEdit,
+}: AiEditCommandBarProps) {
+  const [aiEditPrompt, setAiEditPrompt] = useState("");
+
+  return (
+    <div className="space-y-2">
+      <div className="gemini-spark-box" data-active={aiEditing}>
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            const trimmed = aiEditPrompt.trim();
+            if (aiEditing || !trimmed) return;
+            void onAiEdit(trimmed).then((ok) => {
+              if (ok) setAiEditPrompt("");
+            });
+          }}
+          className="flex items-center gap-2 rounded-[23px] bg-white px-4 py-2"
+        >
+          <Sparkles
+            className={`size-4 shrink-0 text-[var(--md-sys-color-primary)] ${
+              aiEditing ? "animate-spin" : ""
+            }`}
+          />
+          <FormField
+            label="AI 精修"
+            layout="inline"
+            invalid={Boolean(aiEditError)}
+            describedBy={aiEditError ? aiEditErrorId : undefined}
+            className="min-w-0 flex-1"
+            labelClassName="shrink-0 text-xs font-medium text-[var(--md-sys-color-on-surface-variant)]"
+          >
+            {(controlProps) => (
+              <input
+                {...controlProps}
+                type="text"
+                value={aiEditPrompt}
+                disabled={aiEditing}
+                onChange={(e) => setAiEditPrompt(e.target.value)}
+                placeholder="告诉 AI 怎么改这份简历（如：把第一段压缩成 2 条要点、突出系统设计）…"
+                className="min-w-0 flex-1 bg-transparent py-1 text-sm text-[var(--md-sys-color-on-surface)] placeholder:text-[var(--md-sys-color-on-surface-variant)]/65 disabled:opacity-60"
+              />
+            )}
+          </FormField>
+          <button
+            type="submit"
+            aria-label="执行 AI 精修"
+            disabled={aiEditing || !aiEditPrompt.trim()}
+            className="inline-flex size-8 shrink-0 items-center justify-center rounded-full bg-[var(--md-sys-color-primary)] text-white transition-opacity hover:opacity-90 disabled:bg-[var(--md-sys-color-surface-container)] disabled:text-[var(--md-sys-color-on-surface-variant)]/45"
+          >
+            {aiEditing ? (
+              <Loader2 className="size-4 animate-spin" />
+            ) : (
+              <ArrowUp className="size-4" />
+            )}
+          </button>
+        </form>
+      </div>
+      <div className="flex flex-wrap items-center gap-1.5 px-1">
+        {AI_EDIT_PRESETS.map((preset) => (
+          <button
+            key={preset.label}
+            type="button"
+            disabled={aiEditing}
+            onClick={() => void onAiEdit(preset.prompt)}
+            className="rounded-full bg-white/90 px-2.5 py-1 text-[11px] font-medium text-[var(--md-sys-color-on-surface-variant)] shadow-[0_1px_2px_rgba(15,23,42,0.04)] transition-colors hover:bg-[var(--md-sys-color-primary-container)] hover:text-[var(--md-sys-color-on-primary-container)] disabled:opacity-45"
+          >
+            {preset.label}
+          </button>
+        ))}
+        {aiEditError && (
+          <span
+            id={aiEditErrorId}
+            role="alert"
+            className="ml-auto text-[11px] text-[var(--md-sys-color-error)]"
+          >
+            {aiEditError}
+          </span>
+        )}
+      </div>
+    </div>
+  );
+});
 
 interface ResumeBuilderViewProps {
   store: ClientOfferHuntDatabase;
@@ -862,21 +1238,24 @@ interface ResumeBuilderViewProps {
   onFocusResumeConsumed?: () => void;
 }
 
-export function ResumeBuilderView({
+export const ResumeBuilderView = memo(function ResumeBuilderView({
   store,
   onStoreUpdated,
   onGoToProfile,
   focusResumeId,
   onFocusResumeConsumed,
 }: ResumeBuilderViewProps) {
-  const [roleInput, setRoleInput] = useState<string>();
-  const targetRole = roleInput ?? store.profile.targetRoles[0] ?? "";
-  const [targetJd, setTargetJd] = useState("");
+  const [activeBuildRole, setActiveBuildRole] = useState(
+    () => store.profile.targetRoles[0] ?? "",
+  );
+  const [externalRoleSync, setExternalRoleSync] = useState<{ role: string; ts: number } | null>(
+    null,
+  );
+  const targetJdRef = useRef("");
   const [latexById, setLatexById] = useState<Record<string, string>>({});
   const [loadingLatexId, setLoadingLatexId] = useState<string | null>(null);
   const [theme] = useState<VisualTheme>("offerhunter");
   const [streaming, setStreaming] = useState(false);
-  const [elapsedSec, setElapsedSec] = useState(0);
   const [liveMarkdown, setLiveMarkdown] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(store.generatedResumes[0]?.id ?? null);
@@ -908,17 +1287,17 @@ export function ResumeBuilderView({
   const [copied, setCopied] = useState(false);
   const [pendingDeleteId, setPendingDeleteId] = useState<string | null>(null);
   const [showAvatar, setShowAvatar] = useState(true);
-  const [visualPrompt, setVisualPrompt] = useState("");
-  const [boldness, setBoldness] = useState<DesignBoldness>("balanced");
+  const draftVisualPromptRef = useRef("");
+  const draftBoldnessRef = useRef<DesignBoldness>("balanced");
+  const [activeDesignPrompt, setActiveDesignPrompt] = useState("");
+  const [resetVisualPromptSignal, setResetVisualPromptSignal] = useState(0);
   const [showVisualPanel, setShowVisualPanel] = useState(false);
   const visualPanelId = useId();
   const [designing, setDesigning] = useState(false);
-  const [designElapsedSec, setDesignElapsedSec] = useState(0);
   const [designStages, setDesignStages] = useState<string[]>([]);
   const [designError, setDesignError] = useState<string | null>(null);
   const designErrorId = useId();
   const [savingEdit, setSavingEdit] = useState(false);
-  const [aiEditPrompt, setAiEditPrompt] = useState("");
   const [aiEditing, setAiEditing] = useState(false);
   const [aiEditError, setAiEditError] = useState<string | null>(null);
   const aiEditErrorId = useId();
@@ -932,13 +1311,6 @@ export function ResumeBuilderView({
     }
     prevErrorRef.current = error;
   }, [error, announceAssertive]);
-
-  const AI_EDIT_PRESETS = [
-    { label: "精简到一页", prompt: "在不丢失核心亮点的前提下，把全文精简压缩到标准单页 A4 最佳篇幅，去掉冗余措辞。" },
-    { label: "强化技术深度", prompt: "突出工程架构取舍、并发/状态持久化与可核验交付，让技术面试官一眼看到深度。" },
-    { label: "业务/产品视角", prompt: "把底层技术实现转译为解决什么业务痛点、带来什么效率与体验价值，减少纯底层黑话。" },
-    { label: "转为英文版", prompt: "将整份简历润色为地道、简洁的硅谷技术简历英文版，保持事实与分工 100% 一致。" },
-  ] as const;
 
   const cancelStreamRaf = useCallback(() => {
     if (streamRafRef.current !== null) {
@@ -972,10 +1344,10 @@ export function ResumeBuilderView({
     };
   }, [cancelStreamRaf, cancelAiEditRaf, clearPreviewTimer]);
 
-  async function handleAiEdit(customInstruction?: string) {
-    if (!selected || aiEditing) return;
-    const instruction = (customInstruction ?? aiEditPrompt).trim();
-    if (!instruction) return;
+  async function handleAiEdit(rawInstruction: string): Promise<boolean> {
+    if (!selected || aiEditing) return false;
+    const instruction = rawInstruction.trim();
+    if (!instruction) return false;
     const targetId = selected.id;
     setAiEditing(true);
     setAiEditError(null);
@@ -998,7 +1370,7 @@ export function ResumeBuilderView({
         };
         if (!res.ok || !data.patch || typeof data.updatedAt !== "number") {
           setAiEditError(data.error || "AI 精修失败，请重试。");
-          return;
+          return false;
         }
         onStoreUpdated((prev) =>
           applyStoreMutation(prev, { patch: data.patch!, updatedAt: data.updatedAt! }),
@@ -1008,8 +1380,7 @@ export function ResumeBuilderView({
           delete next[targetId];
           return next;
         });
-        if (!customInstruction) setAiEditPrompt("");
-        return;
+        return true;
       }
 
       const reader = res.body.getReader();
@@ -1073,7 +1444,6 @@ export function ResumeBuilderView({
                   delete next[targetId];
                   return next;
                 });
-                if (!customInstruction) setAiEditPrompt("");
               } else if (currentEvent === "error") {
                 setAiEditError(payload.error || "AI 精修失败，请重试。");
               }
@@ -1092,9 +1462,11 @@ export function ResumeBuilderView({
           return next;
         });
       }
+      return completed;
     } catch {
       cancelAiEditRaf();
       setAiEditError("网络中断，AI 精修失败。");
+      return false;
     } finally {
       cancelAiEditRaf();
       setAiEditing(false);
@@ -1126,10 +1498,25 @@ export function ResumeBuilderView({
     }
   }
 
-  const fallbackMaterialAvatar = store.materials
-    .filter((m) => m.enabled && m.format === "image" && m.dataUrl)
-    .map((m) => resolveMaterialImageUrl(m.dataUrl, store.profile.avatarUrl))
-    .find(Boolean);
+  const fallbackMaterialAvatar = useMemo(
+    () =>
+      store.materials
+        .filter((m) => m.enabled && m.format === "image" && m.dataUrl)
+        .map((m) => resolveMaterialImageUrl(m.dataUrl, store.profile.avatarUrl))
+        .find(Boolean),
+    [store.materials, store.profile.avatarUrl],
+  );
+  const historyTimeById = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const rec of store.generatedResumes) {
+      map.set(rec.id, formatHistoryTime(rec.createdAt));
+    }
+    return map;
+  }, [store.generatedResumes]);
+  const experienceTitles = useMemo(
+    () => store.profile.experiences.map((e) => e.projectName || e.role || e.company),
+    [store.profile.experiences],
+  );
   const effectiveAvatarUrl = showAvatar
     ? (store.profile.avatarUrl ?? fallbackMaterialAvatar)
     : undefined;
@@ -1248,112 +1635,96 @@ export function ResumeBuilderView({
       store.materials.some((m) => m.enabled),
   );
 
-  const isWaitingForFirstToken = streaming && !liveMarkdown.trim();
-
-  useEffect(() => {
-    if (!isWaitingForFirstToken) {
-      setElapsedSec(0);
-      return;
-    }
-    const timer = setInterval(() => setElapsedSec((s) => s + 1), 1000);
-    return () => clearInterval(timer);
-  }, [isWaitingForFirstToken]);
-
-  function handleStopBuild() {
+  const handleStopBuild = useCallback(() => {
     cancelStreamRaf();
     abortRef.current?.abort();
     abortRef.current = null;
     trackEvent("resume_aborted");
-  }
+  }, [cancelStreamRaf]);
 
-  async function handleBuild() {
-    const controller = new AbortController();
-    abortRef.current = controller;
-    cancelStreamRaf();
-    streamBufferRef.current = "";
-    setStreaming(true);
-    setLiveMarkdown("");
-    setError(null);
-    setViewMode("outline");
-    setIsEditing(false);
+  const handleBuild = useCallback(
+    async (targetRole: string, targetJd: string) => {
+      const controller = new AbortController();
+      abortRef.current = controller;
+      cancelStreamRaf();
+      streamBufferRef.current = "";
+      setActiveBuildRole(targetRole);
+      setStreaming(true);
+      setLiveMarkdown("");
+      setError(null);
+      setViewMode("outline");
+      setIsEditing(false);
 
-    try {
-      const res = await fetch("/api/build-resume", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ targetRole, targetJd, style: theme }),
-        signal: controller.signal,
-      });
+      try {
+        const res = await fetch("/api/build-resume", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ targetRole, targetJd, style: theme }),
+          signal: controller.signal,
+        });
 
-      if (!res.ok || !res.body) {
-        const err = await res.json().catch(() => ({ error: "生成失败" }));
-        setError(err.error || "生成失败");
-        return;
-      }
+        if (!res.ok || !res.body) {
+          const err = await res.json().catch(() => ({ error: "生成失败" }));
+          setError(err.error || "生成失败");
+          return;
+        }
 
-      const reader = res.body.getReader();
-      const decoder = new TextDecoder();
-      let buf = "";
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder();
+        let buf = "";
 
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        buf += decoder.decode(value, { stream: true });
-        const frames = buf.split("\n\n");
-        buf = frames.pop() ?? "";
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          buf += decoder.decode(value, { stream: true });
+          const frames = buf.split("\n\n");
+          buf = frames.pop() ?? "";
 
-        for (const frame of frames) {
-          let evName = "";
-          let dataStr = "";
-          for (const line of frame.split("\n")) {
-            if (line.startsWith("event:")) evName = line.slice(6).trim();
-            else if (line.startsWith("data:")) dataStr += line.slice(5).trim();
-          }
-          if (!dataStr) continue;
-          const parsed = JSON.parse(dataStr);
-          if (evName === "delta" && parsed.text) {
-            streamBufferRef.current += parsed.text;
-            if (streamRafRef.current === null) {
-              streamRafRef.current = requestAnimationFrame(() => {
-                streamRafRef.current = null;
-                setLiveMarkdown(streamBufferRef.current);
-              });
+          for (const frame of frames) {
+            let evName = "";
+            let dataStr = "";
+            for (const line of frame.split("\n")) {
+              if (line.startsWith("event:")) evName = line.slice(6).trim();
+              else if (line.startsWith("data:")) dataStr += line.slice(5).trim();
             }
-          } else if (evName === "result") {
-            cancelStreamRaf();
-            if (parsed.patch && typeof parsed.updatedAt === "number") {
-              onStoreUpdated((prev) =>
-                applyStoreMutation(prev, {
-                  patch: parsed.patch,
-                  updatedAt: parsed.updatedAt,
-                }),
-              );
+            if (!dataStr) continue;
+            const parsed = JSON.parse(dataStr);
+            if (evName === "delta" && parsed.text) {
+              streamBufferRef.current += parsed.text;
+              if (streamRafRef.current === null) {
+                streamRafRef.current = requestAnimationFrame(() => {
+                  streamRafRef.current = null;
+                  setLiveMarkdown(streamBufferRef.current);
+                });
+              }
+            } else if (evName === "result") {
+              cancelStreamRaf();
+              if (parsed.patch && typeof parsed.updatedAt === "number") {
+                onStoreUpdated((prev) =>
+                  applyStoreMutation(prev, {
+                    patch: parsed.patch,
+                    updatedAt: parsed.updatedAt,
+                  }),
+                );
+              }
+              if (parsed.id) setSelectedId(parsed.id);
+            } else if (evName === "error") {
+              setError(parsed.message || "生成出错");
             }
-            if (parsed.id) setSelectedId(parsed.id);
-          } else if (evName === "error") {
-            setError(parsed.message || "生成出错");
           }
         }
+      } catch (err) {
+        if (!(err instanceof DOMException && err.name === "AbortError")) {
+          setError("流式连接中断");
+        }
+      } finally {
+        cancelStreamRaf();
+        if (abortRef.current === controller) abortRef.current = null;
+        setStreaming(false);
       }
-    } catch (err) {
-      if (!(err instanceof DOMException && err.name === "AbortError")) {
-        setError("流式连接中断");
-      }
-    } finally {
-      cancelStreamRaf();
-      if (abortRef.current === controller) abortRef.current = null;
-      setStreaming(false);
-    }
-  }
-
-  useEffect(() => {
-    if (!designing) {
-      setDesignElapsedSec(0);
-      return;
-    }
-    const timer = setInterval(() => setDesignElapsedSec((s) => s + 1), 1000);
-    return () => clearInterval(timer);
-  }, [designing]);
+    },
+    [cancelStreamRaf, onStoreUpdated, theme],
+  );
 
   const resolveResumeDocHtml = useCallback(
     (markdown: string) => {
@@ -1382,45 +1753,48 @@ export function ResumeBuilderView({
     [rawResumeDocHtml, avatarPreviewUrl],
   );
 
-  async function handleDesignVisual(overridePrompt?: string) {
-    if (!selected || designing || streaming) return;
-    const prompt = (overridePrompt ?? visualPrompt).trim();
-    if (!prompt) return;
-    if (overridePrompt) setVisualPrompt(overridePrompt);
-    setDesigning(true);
-    setDesignStages([]);
-    setDesignError(null);
-    try {
-      await streamPostSse<Partial<StoreMutationResult>>(
-        "/api/design-resume",
-        { resumeId: selected.id, prompt, boldness },
-        {
-          onTrace(ev) {
-            const stage = (ev as { stage?: string })?.stage;
-            if (stage) setDesignStages((prev) => [...prev, stage]);
+  const handleDesignVisual = useCallback(
+    async (rawPrompt: string, boldness: DesignBoldness) => {
+      if (!selected || designing || streaming) return;
+      const prompt = rawPrompt.trim();
+      if (!prompt) return;
+      setActiveDesignPrompt(prompt);
+      setDesigning(true);
+      setDesignStages([]);
+      setDesignError(null);
+      try {
+        await streamPostSse<Partial<StoreMutationResult>>(
+          "/api/design-resume",
+          { resumeId: selected.id, prompt, boldness },
+          {
+            onTrace(ev) {
+              const stage = (ev as { stage?: string })?.stage;
+              if (stage) setDesignStages((prev) => [...prev, stage]);
+            },
+            onResult(data) {
+              if (data.patch && typeof data.updatedAt === "number") {
+                const result: StoreMutationResult = {
+                  patch: data.patch,
+                  updatedAt: data.updatedAt,
+                };
+                onStoreUpdated((prev) => applyStoreMutation(prev, result));
+              }
+            },
+            onError(msg) {
+              setDesignError(msg);
+            },
           },
-          onResult(data) {
-            if (data.patch && typeof data.updatedAt === "number") {
-              const result: StoreMutationResult = {
-                patch: data.patch,
-                updatedAt: data.updatedAt,
-              };
-              onStoreUpdated((prev) => applyStoreMutation(prev, result));
-            }
-          },
-          onError(msg) {
-            setDesignError(msg);
-          },
-        },
-      );
-    } catch {
-      setDesignError("视觉定制请求中断，请重试。");
-    } finally {
-      setDesigning(false);
-    }
-  }
+        );
+      } catch {
+        setDesignError("视觉定制请求中断，请重试。");
+      } finally {
+        setDesigning(false);
+      }
+    },
+    [selected, designing, streaming, onStoreUpdated],
+  );
 
-  async function handleResetVisual() {
+  const handleResetVisual = useCallback(async () => {
     if (!selected || designing || streaming) return;
     setDesigning(true);
     setDesignError(null);
@@ -1437,12 +1811,37 @@ export function ResumeBuilderView({
           updatedAt: data.updatedAt,
         };
         onStoreUpdated((prev) => applyStoreMutation(prev, result));
-        setVisualPrompt("");
+        setActiveDesignPrompt("");
+        setResetVisualPromptSignal((n) => n + 1);
       }
     } finally {
       setDesigning(false);
     }
-  }
+  }, [selected, designing, streaming, onStoreUpdated]);
+
+  const handleBuildTrigger = useCallback(
+    (role: string, jd: string) => {
+      void handleBuild(role, jd);
+    },
+    [handleBuild],
+  );
+
+  const handleDesignVisualTrigger = useCallback(
+    (prompt: string, nextBoldness: DesignBoldness) => {
+      void handleDesignVisual(prompt, nextBoldness);
+    },
+    [handleDesignVisual],
+  );
+
+  const handleResetVisualTrigger = useCallback(() => {
+    void handleResetVisual();
+  }, [handleResetVisual]);
+
+  const handleAiEditRef = useRef(handleAiEdit);
+  handleAiEditRef.current = handleAiEdit;
+  const handleAiEditTrigger = useCallback((instruction: string) => {
+    return handleAiEditRef.current(instruction);
+  }, []);
 
   function exportPdf() {
     if (!activeMarkdown.trim()) return;
@@ -1538,67 +1937,16 @@ export function ResumeBuilderView({
 
   return (
     <div className="space-y-3">
-      <div className="rounded-[18px] bg-white p-3">
-        <div className="flex flex-wrap items-end gap-2.5 sm:gap-3">
-          <FormField label="目标岗位" className="min-w-0 basis-full sm:basis-64">
-            {(controlProps) => (
-              <input
-                {...controlProps}
-                name="role"
-                value={targetRole}
-                disabled={streaming}
-                onChange={(e) => setRoleInput(e.target.value)}
-                placeholder="如前端开发实习生…"
-                className="w-full rounded-xl bg-[var(--md-sys-color-surface-container-low)] px-3.5 py-2.5 text-sm text-[var(--md-sys-color-on-surface)] transition-colors focus:bg-white focus:ring-1 focus:ring-[var(--md-sys-color-primary)]/45 disabled:opacity-60 sm:px-4"
-              />
-            )}
-          </FormField>
-          <FormField label="岗位要求（选填）" className="min-w-0 basis-full sm:flex-1 sm:basis-56">
-            {(controlProps) => (
-              <textarea
-                {...controlProps}
-                name="requirements"
-                rows={1}
-                value={targetJd}
-                disabled={streaming}
-                onChange={(e) => setTargetJd(e.target.value)}
-                placeholder="粘贴招聘原文或关键词…"
-                className="max-h-32 w-full resize-none rounded-xl bg-[var(--md-sys-color-surface-container-low)] px-3.5 py-2.5 text-sm text-[var(--md-sys-color-on-surface)] transition-colors [field-sizing:content] focus:bg-white focus:ring-1 focus:ring-[var(--md-sys-color-primary)]/45 disabled:opacity-60 sm:px-4"
-              />
-            )}
-          </FormField>
-          {hasData ? (
-            streaming ? (
-              <button
-                type="button"
-                onClick={handleStopBuild}
-                className="inline-flex h-10 w-full shrink-0 items-center justify-center gap-2 rounded-full border border-[var(--md-sys-color-outline-variant)] bg-white px-4 text-sm font-medium text-[var(--md-sys-color-on-surface)] transition-colors hover:border-[var(--md-sys-color-error)]/40 hover:bg-[var(--md-sys-color-error-container)]/40 hover:text-[var(--md-sys-color-error)] sm:w-auto"
-              >
-                <Square className="size-3.5 fill-current" />
-                停止生成
-              </button>
-            ) : (
-              <button
-                type="button"
-                disabled={!targetRole.trim()}
-                onClick={handleBuild}
-                className="inline-flex h-10 w-full shrink-0 items-center justify-center gap-1.5 rounded-full bg-[var(--md-sys-color-primary)] px-5 text-sm font-medium text-white transition-opacity hover:opacity-90 disabled:opacity-45 sm:w-auto"
-              >
-                <Sparkles className="size-4" />
-                生成简历
-              </button>
-            )
-          ) : (
-            <button
-              type="button"
-              onClick={onGoToProfile}
-              className="inline-flex h-10 w-full shrink-0 items-center justify-center rounded-full border border-[var(--md-sys-color-outline-variant)] px-4 text-sm font-medium text-[var(--md-sys-color-primary)] hover:bg-[var(--md-sys-color-primary-container)]/40 sm:w-auto"
-            >
-              去建档
-            </button>
-          )}
-        </div>
-      </div>
+      <ResumeBuildControls
+        defaultRole={store.profile.targetRoles[0] ?? ""}
+        externalRoleSync={externalRoleSync}
+        targetJdRef={targetJdRef}
+        hasData={hasData}
+        streaming={streaming}
+        onBuild={handleBuildTrigger}
+        onStopBuild={handleStopBuild}
+        onGoToProfile={onGoToProfile}
+      />
 
       {error && (
         <div
@@ -1630,10 +1978,7 @@ export function ResumeBuilderView({
                   const isActive = !streaming && selected?.id === rec.id;
                   const hasLocalEdit =
                     editedById[rec.id] !== undefined && editedById[rec.id] !== rec.markdown;
-                  const createdTime = new Date(rec.createdAt).toLocaleTimeString("zh-CN", {
-                    hour: "2-digit",
-                    minute: "2-digit",
-                  });
+                  const createdTime = historyTimeById.get(rec.id) ?? "";
                   return (
                     <div
                       key={rec.id}
@@ -1729,9 +2074,11 @@ export function ResumeBuilderView({
                       <div className="inline-flex items-center gap-2 text-xs text-[var(--md-sys-color-primary)]">
                         <span className="size-2 animate-pulse rounded-full bg-[var(--md-sys-color-primary)]" />
                         <span className="tabular-nums">
-                          {liveMarkdown.trim()
-                            ? `正在撰写 · ${liveMarkdown.trim().length} 字`
-                            : `构思中 · ${elapsedSec}s`}
+                          {liveMarkdown.trim() ? (
+                            `正在撰写 · ${liveMarkdown.trim().length} 字`
+                          ) : (
+                            <ElapsedTimer prefix="构思中 · " suffix="s" />
+                          )}
                         </span>
                       </div>
                     )}
@@ -1765,8 +2112,8 @@ export function ResumeBuilderView({
                         <button
                           type="button"
                           onClick={() => {
-                            setRoleInput(selected.targetRole);
-                            void handleBuild();
+                            setExternalRoleSync({ role: selected.targetRole, ts: Date.now() });
+                            void handleBuild(selected.targetRole, targetJdRef.current);
                           }}
                           className="inline-flex items-center gap-1 rounded-full bg-amber-50 px-2.5 py-1 text-[11px] font-medium text-amber-800 transition-colors hover:bg-amber-100"
                         >
@@ -1861,102 +2208,19 @@ export function ResumeBuilderView({
 
                 <AnimatePresence initial={false}>
                   {showVisualPanel && !streaming && selected && viewMode === "outline" && (
-                    <motion.div
-                      id={visualPanelId}
-                      initial={{ opacity: 0, height: 0 }}
-                      animate={{ opacity: 1, height: "auto" }}
-                      exit={{ opacity: 0, height: 0 }}
-                      transition={{ duration: 0.18 }}
-                      className="overflow-hidden"
-                    >
-                      <div className="mt-2.5 space-y-2.5 border-t border-[var(--md-sys-color-outline-variant)]/50 pt-3">
-                        <form
-                          className="flex flex-wrap items-center gap-2"
-                          onSubmit={(e) => {
-                            e.preventDefault();
-                            void handleDesignVisual();
-                          }}
-                        >
-                          <FormField
-                            label="视觉风格描述"
-                            layout="inline"
-                            invalid={Boolean(designError)}
-                            describedBy={designError ? designErrorId : undefined}
-                            className="min-w-0 flex-1 basis-56"
-                          >
-                            {(controlProps) => (
-                              <input
-                                {...controlProps}
-                                type="text"
-                                value={visualPrompt}
-                                disabled={designing}
-                                onChange={(e) => setVisualPrompt(e.target.value)}
-                                placeholder="输入风格或官网链接（如：瑞士两栏 / Linear 深色页首）"
-                                className="min-w-0 flex-1 rounded-xl border border-transparent bg-[var(--md-sys-color-surface-container-low)] px-3.5 py-2 text-xs text-[var(--md-sys-color-on-surface)] transition-colors focus:border-[var(--md-sys-color-primary)]/50 focus:bg-white disabled:opacity-60"
-                              />
-                            )}
-                          </FormField>
-                          <button
-                            type="submit"
-                            disabled={designing || !visualPrompt.trim()}
-                            className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-xl bg-[var(--md-sys-color-primary)] px-3.5 text-xs font-medium text-white transition-opacity hover:opacity-90 disabled:opacity-45"
-                          >
-                            <Sparkles className={`size-3.5 ${designing ? "animate-spin" : ""}`} />
-                            {designing ? "设计中…" : "应用"}
-                          </button>
-                          {selected.customCss && (
-                            <button
-                              type="button"
-                              disabled={designing}
-                              onClick={() => void handleResetVisual()}
-                              className="inline-flex h-8 shrink-0 items-center gap-1 rounded-xl border border-[var(--md-sys-color-outline-variant)] px-3 text-xs font-medium text-[var(--md-sys-color-on-surface-variant)] hover:bg-[var(--md-sys-color-surface-container-low)] disabled:opacity-45"
-                            >
-                              <RotateCcw className="size-3" />
-                              默认
-                            </button>
-                          )}
-                        </form>
-                        <div className="flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between">
-                          <div className="flex flex-wrap items-center gap-1.5">
-                            {STYLE_INSPIRATIONS.map((item) => (
-                              <button
-                                key={item.label}
-                                type="button"
-                                disabled={designing}
-                                onClick={() => void handleDesignVisual(item.prompt)}
-                                className="compact-target rounded-full bg-[var(--md-sys-color-surface-container-low)] px-2.5 py-1 text-[11px] text-[var(--md-sys-color-on-surface-variant)] transition-colors hover:bg-[var(--md-sys-color-primary-container)]/60 hover:text-[var(--md-sys-color-on-primary-container)] disabled:opacity-50"
-                              >
-                                {item.label}
-                              </button>
-                            ))}
-                          </div>
-                          <div className="w-full sm:w-auto">
-                            <TactileStepSlider
-                              label="视觉张力"
-                              options={BOLDNESS_OPTIONS}
-                              value={boldness}
-                              disabled={designing}
-                              onChange={setBoldness}
-                              compact
-                            />
-                          </div>
-                        </div>
-                        {selected.designNote && (
-                          <p className="text-[11px] text-[var(--md-sys-color-on-surface-variant)]">
-                            当前风格：{selected.designNote}
-                          </p>
-                        )}
-                        {designError && (
-                          <p
-                            id={designErrorId}
-                            role="alert"
-                            className="text-xs text-[var(--md-sys-color-error)]"
-                          >
-                            {designError}
-                          </p>
-                        )}
-                      </div>
-                    </motion.div>
+                    <VisualDesignPanel
+                      visualPanelId={visualPanelId}
+                      designing={designing}
+                      hasCustomCss={Boolean(selected.customCss)}
+                      designNote={selected.designNote}
+                      designError={designError}
+                      designErrorId={designErrorId}
+                      draftPromptRef={draftVisualPromptRef}
+                      draftBoldnessRef={draftBoldnessRef}
+                      resetPromptSignal={resetVisualPromptSignal}
+                      onDesignVisual={handleDesignVisualTrigger}
+                      onResetVisual={handleResetVisualTrigger}
+                    />
                   )}
                 </AnimatePresence>
               </div>
@@ -1965,77 +2229,12 @@ export function ResumeBuilderView({
                 !streaming && isEditing && selected ? (
                   <div className="space-y-3">
                     {/* Signature gemini-spark-box AI Command Bar */}
-                    <div className="space-y-2">
-                      <div className="gemini-spark-box" data-active={aiEditing}>
-                        <form
-                          onSubmit={(e) => {
-                            e.preventDefault();
-                            void handleAiEdit();
-                          }}
-                          className="flex items-center gap-2 rounded-[23px] bg-white px-4 py-2"
-                        >
-                          <Sparkles
-                            className={`size-4 shrink-0 text-[var(--md-sys-color-primary)] ${
-                              aiEditing ? "animate-spin" : ""
-                            }`}
-                          />
-                          <FormField
-                            label="AI 精修"
-                            layout="inline"
-                            invalid={Boolean(aiEditError)}
-                            describedBy={aiEditError ? aiEditErrorId : undefined}
-                            className="min-w-0 flex-1"
-                            labelClassName="shrink-0 text-xs font-medium text-[var(--md-sys-color-on-surface-variant)]"
-                          >
-                            {(controlProps) => (
-                              <input
-                                {...controlProps}
-                                type="text"
-                                value={aiEditPrompt}
-                                disabled={aiEditing}
-                                onChange={(e) => setAiEditPrompt(e.target.value)}
-                                placeholder="告诉 AI 怎么改这份简历（如：把第一段压缩成 2 条要点、突出系统设计）…"
-                                className="min-w-0 flex-1 bg-transparent py-1 text-sm text-[var(--md-sys-color-on-surface)] placeholder:text-[var(--md-sys-color-on-surface-variant)]/65 disabled:opacity-60"
-                              />
-                            )}
-                          </FormField>
-                          <button
-                            type="submit"
-                            aria-label="执行 AI 精修"
-                            disabled={aiEditing || !aiEditPrompt.trim()}
-                            className="inline-flex size-8 shrink-0 items-center justify-center rounded-full bg-[var(--md-sys-color-primary)] text-white transition-opacity hover:opacity-90 disabled:bg-[var(--md-sys-color-surface-container)] disabled:text-[var(--md-sys-color-on-surface-variant)]/45"
-                          >
-                            {aiEditing ? (
-                              <Loader2 className="size-4 animate-spin" />
-                            ) : (
-                              <ArrowUp className="size-4" />
-                            )}
-                          </button>
-                        </form>
-                      </div>
-                      <div className="flex flex-wrap items-center gap-1.5 px-1">
-                        {AI_EDIT_PRESETS.map((preset) => (
-                          <button
-                            key={preset.label}
-                            type="button"
-                            disabled={aiEditing}
-                            onClick={() => void handleAiEdit(preset.prompt)}
-                            className="rounded-full bg-white/90 px-2.5 py-1 text-[11px] font-medium text-[var(--md-sys-color-on-surface-variant)] shadow-[0_1px_2px_rgba(15,23,42,0.04)] transition-colors hover:bg-[var(--md-sys-color-primary-container)] hover:text-[var(--md-sys-color-on-primary-container)] disabled:opacity-45"
-                          >
-                            {preset.label}
-                          </button>
-                        ))}
-                        {aiEditError && (
-                          <span
-                            id={aiEditErrorId}
-                            role="alert"
-                            className="ml-auto text-[11px] text-[var(--md-sys-color-error)]"
-                          >
-                            {aiEditError}
-                          </span>
-                        )}
-                      </div>
-                    </div>
+                    <AiEditCommandBar
+                      aiEditing={aiEditing}
+                      aiEditError={aiEditError}
+                      aiEditErrorId={aiEditErrorId}
+                      onAiEdit={handleAiEditTrigger}
+                    />
 
                     <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
                       {/* Live Markdown Studio Pane */}
@@ -2104,8 +2303,7 @@ export function ResumeBuilderView({
                           <AnimatePresence>
                             {designing && (
                               <DesigningOverlay
-                                elapsedSec={designElapsedSec}
-                                prompt={visualPrompt}
+                                prompt={activeDesignPrompt}
                                 aiStages={designStages}
                               />
                             )}
@@ -2116,12 +2314,9 @@ export function ResumeBuilderView({
                   </div>
                 ) : streaming && !liveMarkdown.trim() ? (
                   <GeneratingResumeCanvas
-                    targetRole={targetRole}
-                    elapsedSec={elapsedSec}
+                    targetRole={activeBuildRole}
                     theme={theme}
-                    experienceTitles={store.profile.experiences.map(
-                      (e) => e.projectName || e.role || e.company,
-                    )}
+                    experienceTitles={experienceTitles}
                   />
                 ) : streaming ? (
                   <LiveHtmlOutline
@@ -2152,8 +2347,7 @@ export function ResumeBuilderView({
                         <AnimatePresence>
                           {designing && (
                             <DesigningOverlay
-                              elapsedSec={designElapsedSec}
-                              prompt={visualPrompt}
+                              prompt={activeDesignPrompt}
                               aiStages={designStages}
                             />
                           )}
@@ -2193,4 +2387,4 @@ export function ResumeBuilderView({
       />
     </div>
   );
-}
+});
