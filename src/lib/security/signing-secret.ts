@@ -2,7 +2,7 @@ import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 
 export const MIN_SIGNING_SECRET_LENGTH = 32;
 
-export type SigningPurpose = "oh_acct" | "oh_tier" | "oh_auth";
+export type SigningPurpose = "oh_acct" | "oh_tier" | "oh_auth" | "oh_wid";
 
 export class SigningSecretConfigError extends Error {
   constructor(message: string) {
