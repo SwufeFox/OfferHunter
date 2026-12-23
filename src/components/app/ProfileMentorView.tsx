@@ -17,7 +17,8 @@ import {
   Loader2,
 } from "lucide-react";
 import { buildMaterialsFormData } from "@/lib/client/extract-material";
-import { streamPostSse } from "@/lib/sse";
+import { useAbortableStreams } from "@/lib/client/use-abortable-streams";
+import { isAbortError, streamPostSse } from "@/lib/sse";
 import type { ClientOfferHuntDatabase, MentorMessage, ProfileExperience } from "@/lib/storage/db";
 import {
   applyStoreMutation,
@@ -108,6 +109,7 @@ interface ProfileMentorViewProps {
   store: ClientOfferHuntDatabase;
   onStoreUpdated: StoreUpdater;
   onGoToBuilder: () => void;
+  resetSignal?: number;
   externalTopic?: MentorExternalTopic | null;
   onExternalTopicConsumed?: () => void;
   onReturnToOffer?: (offerId: string, autoRetailor: boolean) => void;
@@ -323,6 +325,7 @@ export function ProfileMentorView({
   store,
   onStoreUpdated,
   onGoToBuilder,
+  resetSignal,
   externalTopic,
   onExternalTopicConsumed,
   onReturnToOffer,
@@ -395,7 +398,7 @@ export function ProfileMentorView({
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const quickFileRef = useRef<HTMLInputElement>(null);
   const conversation = useRef<HTMLDivElement>(null);
-  const abortRef = useRef<AbortController | null>(null);
+  const streams = useAbortableStreams(resetSignal);
   const toneTriggerRef = useRef<HTMLButtonElement>(null);
   const tonePopoverId = useId();
 
@@ -531,8 +534,7 @@ export function ProfileMentorView({
   quickUploadRef.current = quickUploadFiles;
 
   function stopMentor() {
-    abortRef.current?.abort();
-    abortRef.current = null;
+    streams.abort("mentor");
     trackEvent("mentor_aborted");
   }
 
@@ -585,8 +587,7 @@ export function ProfileMentorView({
       });
     }
 
-    const controller = new AbortController();
-    abortRef.current = controller;
+    const controller = streams.start("mentor");
     const activeQuestion = isTypedReply
       ? answeringQuestion ?? instantStarter?.assistantQuestion ?? null
       : null;
@@ -615,9 +616,11 @@ export function ProfileMentorView({
         },
         {
           onTrace(ev) {
+            if (controller.signal.aborted) return;
             setTraceSteps((prev) => [...prev, ev as ProgressStepEvent]);
           },
           onResult(data) {
+            if (controller.signal.aborted) return;
             setPendingUserText(null);
             setActiveRelatedOffer(null);
             setInstantStarter(null);
@@ -625,19 +628,21 @@ export function ProfileMentorView({
             setLeftTab("profile");
           },
           onError(msg) {
+            if (controller.signal.aborted) return;
             setError(msg);
           },
         },
         controller.signal,
       );
     } catch (e) {
-      if (!(e instanceof DOMException && e.name === "AbortError")) {
+      if (!isAbortError(e)) {
         setError(e instanceof Error ? e.message : "请求失败");
       }
     } finally {
-      if (abortRef.current === controller) abortRef.current = null;
-      setPendingUserText(null);
-      setRunning(false);
+      if (streams.release("mentor", controller)) {
+        setPendingUserText(null);
+        setRunning(false);
+      }
     }
   }
 

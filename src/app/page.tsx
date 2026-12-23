@@ -145,6 +145,7 @@ export default function OfferHuntApp() {
   const [showNewTierTag, setShowNewTierTag] = useState(false);
   const [mentorTopic, setMentorTopic] = useState<MentorExternalTopic | null>(null);
   const [builderResumeId, setBuilderResumeId] = useState<string | null>(null);
+  const [workspaceResetSignal, setWorkspaceResetSignal] = useState(0);
   const [focusOfferRequest, setFocusOfferRequest] = useState<{
     id: string;
     autoRetailor?: boolean;
@@ -369,6 +370,7 @@ export default function OfferHuntApp() {
   }
 
   async function handleResetAllData() {
+    setWorkspaceResetSignal((n) => n + 1);
     const res = await fetch("/api/store", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -382,6 +384,11 @@ export default function OfferHuntApp() {
       setView("mentor");
     }
   }
+
+  const handleWorkspaceReload = useCallback(async () => {
+    setWorkspaceResetSignal((n) => n + 1);
+    await bootstrap();
+  }, [bootstrap]);
 
   function navigate(next: AppView, opts?: { selectedResumeId?: string; selectedOfferId?: string }) {
     if (view === "radar") applyMaterialDynamicSeed();
@@ -590,6 +597,7 @@ export default function OfferHuntApp() {
                       store={store}
                       onStoreUpdated={updateStoreState}
                       onGoToBuilder={() => navigate("builder")}
+                      resetSignal={workspaceResetSignal}
                       externalTopic={mentorTopic}
                       onExternalTopicConsumed={() => setMentorTopic(null)}
                       onReturnToOffer={(offerId, autoRetailor) => {
@@ -608,6 +616,7 @@ export default function OfferHuntApp() {
                           store={store}
                           onStoreUpdated={updateStoreState}
                           onGoToProfile={() => navigate("mentor")}
+                          resetSignal={workspaceResetSignal}
                           focusResumeId={builderResumeId}
                           onFocusResumeConsumed={() => setBuilderResumeId(null)}
                         />
@@ -633,6 +642,7 @@ export default function OfferHuntApp() {
                           active={view === "radar"}
                           store={store}
                           onStoreUpdated={updateStoreState}
+                          resetSignal={workspaceResetSignal}
                           userTier={accountSnapshot?.tier ?? "pro"}
                           websiteCaptureSupported={websiteCaptureSupported}
                           onOpenAccountModal={(src) => void openAccountModal(src ?? "radar")}
@@ -729,7 +739,7 @@ export default function OfferHuntApp() {
               }
               setAccountSnapshot(next);
             }}
-            onWorkspaceReload={bootstrap}
+            onWorkspaceReload={handleWorkspaceReload}
           />
         )}
     </div>
