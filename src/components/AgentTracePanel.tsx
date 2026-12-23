@@ -1,7 +1,6 @@
 "use client";
 
 import { Loader2, Sparkles } from "lucide-react";
-import { Badge } from "@appica/ui-react/badge";
 import { StepStatusIndicator } from "@/components/ui/StepStatusIndicator";
 import type { ProgressStepEvent, RunSummary } from "@/lib/types";
 
@@ -10,6 +9,11 @@ interface AgentTracePanelProps {
   running: boolean;
   summary: RunSummary | null;
 }
+
+const SOFT_BADGE_CLASS =
+  "inline-flex items-center rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-700";
+const WARNING_BADGE_CLASS =
+  "inline-flex items-center rounded-full bg-amber-100 px-2 py-0.5 text-[11px] font-medium text-amber-900";
 
 export function AgentTracePanel({ steps, running, summary }: AgentTracePanelProps) {
   if (steps.length === 0 && !running) {
@@ -28,9 +32,9 @@ export function AgentTracePanel({ steps, running, summary }: AgentTracePanelProp
           <span>{running ? "AI 助手正在多步自主执行中…" : "本轮任务已完成并存档"}</span>
         </div>
         {summary && (
-          <Badge variant="soft" size="xs">
+          <span className={SOFT_BADGE_CLASS}>
             耗时 {(summary.durationMs / 1000).toFixed(1)}s
-          </Badge>
+          </span>
         )}
       </div>
 
@@ -67,9 +71,11 @@ export function AgentTracePanel({ steps, running, summary }: AgentTracePanelProp
               </div>
             </div>
             {s.badge && (
-              <Badge variant={s.status === "error" ? "warning" : "soft"} size="xs" className="shrink-0">
+              <span
+                className={`${s.status === "error" ? WARNING_BADGE_CLASS : SOFT_BADGE_CLASS} shrink-0`}
+              >
                 {s.badge}
-              </Badge>
+              </span>
             )}
           </li>
         ))}
