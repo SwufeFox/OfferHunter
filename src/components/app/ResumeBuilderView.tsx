@@ -29,6 +29,7 @@ import { FormField } from "@/components/ui/FormField";
 import { useAnnounce } from "@/components/ui/LiveAnnouncer";
 import { TactileStepSlider, type StepSliderOption } from "@/components/ui/TactileStepSlider";
 import { hydrateAvatarHtml, resolveMaterialImageUrl } from "@/lib/avatar-placeholder";
+import { AiEditStreamSanitizer } from "@/lib/client/ai-edit-stream-sanitizer";
 import { useAvatarPreviewUrl } from "@/lib/client/use-avatar-preview-url";
 import { buildResumeDocumentHtml } from "@/lib/resume-html";
 import { streamPostSse } from "@/lib/sse";
@@ -901,7 +902,6 @@ export function ResumeBuilderView({
   const streamRafRef = useRef<number | null>(null);
   const streamBufferRef = useRef("");
   const aiEditRafRef = useRef<number | null>(null);
-  const pendingAiEditRef = useRef<{ id: string; markdown: string } | null>(null);
   const previewTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const lastAiPreviewFlushRef = useRef<number>(0);
   const [editedById, setEditedById] = useState<Record<string, string>>({});
@@ -952,7 +952,6 @@ export function ResumeBuilderView({
       cancelAnimationFrame(aiEditRafRef.current);
       aiEditRafRef.current = null;
     }
-    pendingAiEditRef.current = null;
   }, []);
 
   const clearPreviewTimer = useCallback(() => {
@@ -1015,7 +1014,7 @@ export function ResumeBuilderView({
       const reader = res.body.getReader();
       const decoder = new TextDecoder();
       let buf = "";
-      let liveRaw = "";
+      const sanitizer = new AiEditStreamSanitizer();
       let currentEvent = "message";
       let completed = false;
 
@@ -1039,22 +1038,15 @@ export function ResumeBuilderView({
                 error?: string;
               };
               if (currentEvent === "delta" && payload.text) {
-                liveRaw += payload.text;
-                const cleaned = liveRaw
-                  .replace(/<think>[\s\S]*?(?:<\/think>|$)/gi, "")
-                  .replace(/^```(?:markdown|md)?\s*/i, "")
-                  .replace(/```$/i, "");
-                if (cleaned.trim()) {
-                  pendingAiEditRef.current = { id: targetId, markdown: cleaned };
-                  if (aiEditRafRef.current === null) {
-                    aiEditRafRef.current = requestAnimationFrame(() => {
-                      aiEditRafRef.current = null;
-                      const pending = pendingAiEditRef.current;
-                      if (pending) {
-                        setEditedById((prev) => ({ ...prev, [pending.id]: pending.markdown }));
-                      }
-                    });
-                  }
+                sanitizer.push(payload.text);
+                if (aiEditRafRef.current === null && sanitizer.hasContent) {
+                  aiEditRafRef.current = requestAnimationFrame(() => {
+                    aiEditRafRef.current = null;
+                    if (sanitizer.hasContent) {
+                      const snapshot = sanitizer.getSnapshot();
+                      setEditedById((prev) => ({ ...prev, [targetId]: snapshot }));
+                    }
+                  });
                 }
               } else if (
                 currentEvent === "done" &&
