@@ -52,7 +52,7 @@ import {
   type StoreUpdater,
 } from "@/lib/store-mutations";
 import { trackEvent } from "@/lib/telemetry/client";
-import type { OfferHuntReport, ProgressStepEvent, RunSummary } from "@/lib/types";
+import type { ProgressStepEvent } from "@/lib/types";
 
 type CompanyScale = "all" | "startup" | "bigtech";
 type DetailTab = "resume" | "boss" | "email" | "playbook";
@@ -476,8 +476,6 @@ export const OfferHuntWorkspace = memo(function OfferHuntWorkspace({
       try {
         await streamPostSse<
           Partial<StoreMutationResult> & {
-            report: OfferHuntReport | null;
-            summary: RunSummary;
             searchSessionId?: string;
           }
         >(
@@ -496,19 +494,21 @@ export const OfferHuntWorkspace = memo(function OfferHuntWorkspace({
                   updatedAt: data.updatedAt,
                 };
                 onStoreUpdated((prev) => applyStoreMutation(prev, result));
-                const nextOffers =
-                  data.patch.action === "hunt_results" ? data.patch.offers : store.offers;
+                const upsertedOffers =
+                  data.patch.action === "hunt_results" ? data.patch.upsertedOffers : [];
+                const candidateOffers =
+                  upsertedOffers.length > 0 ? upsertedOffers : store.offers;
                 const nextSessionId =
                   data.searchSessionId ??
-                  nextOffers.find((o) => o.searchSessionId)?.searchSessionId ??
+                  candidateOffers.find((o) => o.searchSessionId)?.searchSessionId ??
                   null;
                 const sessionOffers = nextSessionId
-                  ? nextOffers.filter((o) => o.searchSessionId === nextSessionId)
-                  : nextOffers;
+                  ? candidateOffers.filter((o) => o.searchSessionId === nextSessionId)
+                  : candidateOffers;
                 const first =
                   sessionOffers.find((o) => !o.isAlternate) ??
                   sessionOffers[0] ??
-                  nextOffers[0];
+                  candidateOffers[0];
                 setSelectedOfferId(first?.id ?? null);
                 setDetailTab("resume");
                 if (first?.aestheticDna.primaryColor) {

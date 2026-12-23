@@ -70,7 +70,8 @@ export type StoreMutationPatch =
   | { action: "mentor_turn"; profile: UserProfile; dialog: MentorMessage[] }
   | {
       action: "hunt_results";
-      offers: ClientOfferRecord[];
+      upsertedOffers: ClientOfferRecord[];
+      totalOffersCount: number;
       latestPlaybook: BatchApplyPlaybook | null;
     };
 
@@ -116,6 +117,28 @@ function upsertOfferList(
     return list.map((o, idx) => (idx === existingIdx ? offer : o));
   }
   return [offer, ...list];
+}
+
+function mergeHuntOffers(
+  existing: ClientOfferRecord[],
+  upserted: ClientOfferRecord[],
+): ClientOfferRecord[] {
+  if (upserted.length === 0) return existing;
+  const upsertedById = new Map<string, ClientOfferRecord>();
+  for (const offer of upserted) {
+    upsertedById.set(offer.id, offer);
+  }
+  const existingIds = new Set(existing.map((o) => o.id));
+  const seenNewIds = new Set<string>();
+  const newlyAdded: ClientOfferRecord[] = [];
+  for (const offer of upserted) {
+    if (!existingIds.has(offer.id) && !seenNewIds.has(offer.id)) {
+      seenNewIds.add(offer.id);
+      newlyAdded.push(upsertedById.get(offer.id)!);
+    }
+  }
+  const updatedExisting = existing.map((o) => upsertedById.get(o.id) ?? o);
+  return [...newlyAdded, ...updatedExisting];
 }
 
 export function applyStoreMutation(
@@ -405,11 +428,12 @@ export function applyStoreMutation(
       dialog: patch.dialog,
     };
   } else if (patch.action === "hunt_results") {
+    const offers = mergeHuntOffers(store.offers, patch.upsertedOffers);
     next = {
       ...store,
-      offers: patch.offers,
+      offers,
       latestPlaybook: patch.latestPlaybook,
-      counts: { ...prevCounts, offers: patch.offers.length },
+      counts: { ...prevCounts, offers: Math.max(offers.length, patch.totalOffersCount) },
     };
   }
 
