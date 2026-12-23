@@ -32,6 +32,7 @@
       "binding": "STORE_DB",
       "database_name": "offerhunt-db",
       "database_id": "62cea53c-c2b9-4dab-ad32-b0a88799a3bc",
+      "migrations_dir": "migrations",
     },
   ],
   // Required production secret (set via `wrangler secret put OFFERHUNT_AUTH_SECRET`, >= 32 chars):

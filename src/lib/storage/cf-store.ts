@@ -7,8 +7,17 @@ interface D1PreparedStatement {
   run(): Promise<{ success: boolean; meta?: { changes?: number } }>;
 }
 
+interface D1BatchResult<T = Record<string, unknown>> {
+  results?: T[];
+  success: boolean;
+  meta?: { changes?: number };
+}
+
 interface D1DatabaseLike {
   prepare(query: string): D1PreparedStatement;
+  batch?<T = Record<string, unknown>>(
+    statements: D1PreparedStatement[],
+  ): Promise<D1BatchResult<T>[]>;
 }
 
 interface R2ObjectLike {
@@ -319,4 +328,314 @@ export async function cfStoreListValues(
   }
 
   return [];
+}
+
+export interface D1RateLimitCheckEntry {
+  key: string;
+  limit: number;
+  windowMs: number;
+}
+
+export interface D1RateLimitResult {
+  allowed: boolean;
+  retryAfterSec: number;
+  remaining: number;
+}
+
+interface D1RateLimitCounterRow {
+  window_start: number;
+  count: number;
+  prev_count: number;
+}
+
+const SLIDING_WINDOW_EPSILON = 1e-9;
+const DEFAULT_RATE_LIMIT_CLEANUP_PROBABILITY = 0.02;
+const DEFAULT_RATE_LIMIT_CLEANUP_BATCH_SIZE = 100;
+
+const RATE_LIMIT_UPSERT_SQL = `
+INSERT INTO rate_limit_counters (key, window_start, count, prev_count, expires_at)
+VALUES (?, ?, 1, 0, ?)
+ON CONFLICT(key) DO UPDATE SET
+  prev_count = CASE
+    WHEN rate_limit_counters.window_start >= ? THEN rate_limit_counters.prev_count
+    WHEN rate_limit_counters.window_start = ? THEN rate_limit_counters.count
+    ELSE 0
+  END,
+  count = CASE
+    WHEN rate_limit_counters.window_start >= ? THEN rate_limit_counters.count + 1
+    ELSE 1
+  END,
+  window_start = CASE
+    WHEN rate_limit_counters.window_start >= ? THEN rate_limit_counters.window_start
+    ELSE ?
+  END,
+  expires_at = MAX(rate_limit_counters.expires_at, ?)
+WHERE (
+  CASE
+    WHEN rate_limit_counters.window_start >= ? THEN rate_limit_counters.count + rate_limit_counters.prev_count * ?
+    WHEN rate_limit_counters.window_start = ? THEN rate_limit_counters.count * ?
+    ELSE 0
+  END
+) + 1 <= ?
+RETURNING window_start, count, prev_count
+`.trim();
+
+const RATE_LIMIT_ROLLBACK_SQL =
+  "UPDATE rate_limit_counters SET count = MAX(0, count - 1) WHERE key = ? AND window_start = ?";
+
+const RATE_LIMIT_PEEK_SQL =
+  "SELECT window_start, count, prev_count FROM rate_limit_counters WHERE key = ?";
+
+const RATE_LIMIT_CLEANUP_SQL = `
+DELETE FROM rate_limit_counters
+WHERE key IN (
+  SELECT key FROM rate_limit_counters
+  WHERE expires_at <= ?
+  ORDER BY expires_at ASC
+  LIMIT ?
+)
+`.trim();
+
+function computeSlidingWindowParams(windowMs: number, now: number) {
+  const safeWindowMs = Math.max(1, Math.floor(windowMs));
+  const windowStart = Math.floor(now / safeWindowMs) * safeWindowMs;
+  const prevWindowStart = windowStart - safeWindowMs;
+  const elapsed = Math.max(0, now - windowStart);
+  const prevWeight = Math.max(0, Math.min(1, (safeWindowMs - elapsed) / safeWindowMs));
+  const expiresAt = windowStart + safeWindowMs * 2;
+  const retryAfterSec = Math.max(1, Math.ceil((windowStart + safeWindowMs - now) / 1000));
+  return { safeWindowMs, windowStart, prevWindowStart, prevWeight, expiresAt, retryAfterSec };
+}
+
+function buildRateLimitUpsertStatement(
+  db: D1DatabaseLike,
+  entry: D1RateLimitCheckEntry,
+  now: number,
+) {
+  const params = computeSlidingWindowParams(entry.windowMs, now);
+  const stmt = db
+    .prepare(RATE_LIMIT_UPSERT_SQL)
+    .bind(
+      entry.key,
+      params.windowStart,
+      params.expiresAt,
+      params.windowStart,
+      params.prevWindowStart,
+      params.windowStart,
+      params.windowStart,
+      params.windowStart,
+      params.expiresAt,
+      params.windowStart,
+      params.prevWeight,
+      params.prevWindowStart,
+      params.prevWeight,
+      entry.limit + SLIDING_WINDOW_EPSILON,
+    );
+  return { stmt, params };
+}
+
+function rowToRateLimitResult(
+  row: D1RateLimitCounterRow | null | undefined,
+  limit: number,
+  prevWeight: number,
+  retryAfterSec: number,
+): D1RateLimitResult {
+  if (!row) {
+    return { allowed: false, retryAfterSec, remaining: 0 };
+  }
+  const weighted = Number(row.count) + Number(row.prev_count) * prevWeight;
+  return {
+    allowed: true,
+    retryAfterSec: 0,
+    remaining: Math.max(0, Math.floor(limit - weighted + SLIDING_WINDOW_EPSILON)),
+  };
+}
+
+function getRequestWaitUntil(): ((promise: Promise<unknown>) => void) | null {
+  const cfCtx = getCloudRequestContext() as {
+    ctx?: { waitUntil?: (promise: Promise<unknown>) => void };
+  } | null;
+  if (typeof cfCtx?.ctx?.waitUntil === "function") {
+    return cfCtx.ctx.waitUntil.bind(cfCtx.ctx);
+  }
+  return null;
+}
+
+async function runD1RateLimitCleanup(
+  db: D1DatabaseLike,
+  now: number,
+  batchSize: number,
+): Promise<number> {
+  const safeBatchSize = Math.max(1, Math.floor(batchSize));
+  const res = await db.prepare(RATE_LIMIT_CLEANUP_SQL).bind(now, safeBatchSize).run();
+  return res.meta?.changes ?? 0;
+}
+
+function maybeScheduleD1RateLimitCleanup(
+  db: D1DatabaseLike,
+  now: number,
+  options?: { cleanupProbability?: number; cleanupBatchSize?: number },
+): void {
+  const probability = options?.cleanupProbability ?? DEFAULT_RATE_LIMIT_CLEANUP_PROBABILITY;
+  if (probability <= 0) return;
+  if (probability < 1 && Math.random() >= probability) return;
+  const waitUntil = getRequestWaitUntil();
+  if (!waitUntil) return;
+  const batchSize = options?.cleanupBatchSize ?? DEFAULT_RATE_LIMIT_CLEANUP_BATCH_SIZE;
+  waitUntil(
+    runD1RateLimitCleanup(db, now, batchSize).catch((err) => {
+      console.error("[cf-store] rate_limit_counters TTL cleanup failed:", err);
+    }),
+  );
+}
+
+export async function cfD1CleanupExpiredRateLimits(
+  now = Date.now(),
+  batchSize = DEFAULT_RATE_LIMIT_CLEANUP_BATCH_SIZE,
+): Promise<number> {
+  const env = getCfEnv();
+  if (!env.STORE_DB) throw new Error("STORE_DB D1 绑定缺失");
+  return runD1RateLimitCleanup(env.STORE_DB, now, batchSize);
+}
+
+export async function cfD1RateLimitCheck(
+  key: string,
+  limit: number,
+  windowMs: number,
+  options?: { now?: number; cleanupProbability?: number; cleanupBatchSize?: number },
+): Promise<D1RateLimitResult> {
+  const now = options?.now ?? Date.now();
+  const params = computeSlidingWindowParams(windowMs, now);
+  if (limit < 1) {
+    return { allowed: false, retryAfterSec: params.retryAfterSec, remaining: 0 };
+  }
+  const env = getCfEnv();
+  if (!env.STORE_DB) throw new Error("STORE_DB D1 绑定缺失");
+  const { stmt } = buildRateLimitUpsertStatement(env.STORE_DB, { key, limit, windowMs }, now);
+  const row = await stmt.first<D1RateLimitCounterRow>();
+  maybeScheduleD1RateLimitCleanup(env.STORE_DB, now, options);
+  return rowToRateLimitResult(row, limit, params.prevWeight, params.retryAfterSec);
+}
+
+export async function cfD1RateLimitCheckBatch(
+  entries: D1RateLimitCheckEntry[],
+  options?: { now?: number; cleanupProbability?: number; cleanupBatchSize?: number },
+): Promise<D1RateLimitResult[]> {
+  if (entries.length === 0) return [];
+  if (entries.length === 1) {
+    const entry = entries[0];
+    return [await cfD1RateLimitCheck(entry.key, entry.limit, entry.windowMs, options)];
+  }
+
+  const now = options?.now ?? Date.now();
+  const env = getCfEnv();
+  if (!env.STORE_DB) throw new Error("STORE_DB D1 绑定缺失");
+  const db = env.STORE_DB;
+
+  const results: Array<D1RateLimitResult | null> = new Array(entries.length).fill(null);
+  const prepared: Array<{
+    index: number;
+    entry: D1RateLimitCheckEntry;
+    stmt: D1PreparedStatement;
+    params: ReturnType<typeof computeSlidingWindowParams>;
+  }> = [];
+
+  for (let i = 0; i < entries.length; i++) {
+    const entry = entries[i];
+    if (entry.limit < 1) {
+      const params = computeSlidingWindowParams(entry.windowMs, now);
+      results[i] = { allowed: false, retryAfterSec: params.retryAfterSec, remaining: 0 };
+      continue;
+    }
+    const built = buildRateLimitUpsertStatement(db, entry, now);
+    prepared.push({ index: i, entry, stmt: built.stmt, params: built.params });
+  }
+
+  const incremented: Array<{ key: string; windowStart: number }> = [];
+
+  if (prepared.length > 0) {
+    const statements = prepared.map((p) => p.stmt);
+    const batchResults =
+      typeof db.batch === "function"
+        ? await db.batch<D1RateLimitCounterRow>(statements)
+        : await Promise.all(
+            statements.map(async (stmt) => {
+              const res = await stmt.all<D1RateLimitCounterRow>();
+              return { results: res.results ?? [], success: true };
+            }),
+          );
+
+    for (let i = 0; i < prepared.length; i++) {
+      const item = prepared[i];
+      const row = batchResults[i]?.results?.[0] ?? null;
+      const result = rowToRateLimitResult(
+        row,
+        item.entry.limit,
+        item.params.prevWeight,
+        item.params.retryAfterSec,
+      );
+      results[item.index] = result;
+      if (result.allowed && row) {
+        incremented.push({ key: item.entry.key, windowStart: Number(row.window_start) });
+      }
+    }
+  }
+
+  const finalResults = results.map(
+    (r) => r ?? { allowed: false, retryAfterSec: 1, remaining: 0 },
+  );
+
+  // If any check in this multi-key batch was rejected, roll back increments on sibling keys
+  // so rejected requests never over-count or prematurely exhaust other windows.
+  const hasRejection = finalResults.some((r) => !r.allowed);
+  if (hasRejection && incremented.length > 0) {
+    const rollbackStmts = incremented.map((item) =>
+      db.prepare(RATE_LIMIT_ROLLBACK_SQL).bind(item.key, item.windowStart),
+    );
+    const runRollback = async () => {
+      if (typeof db.batch === "function") {
+        await db.batch(rollbackStmts);
+      } else {
+        await Promise.all(rollbackStmts.map((s) => s.run()));
+      }
+    };
+    const waitUntil = getRequestWaitUntil();
+    if (waitUntil) {
+      waitUntil(
+        runRollback().catch((err) => {
+          console.error("[cf-store] rate_limit_counters rollback failed:", err);
+        }),
+      );
+    } else {
+      await runRollback().catch((err) => {
+        console.error("[cf-store] rate_limit_counters rollback failed:", err);
+      });
+    }
+  }
+
+  maybeScheduleD1RateLimitCleanup(db, now, options);
+  return finalResults;
+}
+
+export async function cfD1RateLimitPeek(
+  key: string,
+  windowMs: number,
+  now = Date.now(),
+): Promise<number> {
+  const env = getCfEnv();
+  if (!env.STORE_DB) throw new Error("STORE_DB D1 绑定缺失");
+  const row = await env.STORE_DB.prepare(RATE_LIMIT_PEEK_SQL)
+    .bind(key)
+    .first<D1RateLimitCounterRow>();
+  if (!row) return 0;
+
+  const { windowStart, prevWindowStart, prevWeight } = computeSlidingWindowParams(windowMs, now);
+  const rowWindowStart = Number(row.window_start);
+  let weighted = 0;
+  if (rowWindowStart >= windowStart) {
+    weighted = Number(row.count) + Number(row.prev_count) * prevWeight;
+  } else if (rowWindowStart === prevWindowStart) {
+    weighted = Number(row.count) * prevWeight;
+  }
+  return Math.max(0, Math.ceil(weighted - SLIDING_WINDOW_EPSILON));
 }
