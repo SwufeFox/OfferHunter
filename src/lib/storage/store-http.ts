@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import {
+  getScopedStorePayload,
   getStoreSnapshot,
   getStoreSnapshotForDb,
   projectBootstrapStore,
@@ -148,17 +149,16 @@ export function jsonEtagResponse(
 }
 
 export async function storeResponse(options: StorePayloadOptions): Promise<Response> {
-  const snapshot: StoreSnapshot = options.db
-    ? (getStoreSnapshotForDb(options.db) ?? (await getStoreSnapshot(options.workspaceId)))
-    : await getStoreSnapshot(options.workspaceId);
-
   const scope: StoreScope = options.scope ?? "full";
-  const etag = snapshot.getScopeEtag(scope, options.selectedId);
+  const method = (options.request?.method ?? "GET").toUpperCase();
+  const isConditionalMethod = method === "GET" || method === "HEAD";
+  const ifNoneMatch = isConditionalMethod
+    ? readHeaderValue(options.request?.headers, "if-none-match")
+    : null;
 
   const headers = new Headers({
     "Cache-Control": "private, no-cache, must-revalidate",
     Vary: "Cookie",
-    ETag: etag,
   });
 
   if (options.session) {
@@ -166,17 +166,35 @@ export async function storeResponse(options: StorePayloadOptions): Promise<Respo
     if (cookie) headers.append("Set-Cookie", cookie);
   }
 
-  const method = (options.request?.method ?? "GET").toUpperCase();
-  if (
-    (method === "GET" || method === "HEAD") &&
-    matchesIfNoneMatch(readHeaderValue(options.request?.headers, "if-none-match"), etag)
-  ) {
+  if (options.db || scope === "full") {
+    const snapshot: StoreSnapshot = options.db
+      ? (getStoreSnapshotForDb(options.db) ?? (await getStoreSnapshot(options.workspaceId)))
+      : await getStoreSnapshot(options.workspaceId);
+
+    const etag = snapshot.getScopeEtag(scope, options.selectedId);
+    headers.set("ETag", etag);
+
+    if (isConditionalMethod && matchesIfNoneMatch(ifNoneMatch, etag)) {
+      return new Response(null, { status: 304, headers });
+    }
+
+    headers.set("Content-Type", "application/json; charset=utf-8");
+    const body = snapshot.getScopeBody(scope, options.selectedId) as unknown as BodyInit;
+    return new Response(body, { status: 200, headers });
+  }
+
+  const scoped = await getScopedStorePayload(options.workspaceId, scope, {
+    selectedId: options.selectedId,
+    checkNotModified: ifNoneMatch ? (etag) => matchesIfNoneMatch(ifNoneMatch, etag) : undefined,
+  });
+
+  headers.set("ETag", scoped.etag);
+  if (scoped.notModified) {
     return new Response(null, { status: 304, headers });
   }
 
   headers.set("Content-Type", "application/json; charset=utf-8");
-  const body = snapshot.getScopeBody(scope, options.selectedId) as unknown as BodyInit;
-  return new Response(body, { status: 200, headers });
+  return new Response(scoped.body as unknown as BodyInit, { status: 200, headers });
 }
 
 export function patchResponse(
