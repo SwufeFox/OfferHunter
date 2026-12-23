@@ -111,21 +111,27 @@ describe("signing-secret", () => {
     }
   });
 
-  it("derives distinct purpose-specific keys for oh_acct, oh_tier, and oh_auth", () => {
+  it("derives distinct purpose-specific keys for oh_acct, oh_tier, oh_auth, and oh_wid", () => {
     setNodeEnv("production");
     process.env.OFFERHUNT_AUTH_SECRET = "0123456789abcdef0123456789abcdef0123456789abcdef";
 
     const acctKey = deriveSigningKey("oh_acct");
     const tierKey = deriveSigningKey("oh_tier");
     const authKey = deriveSigningKey("oh_auth");
+    const widKey = deriveSigningKey("oh_wid");
 
     assert.equal(acctKey.length, 32);
     assert.equal(tierKey.length, 32);
     assert.equal(authKey.length, 32);
+    assert.equal(widKey.length, 32);
     assert.notDeepEqual(acctKey, tierKey);
     assert.notDeepEqual(acctKey, authKey);
+    assert.notDeepEqual(acctKey, widKey);
     assert.notDeepEqual(tierKey, authKey);
+    assert.notDeepEqual(tierKey, widKey);
+    assert.notDeepEqual(authKey, widKey);
     assert.deepEqual(acctKey, deriveSigningKey("oh_acct"));
+    assert.deepEqual(widKey, deriveSigningKey("oh_wid"));
   });
 
   it("compares strings in constant time with safeEqual", () => {
@@ -134,7 +140,7 @@ describe("signing-secret", () => {
     assert.equal(safeEqual("abc123", "abc12"), false);
   });
 
-  it("enforces domain separation and expiration on oh_acct and oh_tier tokens", () => {
+  it("enforces domain separation and expiration on oh_acct, oh_tier, and oh_wid tokens", () => {
     setNodeEnv("production");
     process.env.OFFERHUNT_AUTH_SECRET = "0123456789abcdef0123456789abcdef0123456789abcdef";
 
@@ -142,14 +148,20 @@ describe("signing-secret", () => {
     const ttlSeconds = 3600;
     const acctToken = signCookieToken("acct1:ws1:ultra", "oh_acct", ttlSeconds, issuedAtMs);
     const tierToken = signCookieToken("ultra", "oh_tier", ttlSeconds, issuedAtMs);
+    const widToken = signCookieToken("deadbeef01234567", "oh_wid", ttlSeconds, issuedAtMs);
 
     // Valid before expiration
     assert.equal(verifyCookieToken(acctToken, "oh_acct", issuedAtMs + 1000), "acct1:ws1:ultra");
     assert.equal(verifyCookieToken(tierToken, "oh_tier", issuedAtMs + 1000), "ultra");
+    assert.equal(verifyCookieToken(widToken, "oh_wid", issuedAtMs + 1000), "deadbeef01234567");
 
     // Cross-purpose tokens must be rejected
     assert.equal(verifyCookieToken(acctToken, "oh_tier", issuedAtMs + 1000), null);
+    assert.equal(verifyCookieToken(acctToken, "oh_wid", issuedAtMs + 1000), null);
     assert.equal(verifyCookieToken(tierToken, "oh_acct", issuedAtMs + 1000), null);
+    assert.equal(verifyCookieToken(tierToken, "oh_wid", issuedAtMs + 1000), null);
+    assert.equal(verifyCookieToken(widToken, "oh_acct", issuedAtMs + 1000), null);
+    assert.equal(verifyCookieToken(widToken, "oh_tier", issuedAtMs + 1000), null);
 
     // Expired tokens (at exact exp boundary and after) must be rejected
     assert.equal(
@@ -158,6 +170,10 @@ describe("signing-secret", () => {
     );
     assert.equal(
       verifyCookieToken(tierToken, "oh_tier", issuedAtMs + (ttlSeconds + 60) * 1000),
+      null,
+    );
+    assert.equal(
+      verifyCookieToken(widToken, "oh_wid", issuedAtMs + ttlSeconds * 1000),
       null,
     );
 
