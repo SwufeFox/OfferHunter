@@ -103,6 +103,44 @@ export class MemoryRateLimitBackend implements RateLimitBackend {
     };
   }
 
+  async checkBatch(entries: RateLimitCheckEntry[]): Promise<RateLimitResult[]> {
+    if (entries.length === 0) return [];
+    const state = getLocalState();
+    const now = Date.now();
+    pruneExpiredBuckets(state, now);
+
+    const prepared = entries.map((entry) => {
+      const cutoff = now - entry.windowMs;
+      let bucket = state.buckets.get(entry.key);
+      if (!bucket) {
+        bucket = { timestamps: [], expiresAt: now + entry.windowMs };
+        state.buckets.set(entry.key, bucket);
+      }
+      bucket.timestamps = bucket.timestamps.filter((t) => t > cutoff);
+      const allowed = bucket.timestamps.length < entry.limit;
+      return { entry, bucket, allowed };
+    });
+
+    const allAllowed = prepared.every((p) => p.allowed);
+    return prepared.map(({ entry, bucket, allowed }) => {
+      if (!allowed) {
+        const oldest = bucket.timestamps[0] ?? now;
+        const retryAfterSec = Math.max(1, Math.ceil((oldest + entry.windowMs - now) / 1000));
+        bucket.expiresAt = Math.max(bucket.expiresAt, oldest + entry.windowMs);
+        return { allowed: false, retryAfterSec, remaining: 0 };
+      }
+      if (allAllowed) {
+        bucket.timestamps.push(now);
+        bucket.expiresAt = Math.max(bucket.expiresAt, now + entry.windowMs);
+      }
+      return {
+        allowed: true,
+        retryAfterSec: 0,
+        remaining: Math.max(0, entry.limit - bucket.timestamps.length),
+      };
+    });
+  }
+
   async peek(key: string, windowMs: number): Promise<number> {
     const state = getLocalState();
     const bucket = state.buckets.get(key);
@@ -205,6 +243,9 @@ export class CloudRateLimitBackend implements RateLimitBackend {
         );
       } catch (err) {
         console.error("[rate-limit] cloud store batch check failed, using local fallback:", err);
+        if (this.fallback.checkBatch) {
+          return this.fallback.checkBatch(entries);
+        }
         return Promise.all(
           entries.map((entry) => this.fallback.check(entry.key, entry.limit, entry.windowMs)),
         );

@@ -208,14 +208,35 @@ export async function guardApiRequest(
       ip,
       accountId: account?.id ?? null,
     });
-    const checks = cfg.dailyLimit
-      ? [
-          { key: shortKey, limit: cfg.shortLimit, windowMs: cfg.shortWindowMs },
-          { key: dailyKey, limit: cfg.dailyLimit, windowMs: 24 * 60 * 60 * 1000 },
-        ]
-      : [{ key: shortKey, limit: cfg.shortLimit, windowMs: cfg.shortWindowMs }];
+    const checks = [{ key: shortKey, limit: cfg.shortLimit, windowMs: cfg.shortWindowMs }];
+    const dailyIndex = cfg.dailyLimit ? checks.length : -1;
+    if (cfg.dailyLimit) {
+      checks.push({ key: dailyKey, limit: cfg.dailyLimit, windowMs: 24 * 60 * 60 * 1000 });
+    }
+    let ipShortIndex = -1;
+    let ipDailyIndex = -1;
+    if (options.rateLimit === "ai") {
+      const ipCeiling = getAiIpCeilingLimits(tierConfig);
+      ipShortIndex = checks.length;
+      checks.push({
+        key: `ai:ip-ceiling:short:${ip}`,
+        limit: ipCeiling.shortLimit,
+        windowMs: cfg.shortWindowMs,
+      });
+      ipDailyIndex = checks.length;
+      checks.push({
+        key: `ai:ip-ceiling:day:${ip}`,
+        limit: ipCeiling.dailyLimit,
+        windowMs: 24 * 60 * 60 * 1000,
+      });
+    }
 
-    const [shortCheck, dailyCheck] = await checkRateLimits(checks);
+    const results = await checkRateLimits(checks);
+    const shortCheck = results[0];
+    const dailyCheck = dailyIndex >= 0 ? results[dailyIndex] : undefined;
+    const ipShortCheck = ipShortIndex >= 0 ? results[ipShortIndex] : undefined;
+    const ipDailyCheck = ipDailyIndex >= 0 ? results[ipDailyIndex] : undefined;
+
     if (!shortCheck.allowed) {
       const upgradeHint =
         tier === "free"
@@ -266,59 +287,46 @@ export async function guardApiRequest(
       };
     }
 
-    if (options.rateLimit === "ai") {
-      const ipCeiling = getAiIpCeilingLimits(tierConfig);
-      const ipShortCheck = await checkRateLimit(
-        `ai:ip-ceiling:short:${ip}`,
-        ipCeiling.shortLimit,
-        cfg.shortWindowMs,
-      );
-      if (!ipShortCheck.allowed) {
-        return {
-          ok: false,
-          response: new Response(
-            JSON.stringify({
-              error: `当前网络 AI 请求过于频繁，请 ${ipShortCheck.retryAfterSec} 秒后重试。`,
-              code: "RATE_LIMITED",
-              tier,
-            }),
-            {
-              status: 429,
-              headers: {
-                "Content-Type": "application/json; charset=utf-8",
-                "Cache-Control": "private, no-store",
-                "Retry-After": String(ipShortCheck.retryAfterSec),
-              },
+    if (ipShortCheck && !ipShortCheck.allowed) {
+      return {
+        ok: false,
+        response: new Response(
+          JSON.stringify({
+            error: `当前网络 AI 请求过于频繁，请 ${ipShortCheck.retryAfterSec} 秒后重试。`,
+            code: "RATE_LIMITED",
+            tier,
+          }),
+          {
+            status: 429,
+            headers: {
+              "Content-Type": "application/json; charset=utf-8",
+              "Cache-Control": "private, no-store",
+              "Retry-After": String(ipShortCheck.retryAfterSec),
             },
-          ),
-        };
-      }
+          },
+        ),
+      };
+    }
 
-      const ipDailyCheck = await checkRateLimit(
-        `ai:ip-ceiling:day:${ip}`,
-        ipCeiling.dailyLimit,
-        24 * 60 * 60 * 1000,
-      );
-      if (!ipDailyCheck.allowed) {
-        return {
-          ok: false,
-          response: new Response(
-            JSON.stringify({
-              error: "当前网络今日 AI 使用额度已达上限，请明日再试。",
-              code: "DAILY_LIMIT_REACHED",
-              tier,
-            }),
-            {
-              status: 429,
-              headers: {
-                "Content-Type": "application/json; charset=utf-8",
-                "Cache-Control": "private, no-store",
-                "Retry-After": String(ipDailyCheck.retryAfterSec),
-              },
+    if (ipDailyCheck && !ipDailyCheck.allowed) {
+      return {
+        ok: false,
+        response: new Response(
+          JSON.stringify({
+            error: "当前网络今日 AI 使用额度已达上限，请明日再试。",
+            code: "DAILY_LIMIT_REACHED",
+            tier,
+          }),
+          {
+            status: 429,
+            headers: {
+              "Content-Type": "application/json; charset=utf-8",
+              "Cache-Control": "private, no-store",
+              "Retry-After": String(ipDailyCheck.retryAfterSec),
             },
-          ),
-        };
-      }
+          },
+        ),
+      };
     }
   }
 

@@ -307,7 +307,7 @@ test("guardApiRequest on rateLimit: 'ai' runs 1 D1 batch round-trip, preserves e
           headers: { "x-forwarded-for": ip },
         });
 
-      // Uncontended AI route check: 1 D1 batch round-trip (2 statements in 1 batch), 0 kv_blobs ops
+      // Uncontended AI route check: 1 D1 batch round-trip (principal short/day + IP-ceiling short/day = 4 statements), 0 kv_blobs ops
       d1.clearCalls();
       const first = await guardApiRequest(makeReq("198.51.100.10"), {
         rateLimit: "ai",
@@ -319,7 +319,7 @@ test("guardApiRequest on rateLimit: 'ai' runs 1 D1 batch round-trip, preserves e
       );
       assert.equal(aiForegroundCalls.length, 1, "Expected exactly 1 D1 round-trip for AI rate-limit check");
       assert.equal(aiForegroundCalls[0].op, "batch");
-      assert.equal(aiForegroundCalls[0].sqls.length, 2);
+      assert.equal(aiForegroundCalls[0].sqls.length, 4);
 
       // Verify peekRateLimitCount matches checkRateLimit in D1 mode
       const { shortKey, dailyKey } = getRateLimitKeys("ai", {
