@@ -40,6 +40,7 @@ export function AccountTierModal({
   const [redeemError, setRedeemError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const authErrorId = useId();
+  const authFormId = useId();
   const [copiedInvite, setCopiedInvite] = useState(false);
   const [ceremonyTier, setCeremonyTier] = useState<UpgradeCeremonyTier | null>(null);
   const announcePolite = useAnnounce("polite");
@@ -407,6 +408,8 @@ export function AccountTierModal({
                   <div className="flex items-center gap-2">
                     <button
                       type="button"
+                      aria-expanded={authMode === "login"}
+                      aria-controls={authMode === "login" ? authFormId : undefined}
                       onClick={() => {
                         setAuthMode(authMode === "login" ? "none" : "login");
                         setError(null);
@@ -418,6 +421,8 @@ export function AccountTierModal({
                     </button>
                     <button
                       type="button"
+                      aria-expanded={authMode === "register"}
+                      aria-controls={authMode === "register" ? authFormId : undefined}
                       onClick={() => {
                         setAuthMode(authMode === "register" ? "none" : "register");
                         setError(null);
@@ -460,6 +465,7 @@ export function AccountTierModal({
               <AnimatePresence initial={false}>
                 {authMode !== "none" && !snapshot.account && (
                   <motion.form
+                    id={authFormId}
                     initial={{ opacity: 0, height: 0 }}
                     animate={{ opacity: 1, height: "auto" }}
                     exit={{ opacity: 0, height: 0 }}

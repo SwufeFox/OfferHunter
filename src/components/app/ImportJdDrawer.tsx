@@ -10,11 +10,13 @@ import type { StoreMutationResult } from "@/lib/store-mutations";
 const PLATFORMS = ["BOSS直聘", "实习僧", "牛客", "脉脉", "公司官网", "LinkedIn"] as const;
 
 export function ImportJdDrawer({
+  id,
   open,
   resetSignal,
   onClose,
   onImported,
 }: {
+  id?: string;
   open: boolean;
   resetSignal?: number;
   onClose: () => void;
@@ -101,6 +103,7 @@ export function ImportJdDrawer({
 
   return (
     <form
+      id={id}
       onSubmit={handleSubmit}
       className="space-y-2.5 rounded-[16px] border border-[var(--md-sys-color-outline-variant)]/70 bg-white p-3.5"
     >

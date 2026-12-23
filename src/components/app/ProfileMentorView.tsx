@@ -696,6 +696,8 @@ export function ProfileMentorView({
     }
   }
 
+  const reviewPanelClassName = `${showReview ? "flex" : "hidden"} relative min-h-0 min-w-0 flex-1 flex-col lg:flex lg:h-full`;
+
   return (
     <Tabs value={mobileTab} onValueChange={handleMobileTabChange}>
     <div
@@ -935,11 +937,8 @@ export function ProfileMentorView({
           <TabPanel value={leftTab === "profile" ? "materials" : "profile"} />
         </>
       )}
-      <TabPanel
-        value="review"
-        controlledVisibility
-        className={`${showReview ? "flex" : "hidden"} relative min-h-0 min-w-0 flex-1 flex-col lg:flex lg:h-full`}
-      >
+      {(() => {
+        const reviewSection = (
       <section
         aria-label="简历点评"
         onDragEnter={(e) => {
@@ -973,7 +972,7 @@ export function ProfileMentorView({
             <p className="text-sm font-semibold">松手上传文件或截图</p>
           </div>
         )}
-        <header className="hidden shrink-0 items-center justify-between gap-2 px-5 py-2 sm:px-8 lg:flex lg:min-h-14">
+        <header className="sr-only shrink-0 items-center justify-between gap-2 lg:not-sr-only lg:flex lg:min-h-14 lg:px-8 lg:py-2">
           <h2 className="text-base font-semibold">建档对话</h2>
         </header>
         <div ref={conversation} className="min-h-0 flex-1 overflow-y-auto px-5 sm:px-8">
@@ -1289,7 +1288,19 @@ export function ProfileMentorView({
           </div>
         </div>
       </section>
-      </TabPanel>
+        );
+        return isFirstVisitOnboarding ? (
+          <div className={reviewPanelClassName}>{reviewSection}</div>
+        ) : (
+          <TabPanel
+            value="review"
+            controlledVisibility
+            className={reviewPanelClassName}
+          >
+            {reviewSection}
+          </TabPanel>
+        );
+      })()}
     </div>
     </Tabs>
   );

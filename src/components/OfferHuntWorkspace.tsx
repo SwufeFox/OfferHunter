@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import {
   ArrowDown,
@@ -223,6 +223,7 @@ export function OfferHuntWorkspace({
   const [celebrateKey, setCelebrateKey] = useState<number | null>(null);
   const [importingToBuilder, setImportingToBuilder] = useState(false);
   const [importJdOpen, setImportJdOpen] = useState(false);
+  const importJdDrawerId = useId();
   const autoTriggeredRef = useRef(false);
   const streams = useAbortableStreams(resetSignal);
   const iframeRef = useRef<HTMLIFrameElement>(null);
@@ -666,6 +667,8 @@ export function OfferHuntWorkspace({
           <button
             type="button"
             disabled={!hasData || running}
+            aria-expanded={importJdOpen}
+            aria-controls={importJdOpen ? importJdDrawerId : undefined}
             onClick={() => setImportJdOpen((v) => !v)}
             title="粘贴外部岗位 JD 或 Ctrl+V 截图一键定制"
             className={`inline-flex h-10 shrink-0 items-center gap-1 rounded-full px-3.5 text-xs font-medium transition-colors disabled:opacity-45 sm:h-9 sm:px-3 ${
@@ -686,6 +689,7 @@ export function OfferHuntWorkspace({
         </div>
       </form>
       <ImportJdDrawer
+        id={importJdDrawerId}
         open={importJdOpen}
         resetSignal={resetSignal}
         onClose={() => setImportJdOpen(false)}
