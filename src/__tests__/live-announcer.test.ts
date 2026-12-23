@@ -4,10 +4,20 @@ import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import {
   createLiveAnnouncerController,
+  createStageAnnouncer,
   LiveAnnouncerProvider,
   POLITE_COALESCE_MS,
   type AnnouncerScheduler,
 } from "../components/ui/LiveAnnouncer.tsx";
+import {
+  isOverlayInertnessExempt,
+  syncOverlayInertnessForRoot,
+} from "../components/ui/AccessibleDialog.tsx";
+import {
+  DesigningOverlay,
+  GeneratingResumeCanvas,
+  M3WavyProgress,
+} from "../components/app/ResumeBuilderView.tsx";
 import {
   STEP_STATUS_LABELS,
   StepStatusIndicator,
@@ -75,6 +85,7 @@ describe("LiveAnnouncerProvider & createLiveAnnouncerController", () => {
       ),
     );
 
+    assert.match(html, /<div[^>]*data-live-announcer-root=""/);
     assert.match(
       html,
       /role="status"[^>]*aria-live="polite"[^>]*aria-atomic="true"[^>]*data-live-announcer="polite"[^>]*class="sr-only"/,
@@ -266,5 +277,160 @@ describe("AgentTracePanel & AgentStageTimeline accessibility", () => {
     assert.match(html, /<span class="sr-only">已完成<\/span>/);
     assert.match(html, /<span class="sr-only">进行中<\/span>/);
     assert.match(html, /<span class="sr-only">待开始<\/span>/);
+  });
+});
+
+describe("AccessibleDialog overlay inertness exemption", () => {
+  class FakeElement {
+    tagName: string;
+    inert = false;
+    private attrs = new Map<string, string>();
+
+    constructor(tagName: string, attrs?: Record<string, string>) {
+      this.tagName = tagName.toUpperCase();
+      if (attrs) {
+        for (const [k, v] of Object.entries(attrs)) {
+          this.attrs.set(k, v);
+        }
+      }
+    }
+
+    hasAttribute(name: string) {
+      return this.attrs.has(name);
+    }
+
+    getAttribute(name: string) {
+      return this.attrs.get(name) ?? null;
+    }
+
+    setAttribute(name: string, value: string) {
+      this.attrs.set(name, value);
+    }
+
+    removeAttribute(name: string) {
+      this.attrs.delete(name);
+    }
+  }
+
+  it("exempts data-live-announcer-root, data-live-announcer, and ignored tags while inerting background siblings", () => {
+    const prevDocument = globalThis.document;
+    const prevHTMLElement = globalThis.HTMLElement;
+
+    const appWrapper = new FakeElement("div", { id: "app-root" });
+    const liveRoot = new FakeElement("div", { "data-live-announcer-root": "" });
+    const directLive = new FakeElement("div", { "data-live-announcer": "polite" });
+    const routeAnnouncer = new FakeElement("next-route-announcer");
+    const dialogRoot = new FakeElement("div", { "data-accessible-dialog-root": "" });
+
+    assert.equal(isOverlayInertnessExempt(liveRoot), true);
+    assert.equal(isOverlayInertnessExempt(directLive), true);
+    assert.equal(isOverlayInertnessExempt(routeAnnouncer), true);
+    assert.equal(isOverlayInertnessExempt(appWrapper), false);
+
+    try {
+      (globalThis as unknown as { HTMLElement: typeof FakeElement }).HTMLElement = FakeElement;
+      (globalThis as unknown as { document: { body: { children: FakeElement[] } } }).document = {
+        body: {
+          children: [appWrapper, liveRoot, directLive, routeAnnouncer, dialogRoot],
+        },
+      };
+
+      // Opening dialog: background appWrapper becomes inert + aria-hidden, live announcer stays active
+      syncOverlayInertnessForRoot(dialogRoot as unknown as HTMLElement);
+
+      assert.equal(appWrapper.inert, true);
+      assert.equal(appWrapper.getAttribute("inert"), "");
+      assert.equal(appWrapper.getAttribute("aria-hidden"), "true");
+
+      assert.equal(liveRoot.inert, false);
+      assert.equal(liveRoot.getAttribute("inert"), null);
+      assert.equal(liveRoot.getAttribute("aria-hidden"), null);
+
+      assert.equal(directLive.inert, false);
+      assert.equal(directLive.getAttribute("inert"), null);
+      assert.equal(directLive.getAttribute("aria-hidden"), null);
+
+      assert.equal(dialogRoot.inert, false);
+      assert.equal(dialogRoot.getAttribute("aria-hidden"), null);
+
+      // Closing dialog restores appWrapper cleanly
+      syncOverlayInertnessForRoot(null);
+
+      assert.equal(appWrapper.inert, false);
+      assert.equal(appWrapper.getAttribute("inert"), null);
+      assert.equal(appWrapper.getAttribute("aria-hidden"), null);
+    } finally {
+      (globalThis as unknown as { document: typeof prevDocument }).document = prevDocument;
+      (globalThis as unknown as { HTMLElement: typeof prevHTMLElement }).HTMLElement = prevHTMLElement;
+    }
+  });
+});
+
+describe("createStageAnnouncer duplicate stage suppression", () => {
+  it("suppresses repeated announcements for the same stage key and announces distinct transitions", () => {
+    const messages: string[] = [];
+    const stageAnnouncer = createStageAnnouncer((msg) => messages.push(msg));
+
+    // Simulate per-second ticks within stage 0
+    assert.equal(stageAnnouncer.announceStage("0:筛选经历", "筛选经历：挑选与目标岗位最相关的项目…"), true);
+    assert.equal(stageAnnouncer.announceStage("0:筛选经历", "筛选经历：挑选与目标岗位最相关的项目…"), false);
+    assert.equal(stageAnnouncer.announceStage("0:筛选经历", "筛选经历：挑选与目标岗位最相关的项目…"), false);
+
+    // Transition to stage 1
+    assert.equal(stageAnnouncer.announceStage("1:拆解 STAR", "拆解 STAR：厘清个人职责与工程取舍…"), true);
+    assert.equal(stageAnnouncer.announceStage("1:拆解 STAR", "拆解 STAR：厘清个人职责与工程取舍…"), false);
+
+    // Blank message ignored
+    assert.equal(stageAnnouncer.announceStage("2:空", "   "), false);
+
+    assert.deepEqual(messages, [
+      "筛选经历：挑选与目标岗位最相关的项目…",
+      "拆解 STAR：厘清个人职责与工程取舍…",
+    ]);
+
+    // Reset allows announcing same key in a subsequent run
+    stageAnnouncer.reset();
+    assert.equal(stageAnnouncer.announceStage("0:筛选经历", "筛选经历：挑选与目标岗位最相关的项目…"), true);
+    assert.equal(messages.length, 3);
+  });
+});
+
+describe("ResumeBuilderView progress bar accessible labels", () => {
+  it("M3WavyProgress exposes role=progressbar with the provided aria-label", () => {
+    const html = renderToStaticMarkup(
+      React.createElement(M3WavyProgress, {
+        progress: 42,
+        color: "#2563eb",
+        label: "自定义进度",
+      }),
+    );
+
+    assert.match(html, /role="progressbar"[^>]*aria-label="自定义进度"/);
+  });
+
+  it("GeneratingResumeCanvas renders progressbar with aria-label='简历生成进度'", () => {
+    const html = renderToStaticMarkup(
+      React.createElement(GeneratingResumeCanvas, {
+        targetRole: "前端工程师",
+        elapsedSec: 4,
+        theme: "offerhunter",
+        experienceTitles: ["核心项目 A"],
+      }),
+    );
+
+    assert.match(html, /role="progressbar"[^>]*aria-label="简历生成进度"/);
+  });
+
+  it("DesigningOverlay renders progressbar with aria-label='简历视觉定制进度'", () => {
+    const html = renderToStaticMarkup(
+      React.createElement(DesigningOverlay, {
+        elapsedSec: 3,
+        prompt: "极简科技蓝",
+        aiStages: ["分析版式结构", "优化排版留白"],
+      }),
+    );
+
+    assert.match(html, /role="progressbar"[^>]*aria-label="简历视觉定制进度"/);
+    assert.doesNotMatch(html, /aria-label="简历生成进度"/);
   });
 });
