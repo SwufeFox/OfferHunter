@@ -16,7 +16,10 @@ import {
   Trash2,
   Undo2,
 } from "lucide-react";
-import { applyMaterialDynamicSeed } from "@/components/material/MaterialProvider";
+import {
+  applyMaterialDynamicSeed,
+  useMaterialElements,
+} from "@/components/material/MaterialProvider";
 import { DeferredMotionConfig } from "@/components/app/DeferredMotionConfig";
 import { ImportJdDrawer } from "@/components/app/ImportJdDrawer";
 import { ResumeEvidence } from "@/components/app/ResumeEvidence";
@@ -355,6 +358,8 @@ interface OfferHuntWorkspaceProps {
   onDeleteOffer: (id: string) => Promise<void>;
 }
 
+const OFFER_HUNT_MATERIAL_ELEMENTS = ["md-ripple"] as const;
+
 export const OfferHuntWorkspace = memo(function OfferHuntWorkspace({
   active = true,
   store,
@@ -370,6 +375,7 @@ export const OfferHuntWorkspace = memo(function OfferHuntWorkspace({
   onUpdateOffer,
   onDeleteOffer,
 }: OfferHuntWorkspaceProps) {
+  useMaterialElements(OFFER_HUNT_MATERIAL_ELEMENTS);
   const isUltra = userTier === "ultra";
   const [running, setRunning] = useState(false);
   const [tailoringIds, setTailoringIds] = useState<string[]>([]);

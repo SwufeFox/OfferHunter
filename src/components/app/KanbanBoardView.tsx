@@ -19,7 +19,10 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import { ResumePreviewFrame } from "@/components/app/ResumePreviewFrame";
-import { applyMaterialDynamicSeed } from "@/components/material/MaterialProvider";
+import {
+  applyMaterialDynamicSeed,
+  useMaterialElements,
+} from "@/components/material/MaterialProvider";
 import { FormField } from "@/components/ui/FormField";
 import { useAnnounce } from "@/components/ui/LiveAnnouncer";
 import { Tab, TabList, TabPanel, Tabs } from "@/components/ui/Tabs";
@@ -42,12 +45,21 @@ interface KanbanBoardViewProps {
   onGoToRadar: () => void;
 }
 
+const KANBAN_BOARD_MATERIAL_ELEMENTS = [
+  "md-filled-button",
+  "md-filled-tonal-button",
+  "md-outlined-button",
+  "md-icon-button",
+  "md-ripple",
+] as const;
+
 export function KanbanBoardView({
   store,
   onUpdateOffer,
   onDeleteOffer,
   onGoToRadar,
 }: KanbanBoardViewProps) {
+  useMaterialElements(KANBAN_BOARD_MATERIAL_ELEMENTS);
   const [selectedId, setSelectedId] = useState<string | null>(store.offers[0]?.id ?? null);
   const [tab, setTab] = useState<"board" | "playbook">("board");
   const [detailTab, setDetailTab] = useState<"resume" | "boss" | "email">("resume");

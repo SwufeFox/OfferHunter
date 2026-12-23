@@ -35,6 +35,7 @@ import { DeferredMotionConfig } from "@/components/app/DeferredMotionConfig";
 import { useMotionPreference } from "@/components/app/MotionPreferenceProvider";
 import { ResumeEvidence } from "@/components/app/ResumeEvidence";
 import { ResumePreviewFrame } from "@/components/app/ResumePreviewFrame";
+import { useMaterialElements } from "@/components/material/MaterialProvider";
 import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
 import { ElapsedTimer } from "@/components/ui/ElapsedTimer";
 import { AccessibleInput, AccessibleTextarea, FormField } from "@/components/ui/FormField";
@@ -1065,6 +1066,12 @@ interface ResumeBuilderViewProps {
   onFocusResumeConsumed?: () => void;
 }
 
+const RESUME_BUILDER_MATERIAL_ELEMENTS = [
+  "md-filled-button",
+  "md-filled-tonal-button",
+  "md-icon-button",
+] as const;
+
 export const ResumeBuilderView = memo(function ResumeBuilderView({
   store,
   onStoreUpdated,
@@ -1073,6 +1080,7 @@ export const ResumeBuilderView = memo(function ResumeBuilderView({
   focusResumeId,
   onFocusResumeConsumed,
 }: ResumeBuilderViewProps) {
+  useMaterialElements(RESUME_BUILDER_MATERIAL_ELEMENTS);
   const [activeBuildRole, setActiveBuildRole] = useState(
     () => store.profile.targetRoles[0] ?? "",
   );

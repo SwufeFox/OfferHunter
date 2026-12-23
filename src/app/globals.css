@@ -9,29 +9,46 @@
   --radius-2xl: 1rem;
   --radius-3xl: 1.5rem;
 
-  /* Material 3 baseline tokens (dynamically hydrated by @material/material-color-utilities on mount) */
-  --md-sys-color-primary: #0b57d0;
+  /* Material 3 baseline tokens (#1A73E8 light theme; dynamically overridden on demand by applyMaterialDynamicSeed) */
+  --md-sys-color-primary: #005bc0;
   --md-sys-color-on-primary: #ffffff;
-  --md-sys-color-primary-container: #d3e3fd;
-  --md-sys-color-on-primary-container: #041e49;
-  --md-sys-color-secondary-container: #e8def8;
-  --md-sys-color-on-secondary-container: #1d192b;
-  --md-sys-color-surface: #f8fafd;
+  --md-sys-color-primary-container: #d8e2ff;
+  --md-sys-color-on-primary-container: #001a41;
+  --md-sys-color-secondary: #565e71;
+  --md-sys-color-on-secondary: #ffffff;
+  --md-sys-color-secondary-container: #dbe2f9;
+  --md-sys-color-on-secondary-container: #131b2c;
+  --md-sys-color-tertiary: #715574;
+  --md-sys-color-on-tertiary: #ffffff;
+  --md-sys-color-tertiary-container: #fbd7fc;
+  --md-sys-color-on-tertiary-container: #29132d;
+  --md-sys-color-error: #ba1a1a;
+  --md-sys-color-on-error: #ffffff;
+  --md-sys-color-error-container: #ffdad6;
+  --md-sys-color-on-error-container: #410002;
+  --md-sys-color-background: #fefbff;
+  --md-sys-color-on-background: #1b1b1f;
+  --md-sys-color-surface: #fefbff;
   --md-sys-color-surface-container-lowest: #ffffff;
   --md-sys-color-surface-container-low: #f0f4f9;
   --md-sys-color-surface-container: #e9eef6;
-  --md-sys-color-on-surface: #1f1f1f;
-  --md-sys-color-on-surface-variant: #444746;
-  --md-sys-color-outline-variant: #dde3ea;
-  --md-sys-color-error: #b3261e;
-  --md-sys-color-error-container: #fce8e6;
+  --md-sys-color-on-surface: #1b1b1f;
+  --md-sys-color-surface-variant: #e1e2ec;
+  --md-sys-color-on-surface-variant: #44474f;
+  --md-sys-color-outline: #74777f;
+  --md-sys-color-outline-variant: #c4c6d0;
+  --md-sys-color-shadow: #000000;
+  --md-sys-color-scrim: #000000;
+  --md-sys-color-inverse-surface: #303033;
+  --md-sys-color-inverse-on-surface: #f2f0f4;
+  --md-sys-color-inverse-primary: #adc7ff;
 
   /* WCAG 2.2 AA semantic contrast tokens (4.5:1+ text/icons, 3:1+ input boundaries on light surfaces) */
   --app-color-text-muted: #50525a;
   --app-color-icon-muted: #50525a;
   --app-color-placeholder: #50525a;
   --app-color-input-border: #686a73;
-  --app-color-input-border-focus: #0b57d0;
+  --app-color-input-border-focus: #005bc0;
 
   /* Official @material/web typography & component tokens */
   --md-ref-typeface-brand: var(--font-m3-brand), "PingFang SC", "Noto Sans SC", system-ui, sans-serif;

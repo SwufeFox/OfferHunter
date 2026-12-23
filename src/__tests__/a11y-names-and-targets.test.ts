@@ -192,9 +192,19 @@ describe("InviteGateModal loading fallback landmark (WCAG 1.3.1 & 4.1.2 / H101, 
       /const InviteGateModal = dynamic\([\s\S]*?\);\n/,
     );
     assert.ok(inviteGateBlock, "Expected InviteGateModal dynamic import in src/app/page.tsx");
+    assert.match(
+      inviteGateBlock[0],
+      /loading:\s*\(\)\s*=>\s*<InviteGateLoadingFallback\s*\/>/,
+      "Expected InviteGateModal to render InviteGateLoadingFallback",
+    );
 
-    const mainOpenTag = inviteGateBlock[0].match(/<main\b[^>]*>/);
-    assert.ok(mainOpenTag, "Expected <main> in InviteGateModal loading fallback");
+    const fallbackBlock = source.match(
+      /function InviteGateLoadingFallback\(\)\s*\{[\s\S]*?\n\}\n/,
+    );
+    assert.ok(fallbackBlock, "Expected InviteGateLoadingFallback in src/app/page.tsx");
+
+    const mainOpenTag = fallbackBlock[0].match(/<main\b[^>]*>/);
+    assert.ok(mainOpenTag, "Expected <main> in InviteGateLoadingFallback");
     assert.doesNotMatch(
       mainOpenTag[0],
       /\brole=/,
@@ -202,7 +212,7 @@ describe("InviteGateModal loading fallback landmark (WCAG 1.3.1 & 4.1.2 / H101, 
     );
 
     assert.match(
-      inviteGateBlock[0],
+      fallbackBlock[0],
       /<div\b[^>]*role="status"[^>]*aria-live="polite"[^>]*>[\s\S]*?<md-circular-progress\b[\s\S]*?<\/div>/,
       "Expected nested <div role=\"status\" aria-live=\"polite\"> wrapping <md-circular-progress>",
     );

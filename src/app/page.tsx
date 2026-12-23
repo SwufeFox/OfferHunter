@@ -11,7 +11,10 @@ import {
 import { FeedbackAndPrivacyBar } from "@/components/app/FeedbackAndPrivacyBar";
 import { ProfileMentorView, type MentorExternalTopic } from "@/components/app/ProfileMentorView";
 import { TierBadgeButton, type AccountSnapshot } from "@/components/app/TierBadgeButton";
-import { applyMaterialDynamicSeed } from "@/components/material/MaterialProvider";
+import {
+  applyMaterialDynamicSeed,
+  useMaterialElements,
+} from "@/components/material/MaterialProvider";
 import type {
   BootstrapStoreSlice,
   ClientOfferHuntDatabase,
@@ -22,11 +25,26 @@ import type {
 import { applyStoreMutation, type StoreMutationResult, type StoreUpdater } from "@/lib/store-mutations";
 import { trackEvent } from "@/lib/telemetry/client";
 
+const CIRCULAR_PROGRESS_ELEMENTS = ["md-circular-progress"] as const;
+const OUTLINED_BUTTON_ELEMENTS = ["md-outlined-button"] as const;
+
 function ViewLoadingFallback({ label }: { label: string }) {
+  useMaterialElements(CIRCULAR_PROGRESS_ELEMENTS);
   return (
     <div role="status" className="flex min-h-[40dvh] items-center justify-center py-12">
       <md-circular-progress indeterminate four-color aria-label={label} />
     </div>
+  );
+}
+
+function InviteGateLoadingFallback() {
+  useMaterialElements(CIRCULAR_PROGRESS_ELEMENTS);
+  return (
+    <main className="flex h-dvh items-center justify-center">
+      <div role="status" aria-live="polite" className="flex items-center justify-center">
+        <md-circular-progress indeterminate four-color aria-label="正在加载访问验证" />
+      </div>
+    </main>
   );
 }
 
@@ -52,13 +70,7 @@ const AccountTierModal = dynamic(
 const InviteGateModal = dynamic(
   () => import("@/components/app/InviteGateModal").then((m) => m.InviteGateModal),
   {
-    loading: () => (
-      <main className="flex h-dvh items-center justify-center">
-        <div role="status" aria-live="polite" className="flex items-center justify-center">
-          <md-circular-progress indeterminate four-color aria-label="正在加载访问验证" />
-        </div>
-      </main>
-    ),
+    loading: () => <InviteGateLoadingFallback />,
   },
 );
 
@@ -100,6 +112,14 @@ export default function OfferHuntApp() {
     });
   }, []);
   const [loadFailed, setLoadFailed] = useState(false);
+
+  const needsCircularProgress = !store && !loadFailed;
+  const needsOutlinedButton =
+    (!store && loadFailed) ||
+    (mountedViews.builder && scopeStatus.resumes === "error") ||
+    (mountedViews.radar && scopeStatus.offers === "error");
+  useMaterialElements(CIRCULAR_PROGRESS_ELEMENTS, needsCircularProgress);
+  useMaterialElements(OUTLINED_BUTTON_ELEMENTS, needsOutlinedButton);
   const [authRequired, setAuthRequired] = useState(false);
   const workspaceEnteredRef = useRef(false);
   const [websiteCaptureSupported, setWebsiteCaptureSupported] = useState(true);
