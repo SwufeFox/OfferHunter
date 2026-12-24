@@ -15,7 +15,7 @@ import {
 import { resolveMaterialImageUrl } from "@/lib/avatar-placeholder";
 import { guardApiRequest } from "@/lib/security/access";
 import { acquireRunSlot, buildRunSlotBusyResponse } from "@/lib/security/rate-limit";
-import { projectClientProfile, readStore, updateStore } from "@/lib/storage/db";
+import { projectClientProfile, readStore, updateStoreScoped } from "@/lib/storage/db";
 import { recordTelemetryEvent } from "@/lib/telemetry/events";
 import type { ProgressStepEvent, RunSummary } from "@/lib/types";
 import { createOpenAIWorld } from "@/lib/world/openai-world";
@@ -398,164 +398,173 @@ export async function POST(req: Request) {
         const now = Date.now();
         const patchedFields = new Set<string>();
 
-        const updatedDb = await updateStore(wid, (draft) => {
-          if (/头像|证件照|简历照/.test(userMessage)) {
-            const imgMat = draft.materials.find((m) => m.enabled && m.format === "image" && m.dataUrl);
-            const resolvedAvatar = resolveMaterialImageUrl(imgMat?.dataUrl, draft.profile.avatarUrl);
-            if (resolvedAvatar) {
-              draft.profile.avatarUrl = resolvedAvatar;
-              patchedFields.add("avatarUrl");
+        const wantsAvatarLookup = /头像|证件照|简历照/.test(userMessage);
+        const updated = await updateStoreScoped(
+          wid,
+          { branches: ["profile", "dialog"], allMaterials: wantsAvatarLookup },
+          (draft) => {
+            const profile = draft.profile!;
+            const dialog = draft.dialog!;
+            if (wantsAvatarLookup) {
+              const imgMat = [...draft.materials.values()].find(
+                (m) => m.enabled && m.format === "image" && m.dataUrl,
+              );
+              const resolvedAvatar = resolveMaterialImageUrl(imgMat?.dataUrl, profile.avatarUrl);
+              if (resolvedAvatar) {
+                profile.avatarUrl = resolvedAvatar;
+                patchedFields.add("avatarUrl");
+              }
             }
-          }
-          const u = commit.profileUpdate ?? {};
-          if (u.name && u.name.trim() !== draft.profile.name) {
-            draft.profile.name = u.name.trim();
-            patchedFields.add("name");
-          }
-
-          const rawContact = u.contact ?? draft.profile.contact;
-          if (rawContact) {
-            const prevContact = draft.profile.contact;
-            const prevLinksCount = draft.profile.links.length;
-            const { contact, extractedLinks } = sanitizeContactAndExtractLinks(rawContact);
-            draft.profile.contact = contact;
-            for (const link of extractedLinks) {
-              upsertProfileLink(draft.profile.links, link);
+            const u = commit.profileUpdate ?? {};
+            if (u.name && u.name.trim() !== profile.name) {
+              profile.name = u.name.trim();
+              patchedFields.add("name");
             }
-            if (u.contact && contact !== prevContact) patchedFields.add("contact");
-            if (draft.profile.links.length > prevLinksCount) patchedFields.add("links");
-          }
 
-          if (u.education && u.education.trim() !== draft.profile.education) {
-            draft.profile.education = u.education.trim();
-            patchedFields.add("education");
-          }
-          if (Array.isArray(u.targetRoles) && u.targetRoles.length > 0) {
-            const prevLen = draft.profile.targetRoles.length;
-            draft.profile.targetRoles = [
-              ...new Set([...draft.profile.targetRoles, ...u.targetRoles.map((r) => r.trim()).filter(Boolean)]),
-            ].slice(0, 6);
-            if (draft.profile.targetRoles.length > prevLen) patchedFields.add("targetRoles");
-          }
-          if (Array.isArray(u.links) && u.links.length > 0) {
-            const prevLinksCount = draft.profile.links.length;
-            for (const link of u.links) {
-              if (link?.url) {
-                upsertProfileLink(draft.profile.links, {
-                  label: link.label,
-                  url: link.url,
+            const rawContact = u.contact ?? profile.contact;
+            if (rawContact) {
+              const prevContact = profile.contact;
+              const prevLinksCount = profile.links.length;
+              const { contact, extractedLinks } = sanitizeContactAndExtractLinks(rawContact);
+              profile.contact = contact;
+              for (const link of extractedLinks) {
+                upsertProfileLink(profile.links, link);
+              }
+              if (u.contact && contact !== prevContact) patchedFields.add("contact");
+              if (profile.links.length > prevLinksCount) patchedFields.add("links");
+            }
+
+            if (u.education && u.education.trim() !== profile.education) {
+              profile.education = u.education.trim();
+              patchedFields.add("education");
+            }
+            if (Array.isArray(u.targetRoles) && u.targetRoles.length > 0) {
+              const prevLen = profile.targetRoles.length;
+              profile.targetRoles = [
+                ...new Set([...profile.targetRoles, ...u.targetRoles.map((r) => r.trim()).filter(Boolean)]),
+              ].slice(0, 6);
+              if (profile.targetRoles.length > prevLen) patchedFields.add("targetRoles");
+            }
+            if (Array.isArray(u.links) && u.links.length > 0) {
+              const prevLinksCount = profile.links.length;
+              for (const link of u.links) {
+                if (link?.url) {
+                  upsertProfileLink(profile.links, {
+                    label: link.label,
+                    url: link.url,
+                  });
+                }
+              }
+              if (profile.links.length > prevLinksCount) patchedFields.add("links");
+            }
+            if (Array.isArray(u.skills) && u.skills.length > 0) {
+              const prevSkills = profile.skills.join("|");
+              profile.skills = sanitizeSkillList([...u.skills, ...profile.skills]);
+              if (profile.skills.join("|") !== prevSkills) patchedFields.add("skills");
+            } else if (profile.skills.length > 0) {
+              profile.skills = sanitizeSkillList(profile.skills);
+            }
+            if (Array.isArray(u.experiences) && u.experiences.length > 0) {
+              patchedFields.add("experiences");
+              for (const exp of u.experiences) {
+                const idx = profile.experiences.findIndex(
+                  (e) =>
+                    e.projectName.toLowerCase() === exp.projectName.toLowerCase() ||
+                    (e.company.toLowerCase() === exp.company.toLowerCase() &&
+                      e.role.toLowerCase() === exp.role.toLowerCase())
+                );
+                const normalized = {
+                  id: idx >= 0 ? profile.experiences[idx]!.id : `exp-${now}-${Math.random().toString(36).slice(2, 6)}`,
+                  company: exp.company,
+                  role: exp.role,
+                  period: exp.period,
+                  projectName: exp.projectName,
+                  situation: exp.situation,
+                  task: exp.task,
+                  action: Array.isArray(exp.action) ? exp.action : [String(exp.action ?? "")],
+                  result: exp.result,
+                  gaps: Array.isArray(exp.gaps) ? exp.gaps : [],
+                };
+                if (idx >= 0) profile.experiences[idx] = normalized;
+                else profile.experiences.push(normalized);
+              }
+            }
+            if (state.linkAudits.length > 0) {
+              for (const la of state.linkAudits) {
+                if (!la.url) continue;
+                upsertProfileLink(profile.links, {
+                  label: la.label,
+                  url: la.url,
+                  reachable: la.status === "reachable",
                 });
               }
             }
-            if (draft.profile.links.length > prevLinksCount) patchedFields.add("links");
-          }
-          if (Array.isArray(u.skills) && u.skills.length > 0) {
-            const prevSkills = draft.profile.skills.join("|");
-            draft.profile.skills = sanitizeSkillList([...u.skills, ...draft.profile.skills]);
-            if (draft.profile.skills.join("|") !== prevSkills) patchedFields.add("skills");
-          } else if (draft.profile.skills.length > 0) {
-            draft.profile.skills = sanitizeSkillList(draft.profile.skills);
-          }
-          if (Array.isArray(u.experiences) && u.experiences.length > 0) {
-            patchedFields.add("experiences");
-            for (const exp of u.experiences) {
-              const idx = draft.profile.experiences.findIndex(
-                (e) =>
-                  e.projectName.toLowerCase() === exp.projectName.toLowerCase() ||
-                  (e.company.toLowerCase() === exp.company.toLowerCase() &&
-                    e.role.toLowerCase() === exp.role.toLowerCase())
+            const fact = body.answeringQuestion && userMessage
+              ? { question: body.answeringQuestion, answer: userMessage }
+              : u.confirmedFact;
+            if (fact?.answer) {
+              const q = fact.question.trim();
+              const a = fact.answer.trim();
+              const dupIdx = profile.facts.findIndex(
+                (f) => f.question.trim() === q && f.answer.trim() === a,
               );
-              const normalized = {
-                id: idx >= 0 ? draft.profile.experiences[idx]!.id : `exp-${now}-${Math.random().toString(36).slice(2, 6)}`,
-                company: exp.company,
-                role: exp.role,
-                period: exp.period,
-                projectName: exp.projectName,
-                situation: exp.situation,
-                task: exp.task,
-                action: Array.isArray(exp.action) ? exp.action : [String(exp.action ?? "")],
-                result: exp.result,
-                gaps: Array.isArray(exp.gaps) ? exp.gaps : [],
-              };
-              if (idx >= 0) draft.profile.experiences[idx] = normalized;
-              else draft.profile.experiences.push(normalized);
-            }
-          }
-          if (state.linkAudits.length > 0) {
-            for (const la of state.linkAudits) {
-              if (!la.url) continue;
-              upsertProfileLink(draft.profile.links, {
-                label: la.label,
-                url: la.url,
-                reachable: la.status === "reachable",
-              });
-            }
-          }
-          const fact = body.answeringQuestion && userMessage
-            ? { question: body.answeringQuestion, answer: userMessage }
-            : u.confirmedFact;
-          if (fact?.answer) {
-            const q = fact.question.trim();
-            const a = fact.answer.trim();
-            const dupIdx = draft.profile.facts.findIndex(
-              (f) => f.question.trim() === q && f.answer.trim() === a,
-            );
-            if (dupIdx === -1) {
-              draft.profile.facts.push({
-                id: `fact-${now}`,
-                question: q,
-                answer: a,
-                addedAt: now,
-              });
-              patchedFields.add("facts");
-            }
-          }
-
-          if (Array.isArray(u.learnedPreferences) && u.learnedPreferences.length > 0) {
-            const cleanedPrefs = u.learnedPreferences
-              .map((p) => String(p ?? "").trim().slice(0, 80))
-              .filter(Boolean);
-            if (cleanedPrefs.length > 0) {
-              const prevLen = (draft.profile.preferences ?? []).length;
-              const merged = [...(draft.profile.preferences ?? [])];
-              for (const p of cleanedPrefs) {
-                if (!merged.includes(p)) merged.push(p);
+              if (dupIdx === -1) {
+                profile.facts.push({
+                  id: `fact-${now}`,
+                  question: q,
+                  answer: a,
+                  addedAt: now,
+                });
+                patchedFields.add("facts");
               }
-              draft.profile.preferences = merged.slice(-12);
-              if (draft.profile.preferences.length > prevLen) patchedFields.add("preferences");
             }
-          }
 
-          const nextAgentMd = (state.agentNotesMarkdown ?? u.agentNotesMarkdown ?? "").trim();
-          if (nextAgentMd && nextAgentMd !== draft.profile.agentNotesMarkdown) {
-            draft.profile.agentNotesMarkdown = nextAgentMd.slice(0, 8000);
-            patchedFields.add("agentNotesMarkdown");
-          }
+            if (Array.isArray(u.learnedPreferences) && u.learnedPreferences.length > 0) {
+              const cleanedPrefs = u.learnedPreferences
+                .map((p) => String(p ?? "").trim().slice(0, 80))
+                .filter(Boolean);
+              if (cleanedPrefs.length > 0) {
+                const prevLen = (profile.preferences ?? []).length;
+                const merged = [...(profile.preferences ?? [])];
+                for (const p of cleanedPrefs) {
+                  if (!merged.includes(p)) merged.push(p);
+                }
+                profile.preferences = merged.slice(-12);
+                if (profile.preferences.length > prevLen) patchedFields.add("preferences");
+              }
+            }
 
-          if (userMessage) {
-            draft.dialog.push({
-              id: `msg-u-${now}`,
-              role: "user",
-              content: body.answeringQuestion
-                ? `「${body.answeringQuestion}」\n${userMessage}`
-                : userMessage,
-              timestamp: now,
+            const nextAgentMd = (state.agentNotesMarkdown ?? u.agentNotesMarkdown ?? "").trim();
+            if (nextAgentMd && nextAgentMd !== profile.agentNotesMarkdown) {
+              profile.agentNotesMarkdown = nextAgentMd.slice(0, 8000);
+              patchedFields.add("agentNotesMarkdown");
+            }
+
+            if (userMessage) {
+              dialog.push({
+                id: `msg-u-${now}`,
+                role: "user",
+                content: body.answeringQuestion
+                  ? `「${body.answeringQuestion}」\n${userMessage}`
+                  : userMessage,
+                timestamp: now,
+              });
+            }
+
+            dialog.push({
+              id: `msg-m-${now + 1}`,
+              role: "mentor",
+              content: commit.roastContent,
+              timestamp: now + 1,
+              roastScore: commit.roastScore,
+              redFlags: commit.redFlags?.slice(0, 2),
+              followUpQuestions: sanitizeFollowUpQuestions(commit.followUpQuestions ?? []),
+              profileUpdatedNote: u.profileUpdatedNote,
+              ...(body.relatedOffer ? { relatedOffer: body.relatedOffer } : {}),
             });
-          }
-
-          draft.dialog.push({
-            id: `msg-m-${now + 1}`,
-            role: "mentor",
-            content: commit.roastContent,
-            timestamp: now + 1,
-            roastScore: commit.roastScore,
-            redFlags: commit.redFlags?.slice(0, 2),
-            followUpQuestions: sanitizeFollowUpQuestions(commit.followUpQuestions ?? []),
-            profileUpdatedNote: u.profileUpdatedNote,
-            ...(body.relatedOffer ? { relatedOffer: body.relatedOffer } : {}),
-          });
-          draft.dialog = draft.dialog.slice(-30);
-        });
+            draft.dialog = dialog.slice(-30);
+          },
+        );
 
         const summary: RunSummary = {
           turns: result.turns,
@@ -566,17 +575,17 @@ export async function POST(req: Request) {
           id: "done",
           timestamp: Date.now(),
           status: "done",
-          label: `画像完整度 ${updatedDb.profile.completeness}%`,
+          label: `画像完整度 ${updated.profile!.completeness}%`,
           badge: "完成",
         } satisfies ProgressStepEvent);
 
         send("result", {
           patch: {
             action: "mentor_turn",
-            profile: projectClientProfile(updatedDb.profile),
-            dialog: updatedDb.dialog,
+            profile: projectClientProfile(updated.profile!),
+            dialog: updated.dialog!,
           },
-          updatedAt: updatedDb.profile.updatedAt,
+          updatedAt: updated.profileUpdatedAt,
           summary,
         });
         if (patchedFields.size > 0) {
@@ -586,8 +595,8 @@ export async function POST(req: Request) {
             meta: {
               fieldsCount: patchedFields.size,
               fields: [...patchedFields].slice(0, 6).join(","),
-              completeness: updatedDb.profile.completeness,
-              experiences: updatedDb.profile.experiences.length,
+              completeness: updated.profile!.completeness,
+              experiences: updated.profile!.experiences.length,
             },
           });
         }
@@ -597,7 +606,7 @@ export async function POST(req: Request) {
           meta: {
             durationMs: summary.durationMs,
             turns: summary.turns,
-            completeness: updatedDb.profile.completeness,
+            completeness: updated.profile!.completeness,
             patched: patchedFields.size > 0,
           },
         });

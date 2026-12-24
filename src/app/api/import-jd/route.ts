@@ -11,7 +11,7 @@ import { indexResumeSources, materialLimits } from "@/lib/resume-evidence";
 import { guardApiRequest } from "@/lib/security/access";
 import { acquireRunSlot, buildRunSlotBusyResponse } from "@/lib/security/rate-limit";
 import { recordBetaTokenUsage, type LlmUsagePayload } from "@/lib/security/beta-budget";
-import { projectClientOffer, readStore, updateStore } from "@/lib/storage/db";
+import { projectClientOffer, readStore, updateStoreScoped } from "@/lib/storage/db";
 import { patchResponse } from "@/lib/storage/store-http";
 import {
   applyCustomCssToOfferHtml,
@@ -391,8 +391,8 @@ export async function POST(req: Request) {
     return new Response(null, { status: 499 });
   }
 
-  const updated = await updateStore(wid, (draft) => {
-    draft.offers.unshift({
+  const updated = await updateStoreScoped(wid, {}, (draft) => {
+    draft.offers.set(offerId, {
       id: offerId,
       company,
       role,
@@ -433,18 +433,19 @@ export async function POST(req: Request) {
       notes: "",
       savedAt: now,
       updatedAt: now,
-      syncedProfileAt: draft.profile.updatedAt,
+      syncedProfileAt: draft.profileUpdatedAt,
       huntQuery: `${platform} · ${company} ${role}`,
     });
+    draft.offerOrder.unshift(offerId);
   });
 
-  const createdOffer = updated.offers.find((o) => o.id === offerId);
+  const createdOffer = updated.offers.get(offerId);
   if (!createdOffer) {
     return NextResponse.json({ error: "导入岗位保存失败，请重试。" }, { status: 500 });
   }
   return patchResponse(
     { action: "upsert_offer", offer: projectClientOffer(createdOffer, { includeBody: true }) },
-    updated.profile.updatedAt,
+    updated.profileUpdatedAt,
     access.workspaceCookie,
     { offerId },
   );

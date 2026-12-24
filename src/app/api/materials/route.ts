@@ -5,8 +5,8 @@ import { guardApiRequest } from "@/lib/security/access";
 import {
   buildAvatarMediaUrl,
   projectClientMaterial,
-  readStore,
-  updateStore,
+  readStoreManifest,
+  updateStoreScoped,
   type MaterialFormat,
   type MaterialItem,
 } from "@/lib/storage/db";
@@ -305,28 +305,31 @@ export async function POST(req: Request) {
     };
 
     if (body.action === "toggle" && body.id) {
+      const targetId = body.id;
       let nextEnabled = Boolean(body.enabled);
-      const db = await updateStore(wid, (draft) => {
-        const item = draft.materials.find((m) => m.id === body.id);
+      const res = await updateStoreScoped(wid, { materialIds: [targetId] }, (draft) => {
+        const item = draft.materials.get(targetId);
         if (item) {
           item.enabled = body.enabled ?? !item.enabled;
           nextEnabled = item.enabled;
         }
       });
       return patchResponse(
-        { action: "toggle_material", id: body.id, enabled: nextEnabled },
-        db.profile.updatedAt,
+        { action: "toggle_material", id: targetId, enabled: nextEnabled },
+        res.profileUpdatedAt,
         guard.workspaceCookie,
       );
     }
 
     if (body.action === "delete" && body.id) {
-      const db = await updateStore(wid, (draft) => {
-        draft.materials = draft.materials.filter((m) => m.id !== body.id);
+      const targetId = body.id;
+      const res = await updateStoreScoped(wid, {}, (draft) => {
+        draft.materialOrder = draft.materialOrder.filter((id) => id !== targetId);
+        draft.materials.delete(targetId);
       });
       return patchResponse(
-        { action: "delete_material", id: body.id },
-        db.profile.updatedAt,
+        { action: "delete_material", id: targetId },
+        res.profileUpdatedAt,
         guard.workspaceCookie,
       );
     }
@@ -342,8 +345,8 @@ export async function POST(req: Request) {
       );
     }
 
-    const current = await readStore(wid);
-    if (current.materials.length >= maxMaterials) {
+    const currentManifest = await readStoreManifest(wid);
+    if (currentManifest.materialOrder.length >= maxMaterials) {
       return NextResponse.json(
         { error: `当前 ${guard.tierConfig.name} 档位素材库上限 ${maxMaterials} 份，请先删除旧素材或升级档位。` },
         { status: 400 },
@@ -363,18 +366,19 @@ export async function POST(req: Request) {
       addedAt: now,
     };
 
-    const db = await updateStore(wid, (draft) => {
-      draft.materials.unshift(item);
+    const res = await updateStoreScoped(wid, {}, (draft) => {
+      draft.materials.set(item.id, item);
+      draft.materialOrder.unshift(item.id);
     });
     void recordTelemetryEvent({
       workspaceId: wid,
       event: "material_note_added",
       meta: { length: text.length },
     });
-    const saved = db.materials.find((m) => m.id === item.id) ?? item;
+    const saved = res.materials.get(item.id) ?? item;
     return patchResponse(
       { action: "add_materials", items: [projectClientMaterial(saved)] },
-      db.profile.updatedAt,
+      res.profileUpdatedAt,
       guard.workspaceCookie,
     );
   }
@@ -404,8 +408,8 @@ export async function POST(req: Request) {
     );
   }
 
-  const current = await readStore(wid);
-  const availableSlots = maxMaterials - current.materials.length;
+  const currentManifest = await readStoreManifest(wid);
+  const availableSlots = maxMaterials - currentManifest.materialOrder.length;
   if (availableSlots <= 0) {
     return NextResponse.json(
       { error: `当前 ${guard.tierConfig.name} 档位素材库已满（上限 ${maxMaterials} 份），请删除旧素材或升级档位。` },
@@ -551,13 +555,27 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: errors.join("；") || "文件解析失败" }, { status: 400 });
   }
 
-  const hadAvatarBefore = Boolean(current.profile.avatarUrl);
-  const db = await updateStore(wid, (draft) => {
-    draft.materials = [...parsedItems, ...draft.materials].slice(0, maxMaterials);
-    if (detectedAvatarUrl && !draft.profile.avatarUrl) {
-      draft.profile.avatarUrl = detectedAvatarUrl;
-    }
-  });
+  const addedIds = new Set(parsedItems.map((i) => i.id));
+  const needsProfile =
+    Boolean(detectedAvatarUrl) || parsedItems.some((item) => Boolean(item.dataUrl));
+  let hadAvatarBefore = false;
+  const res = await updateStoreScoped(
+    wid,
+    { branches: needsProfile ? ["profile"] : [] },
+    (draft) => {
+      hadAvatarBefore = Boolean(draft.profile?.avatarUrl);
+      for (const item of parsedItems) {
+        draft.materials.set(item.id, item);
+      }
+      draft.materialOrder = [
+        ...parsedItems.map((i) => i.id),
+        ...draft.materialOrder.filter((id) => !addedIds.has(id)),
+      ].slice(0, maxMaterials);
+      if (detectedAvatarUrl && draft.profile && !draft.profile.avatarUrl) {
+        draft.profile.avatarUrl = detectedAvatarUrl;
+      }
+    },
+  );
 
   void recordTelemetryEvent({
     workspaceId: wid,
@@ -565,13 +583,14 @@ export async function POST(req: Request) {
     meta: { ok: true, count: parsedItems.length, formats: parsedItems.map((i) => i.format).join(",") },
   });
 
-  const addedIds = new Set(parsedItems.map((i) => i.id));
-  const leanAddedItems = db.materials
-    .filter((m) => addedIds.has(m.id))
+  const leanAddedItems = res.materialOrder
+    .filter((id) => addedIds.has(id))
+    .map((id) => res.materials.get(id))
+    .filter((m): m is MaterialItem => Boolean(m))
     .map(projectClientMaterial);
 
   const clientAvatarUrl =
-    !hadAvatarBefore && db.profile.avatarUrl ? buildAvatarMediaUrl(db.profile.avatarUrl) : undefined;
+    !hadAvatarBefore && res.profile?.avatarUrl ? buildAvatarMediaUrl(res.profile.avatarUrl) : undefined;
   return patchResponse(
     {
       action: "add_materials",
@@ -579,7 +598,7 @@ export async function POST(req: Request) {
       maxMaterials,
       ...(clientAvatarUrl ? { avatarUrl: clientAvatarUrl } : {}),
     },
-    db.profile.updatedAt,
+    res.profileUpdatedAt,
     guard.workspaceCookie,
     { warnings: errors },
   );
