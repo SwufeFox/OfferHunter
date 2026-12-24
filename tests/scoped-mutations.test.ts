@@ -670,18 +670,46 @@ describe("Scoped mutations and manifest pre-checks", () => {
     assert.equal(payload.patch.sourceOfferId, "offer-1");
     assert.equal(payload.updatedAt, seedDb.profile.updatedAt);
 
-    // Must read ONLY manifest.json, profile.json, resumes/from-offer-offer-1.json, offers/offer-1.json (4 rows)
+    // Must read ONLY manifest.json, profile.json, resumes/from-offer-offer-1.json,
+    // offers/offer-1.json, and offers-index.json (to sync linkedOffer.updatedAt without loading
+    // other offers or resumes; resumes-index.json is untouched because markdown/html are body fields).
     assert.deepEqual(
       d1.metrics.keysRead.sort(),
       [
         `workspaces/${wid}/manifest.json`,
+        `workspaces/${wid}/offers-index.json`,
         `workspaces/${wid}/offers/offer-1.json`,
         `workspaces/${wid}/profile.json`,
         `workspaces/${wid}/resumes/from-offer-offer-1.json`,
       ].sort(),
     );
 
-    // Verify both resume and linked offer were updated in D1
+    // Verify both resume and linked offer were updated in D1, and lean offers index stayed fresh
+    resetGlobalStoreState();
+    d1.resetMetrics();
+    const scopedOffersRes = await withD1(d1.db, () =>
+      getScopedStorePayload(wid, "offers", { selectedId: "offer-2" }),
+    );
+    assert.equal(scopedOffersRes.notModified, false);
+    const scopedOffers = JSON.parse(scopedOffersRes.body.toString("utf-8")) as {
+      offers?: Array<{ id: string; updatedAt?: number }>;
+    };
+    assert.deepEqual(
+      d1.metrics.keysRead.sort(),
+      [
+        `workspaces/${wid}/latestPlaybook.json`,
+        `workspaces/${wid}/manifest.json`,
+        `workspaces/${wid}/offers-index.json`,
+        `workspaces/${wid}/offers/offer-2.json`,
+      ].sort(),
+      "Offers scoped read must hit offers-index.json + selected offer without N+1 scans",
+    );
+    assert.equal(scopedOffers.offers?.length, 40);
+    assert.equal(
+      scopedOffers.offers?.find((o) => o.id === "offer-1")?.updatedAt,
+      (payload.patch as { offerUpdatedAt?: number }).offerUpdatedAt,
+    );
+
     resetGlobalStoreState();
     const verified = await withD1(d1.db, () =>
       readStoreKeys(wid, {
@@ -894,5 +922,174 @@ describe("Scoped mutations and manifest pre-checks", () => {
       0,
       "Stale warm snapshot must stay marked stale after out-of-band targeted commit",
     );
+  });
+
+  it("Preserves and incrementally maintains lean offers-index and resumes-index across unrelated, cold, and warm scoped mutations", async () => {
+    resetGlobalStoreState();
+    const wid = "55555555555555551111111111111111";
+    const d1 = createInstrumentedD1();
+    const seedDb = makeLargeWorkspace({ materials: 5, offers: 8, resumes: 6 });
+    await withD1(d1.db, () => writeStore(wid, seedDb));
+
+    const manifestKey = `workspaces/${wid}/manifest.json`;
+    const playbookKey = `workspaces/${wid}/latestPlaybook.json`;
+    const offersIndexKey = `workspaces/${wid}/offers-index.json`;
+    const resumesIndexKey = `workspaces/${wid}/resumes-index.json`;
+    const initialManifest = JSON.parse(d1.rows.get(manifestKey)!.value) as {
+      offersIndex?: string;
+      resumesIndex?: string;
+    };
+    assert.ok(initialManifest.offersIndex, "Initial writeStore must materialize offersIndex");
+    assert.ok(initialManifest.resumesIndex, "Initial writeStore must materialize resumesIndex");
+
+    // 1. Unrelated cold scoped mutation (toggle material) preserves both index tokens with 0 index reads
+    resetGlobalStoreState();
+    d1.resetMetrics();
+    await withD1(d1.db, () =>
+      updateStoreScoped(wid, { materialIds: ["mat-1"] }, (draft) => {
+        draft.materials.get("mat-1")!.enabled = false;
+      }),
+    );
+    assert.deepEqual(
+      d1.metrics.keysRead.sort(),
+      [manifestKey, `workspaces/${wid}/materials/mat-1.json`].sort(),
+    );
+    const afterMatManifest = JSON.parse(d1.rows.get(manifestKey)!.value) as {
+      offersIndex?: string;
+      resumesIndex?: string;
+    };
+    assert.equal(afterMatManifest.offersIndex, initialManifest.offersIndex);
+    assert.equal(afterMatManifest.resumesIndex, initialManifest.resumesIndex);
+
+    // 2. Cold update_offer updates offers-index.json without reading other offers or resumes-index.json
+    resetGlobalStoreState();
+    d1.resetMetrics();
+    const updateOfferReq = makeAuthedRequest("http://localhost/api/store", wid, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        action: "update_offer",
+        id: "offer-2",
+        stage: "interview",
+        notes: "Onsite scheduled",
+      }),
+    });
+    const updateOfferRes = await withD1(d1.db, () => storePost(updateOfferReq));
+    assert.equal(updateOfferRes.status, 200);
+    assert.deepEqual(
+      d1.metrics.keysRead.sort(),
+      [manifestKey, offersIndexKey, `workspaces/${wid}/offers/offer-2.json`].sort(),
+    );
+
+    // Cold scoped read of offers must hit offers-index.json (selecting offer-1 only) and reflect offer-2 stage & notes
+    const parseScoped = <T,>(
+      res: Awaited<ReturnType<typeof getScopedStorePayload>>,
+    ): T => {
+      assert.equal(res.notModified, false);
+      return JSON.parse(res.body.toString("utf-8")) as T;
+    };
+
+    resetGlobalStoreState();
+    d1.resetMetrics();
+    const scopedOffersAfterEdit = parseScoped<{
+      offers?: Array<{ id: string; stage: string; notes: string }>;
+    }>(await withD1(d1.db, () => getScopedStorePayload(wid, "offers")));
+    assert.deepEqual(
+      d1.metrics.keysRead.sort(),
+      [playbookKey, manifestKey, offersIndexKey, `workspaces/${wid}/offers/offer-1.json`].sort(),
+    );
+    const editedOffer = scopedOffersAfterEdit.offers?.find((o) => o.id === "offer-2");
+    assert.equal(editedOffer?.stage, "interview");
+    assert.equal(editedOffer?.notes, "Onsite scheduled");
+
+    // 3. Cold delete_offer and delete_generated_resume keep both indexes accurate
+    resetGlobalStoreState();
+    d1.resetMetrics();
+    const delOfferReq = makeAuthedRequest("http://localhost/api/store", wid, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ action: "delete_offer", id: "offer-3" }),
+    });
+    assert.equal((await withD1(d1.db, () => storePost(delOfferReq))).status, 200);
+    assert.deepEqual(d1.metrics.keysRead.sort(), [manifestKey, offersIndexKey].sort());
+
+    resetGlobalStoreState();
+    d1.resetMetrics();
+    const delResumeReq = makeAuthedRequest("http://localhost/api/store", wid, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ action: "delete_generated_resume", id: "res-2" }),
+    });
+    assert.equal((await withD1(d1.db, () => storePost(delResumeReq))).status, 200);
+    assert.deepEqual(d1.metrics.keysRead.sort(), [manifestKey, resumesIndexKey].sort());
+
+    resetGlobalStoreState();
+    d1.resetMetrics();
+    const scopedOffersAfterDel = parseScoped<{ offers?: Array<{ id: string }> }>(
+      await withD1(d1.db, () => getScopedStorePayload(wid, "offers")),
+    );
+    assert.deepEqual(
+      d1.metrics.keysRead.sort(),
+      [playbookKey, manifestKey, offersIndexKey, `workspaces/${wid}/offers/offer-1.json`].sort(),
+    );
+    assert.equal(scopedOffersAfterDel.offers?.length, 7);
+    assert.equal(scopedOffersAfterDel.offers?.some((o) => o.id === "offer-3"), false);
+
+    resetGlobalStoreState();
+    d1.resetMetrics();
+    const scopedResumesAfterDel = parseScoped<{ generatedResumes?: Array<{ id: string }> }>(
+      await withD1(d1.db, () => getScopedStorePayload(wid, "resumes")),
+    );
+    assert.deepEqual(
+      d1.metrics.keysRead.sort(),
+      [manifestKey, resumesIndexKey, `workspaces/${wid}/resumes/from-offer-offer-1.json`].sort(),
+    );
+    assert.equal(scopedResumesAfterDel.generatedResumes?.length, 5);
+    assert.equal(
+      scopedResumesAfterDel.generatedResumes?.some((r) => r.id === "res-2"),
+      false,
+    );
+
+    // 4. Warm updateStoreScoped offer edit updates offers-index.json with 0 D1 reads
+    await withD1(d1.db, () => getStoreSnapshot(wid));
+    d1.resetMetrics();
+    await withD1(d1.db, () =>
+      updateStoreScoped(wid, { offerIds: ["offer-1"] }, (draft) => {
+        draft.offers.get("offer-1")!.stage = "offer";
+      }),
+    );
+    assert.equal(d1.metrics.keysRead.length, 0);
+
+    resetGlobalStoreState();
+    d1.resetMetrics();
+    const scopedOffersAfterWarm = parseScoped<{ offers?: Array<{ id: string; stage: string }> }>(
+      await withD1(d1.db, () => getScopedStorePayload(wid, "offers", { selectedId: "offer-2" })),
+    );
+    assert.deepEqual(
+      d1.metrics.keysRead.sort(),
+      [playbookKey, manifestKey, offersIndexKey, `workspaces/${wid}/offers/offer-2.json`].sort(),
+    );
+    assert.equal(scopedOffersAfterWarm.offers?.find((o) => o.id === "offer-1")?.stage, "offer");
+  });
+
+  it("Persists direct draft.profile reassignment in updateStoreScoped on missing workspaces", async () => {
+    resetGlobalStoreState();
+    const wid = "66666666666666662222222222222222";
+    const d1 = createInstrumentedD1();
+
+    await withD1(d1.db, () =>
+      updateStoreScoped(wid, { branches: ["profile"] }, (draft) => {
+        draft.profile = {
+          ...draft.profile!,
+          name: "Reassigned User",
+          education: "CS M.S.",
+        };
+      }),
+    );
+
+    resetGlobalStoreState();
+    const after = await withD1(d1.db, () => readStore(wid));
+    assert.equal(after.profile.name, "Reassigned User");
+    assert.equal(after.profile.education, "CS M.S.");
   });
 });

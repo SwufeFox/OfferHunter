@@ -3534,11 +3534,15 @@ export async function updateStoreScoped(
           const origMaterialsById = new Map(fullDraft.materials.map((m) => [m.id, m]));
           const origResumesById = new Map(fullDraft.generatedResumes.map((r) => [r.id, r]));
 
+          const origScopedProfile = scopedDraft.profile;
           const origScopedDialog = scopedDraft.dialog;
           const origScopedPlaybook = scopedDraft.latestPlaybook;
 
           mutator(scopedDraft);
 
+          if (scopedDraft.profile !== undefined && scopedDraft.profile !== origScopedProfile) {
+            fullDraft.profile = scopedDraft.profile;
+          }
           if (scopedDraft.dialog !== undefined && scopedDraft.dialog !== origScopedDialog) {
             fullDraft.dialog = scopedDraft.dialog;
           }
@@ -3998,6 +4002,262 @@ export async function updateStoreScoped(
         knownBlobHashes.add(hash);
       }
 
+      // Maintain PR #74 lean index keys (offers-index.json & resumes-index.json) so
+      // scoped mutations never erase or desynchronize scoped-read fast paths.
+      let offersIndexChanged = offerOrderChanged;
+      if (!offersIndexChanged && modifiedOfferIds.size > 0) {
+        for (const oid of modifiedOfferIds) {
+          const orig = origOffers.get(oid);
+          const next = nextOffers.get(oid);
+          if (!orig || !next) {
+            offersIndexChanged = true;
+            break;
+          }
+          if (
+            JSON.stringify(projectClientOffer(orig, { includeBody: false })) !==
+            JSON.stringify(projectClientOffer(next, { includeBody: false }))
+          ) {
+            offersIndexChanged = true;
+            break;
+          }
+        }
+      }
+
+      let resumesIndexChanged = resumeOrderChanged;
+      if (!resumesIndexChanged && modifiedResumeIds.size > 0) {
+        for (const rid of modifiedResumeIds) {
+          const orig = origResumes.get(rid);
+          const next = nextResumes.get(rid);
+          if (!orig || !next) {
+            resumesIndexChanged = true;
+            break;
+          }
+          if (
+            JSON.stringify(projectClientResume(orig, { includeBody: false })) !==
+            JSON.stringify(projectClientResume(next, { includeBody: false }))
+          ) {
+            resumesIndexChanged = true;
+            break;
+          }
+        }
+      }
+
+      const canUseWarmLists = Boolean(warmSnapshot && prevPart);
+      let precomputedWarmOffers: StoredOfferRecord[] | undefined;
+      let precomputedWarmOfferJson: Map<string, string> | undefined;
+      let precomputedWarmResumes: GeneratedResumeRecord[] | undefined;
+      let precomputedWarmResumeJson: Map<string, string> | undefined;
+
+      if (canUseWarmLists && (modifiedOfferIds.size > 0 || offerOrderChanged)) {
+        const prevOfferById = new Map(warmSnapshot!.db.offers.map((o) => [o.id, o]));
+        precomputedWarmOffers = [];
+        precomputedWarmOfferJson = new Map();
+        for (const oid of nextOfferOrder) {
+          const item = nextOffers.get(oid) ?? prevOfferById.get(oid);
+          if (item) precomputedWarmOffers.push(item);
+          const json = putOfferJson.get(oid) ?? prevPart!.offerJson.get(oid);
+          if (json !== undefined) precomputedWarmOfferJson.set(oid, json);
+        }
+      }
+
+      if (canUseWarmLists && (modifiedResumeIds.size > 0 || resumeOrderChanged)) {
+        const prevResById = new Map(warmSnapshot!.db.generatedResumes.map((r) => [r.id, r]));
+        precomputedWarmResumes = [];
+        precomputedWarmResumeJson = new Map();
+        for (const rid of nextResumeOrder) {
+          const item = nextResumes.get(rid) ?? prevResById.get(rid);
+          if (item) precomputedWarmResumes.push(item);
+          const json = putResumeJson.get(rid) ?? prevPart!.resumeJson.get(rid);
+          if (json !== undefined) precomputedWarmResumeJson.set(rid, json);
+        }
+      }
+
+      const allNextOffersLoaded = nextOfferOrder.every((oid) => nextOffers.has(oid));
+      const allNextResumesLoaded = nextResumeOrder.every((rid) => nextResumes.has(rid));
+      const offersIndexKey = getOffersIndexKey(id);
+      const resumesIndexKey = getResumesIndexKey(id);
+
+      const coldIndexKeysToFetch: string[] = [];
+      if (
+        offersIndexChanged &&
+        !canUseWarmLists &&
+        nextOfferOrder.length > 0 &&
+        !allNextOffersLoaded &&
+        prevManifest.offersIndex
+      ) {
+        coldIndexKeysToFetch.push(offersIndexKey);
+      }
+      if (
+        resumesIndexChanged &&
+        !canUseWarmLists &&
+        nextResumeOrder.length > 0 &&
+        !allNextResumesLoaded &&
+        prevManifest.resumesIndex
+      ) {
+        coldIndexKeysToFetch.push(resumesIndexKey);
+      }
+      const fetchedColdIndexes =
+        coldIndexKeysToFetch.length > 0 ? await fetchKeys(id, coldIndexKeysToFetch) : new Map();
+
+      let nextOffersIndexRev: string | undefined = prevManifest.offersIndex;
+      let nextOffersIndexJson: string | undefined = prevPart?.offersIndexJson;
+      if (offersIndexChanged) {
+        if (canUseWarmLists) {
+          const orderedOffers = precomputedWarmOffers ?? warmSnapshot!.db.offers;
+          const builtJson = JSON.stringify(
+            orderedOffers.map((o) => projectClientOffer(o, { includeBody: false })),
+          );
+          if (prevManifest.offersIndex && prevPart?.offersIndexJson === builtJson) {
+            nextOffersIndexRev = prevManifest.offersIndex;
+            nextOffersIndexJson = prevPart.offersIndexJson;
+          } else {
+            nextOffersIndexRev = createRevisionToken();
+            nextOffersIndexJson = builtJson;
+            puts.push({ key: offersIndexKey, value: builtJson });
+          }
+        } else if (nextOfferOrder.length === 0) {
+          const builtJson = "[]";
+          nextOffersIndexRev = createRevisionToken();
+          nextOffersIndexJson = builtJson;
+          puts.push({ key: offersIndexKey, value: builtJson });
+        } else if (allNextOffersLoaded) {
+          const builtJson = JSON.stringify(
+            nextOfferOrder.map((oid) =>
+              projectClientOffer(nextOffers.get(oid)!, { includeBody: false }),
+            ),
+          );
+          nextOffersIndexRev = createRevisionToken();
+          nextOffersIndexJson = builtJson;
+          puts.push({ key: offersIndexKey, value: builtJson });
+        } else {
+          let rebuiltJson: string | null = null;
+          const existingIndexEntry = fetchedColdIndexes.get(offersIndexKey);
+          if (existingIndexEntry) {
+            try {
+              const parsed = JSON.parse(existingIndexEntry.text) as unknown;
+              if (isIndexSyncedWithOrder<ClientOfferRecord>(parsed, prevManifest.offerOrder)) {
+                const byId = new Map<string, ClientOfferRecord>(parsed.map((o) => [o.id, o]));
+                for (const oid of modifiedOfferIds) {
+                  const updated = nextOffers.get(oid);
+                  if (updated) {
+                    byId.set(oid, projectClientOffer(updated, { includeBody: false }));
+                  }
+                }
+                const nextList: ClientOfferRecord[] = [];
+                let complete = true;
+                for (const oid of nextOfferOrder) {
+                  const entry = byId.get(oid);
+                  if (!entry) {
+                    complete = false;
+                    break;
+                  }
+                  nextList.push(entry);
+                }
+                if (complete) {
+                  rebuiltJson = JSON.stringify(nextList);
+                }
+              }
+            } catch {
+              rebuiltJson = null;
+            }
+          }
+          if (rebuiltJson !== null) {
+            nextOffersIndexRev = createRevisionToken();
+            nextOffersIndexJson = rebuiltJson;
+            puts.push({ key: offersIndexKey, value: rebuiltJson });
+          } else {
+            nextOffersIndexRev = undefined;
+            nextOffersIndexJson = undefined;
+            if (prevManifest.offersIndex) {
+              deletes.push(offersIndexKey);
+            }
+          }
+        }
+      }
+
+      let nextResumesIndexRev: string | undefined = prevManifest.resumesIndex;
+      let nextResumesIndexJson: string | undefined = prevPart?.resumesIndexJson;
+      if (resumesIndexChanged) {
+        if (canUseWarmLists) {
+          const orderedResumes = precomputedWarmResumes ?? warmSnapshot!.db.generatedResumes;
+          const builtJson = JSON.stringify(
+            orderedResumes.map((r) => projectClientResume(r, { includeBody: false })),
+          );
+          if (prevManifest.resumesIndex && prevPart?.resumesIndexJson === builtJson) {
+            nextResumesIndexRev = prevManifest.resumesIndex;
+            nextResumesIndexJson = prevPart.resumesIndexJson;
+          } else {
+            nextResumesIndexRev = createRevisionToken();
+            nextResumesIndexJson = builtJson;
+            puts.push({ key: resumesIndexKey, value: builtJson });
+          }
+        } else if (nextResumeOrder.length === 0) {
+          const builtJson = "[]";
+          nextResumesIndexRev = createRevisionToken();
+          nextResumesIndexJson = builtJson;
+          puts.push({ key: resumesIndexKey, value: builtJson });
+        } else if (allNextResumesLoaded) {
+          const builtJson = JSON.stringify(
+            nextResumeOrder.map((rid) =>
+              projectClientResume(nextResumes.get(rid)!, { includeBody: false }),
+            ),
+          );
+          nextResumesIndexRev = createRevisionToken();
+          nextResumesIndexJson = builtJson;
+          puts.push({ key: resumesIndexKey, value: builtJson });
+        } else {
+          let rebuiltJson: string | null = null;
+          const existingIndexEntry = fetchedColdIndexes.get(resumesIndexKey);
+          if (existingIndexEntry) {
+            try {
+              const parsed = JSON.parse(existingIndexEntry.text) as unknown;
+              if (
+                isIndexSyncedWithOrder<ClientGeneratedResumeRecord>(
+                  parsed,
+                  prevManifest.resumeOrder,
+                )
+              ) {
+                const byId = new Map<string, ClientGeneratedResumeRecord>(
+                  parsed.map((r) => [r.id, r]),
+                );
+                for (const rid of modifiedResumeIds) {
+                  const updated = nextResumes.get(rid);
+                  if (updated) {
+                    byId.set(rid, projectClientResume(updated, { includeBody: false }));
+                  }
+                }
+                const nextList: ClientGeneratedResumeRecord[] = [];
+                let complete = true;
+                for (const rid of nextResumeOrder) {
+                  const entry = byId.get(rid);
+                  if (!entry) {
+                    complete = false;
+                    break;
+                  }
+                  nextList.push(entry);
+                }
+                if (complete) {
+                  rebuiltJson = JSON.stringify(nextList);
+                }
+              }
+            } catch {
+              rebuiltJson = null;
+            }
+          }
+          if (rebuiltJson !== null) {
+            nextResumesIndexRev = createRevisionToken();
+            nextResumesIndexJson = rebuiltJson;
+            puts.push({ key: resumesIndexKey, value: rebuiltJson });
+          } else {
+            nextResumesIndexRev = undefined;
+            nextResumesIndexJson = undefined;
+            if (prevManifest.resumesIndex) {
+              deletes.push(resumesIndexKey);
+            }
+          }
+        }
+      }
+
       const nextManifest: WorkspaceManifest = {
         version: 2,
         updatedAt: now,
@@ -4013,6 +4273,8 @@ export async function updateStoreScoped(
         materialRevs: nextMaterialRevs,
         resumeOrder: nextResumeOrder,
         resumeRevs: nextResumeRevs,
+        ...(nextResumesIndexRev ? { resumesIndex: nextResumesIndexRev } : {}),
+        ...(nextOffersIndexRev ? { offersIndex: nextOffersIndexRev } : {}),
       };
       const manifestJson = JSON.stringify(nextManifest);
 
@@ -4034,6 +4296,8 @@ export async function updateStoreScoped(
             offerJson: putOfferJson,
             materialJson: putMaterialJson,
             resumeJson: putResumeJson,
+            resumesIndexJson: nextResumesIndexJson,
+            offersIndexJson: nextOffersIndexJson,
             blobCache,
             blobHashByValue,
             knownBlobHashes,
@@ -4056,19 +4320,8 @@ export async function updateStoreScoped(
       ) {
         const prevDb = warmSnapshot.db;
 
-        let nextFullOffers = prevDb.offers;
-        let nextFullOfferJson = prevPart.offerJson;
-        if (modifiedOfferIds.size > 0 || offerOrderChanged) {
-          const prevOfferById = new Map(prevDb.offers.map((o) => [o.id, o]));
-          nextFullOffers = [];
-          nextFullOfferJson = new Map();
-          for (const oid of nextOfferOrder) {
-            const item = nextOffers.get(oid) ?? prevOfferById.get(oid);
-            if (item) nextFullOffers.push(item);
-            const json = putOfferJson.get(oid) ?? prevPart.offerJson.get(oid);
-            if (json !== undefined) nextFullOfferJson.set(oid, json);
-          }
-        }
+        const nextFullOffers = precomputedWarmOffers ?? prevDb.offers;
+        const nextFullOfferJson = precomputedWarmOfferJson ?? prevPart.offerJson;
 
         let nextFullMaterials = prevDb.materials;
         let nextFullMaterialJson = prevPart.materialJson;
@@ -4084,19 +4337,8 @@ export async function updateStoreScoped(
           }
         }
 
-        let nextFullResumes = prevDb.generatedResumes;
-        let nextFullResumeJson = prevPart.resumeJson;
-        if (modifiedResumeIds.size > 0 || resumeOrderChanged) {
-          const prevResById = new Map(prevDb.generatedResumes.map((r) => [r.id, r]));
-          nextFullResumes = [];
-          nextFullResumeJson = new Map();
-          for (const rid of nextResumeOrder) {
-            const item = nextResumes.get(rid) ?? prevResById.get(rid);
-            if (item) nextFullResumes.push(item);
-            const json = putResumeJson.get(rid) ?? prevPart.resumeJson.get(rid);
-            if (json !== undefined) nextFullResumeJson.set(rid, json);
-          }
-        }
+        const nextFullResumes = precomputedWarmResumes ?? prevDb.generatedResumes;
+        const nextFullResumeJson = precomputedWarmResumeJson ?? prevPart.resumeJson;
 
         const nextFullDb: OfferHuntDatabase = {
           profile: profileModified && nextProfile ? nextProfile : prevDb.profile,
@@ -4120,6 +4362,8 @@ export async function updateStoreScoped(
             offerJson: nextFullOfferJson,
             materialJson: nextFullMaterialJson,
             resumeJson: nextFullResumeJson,
+            resumesIndexJson: nextResumesIndexJson,
+            offersIndexJson: nextOffersIndexJson,
             blobCache,
             blobHashByValue,
             knownBlobHashes,

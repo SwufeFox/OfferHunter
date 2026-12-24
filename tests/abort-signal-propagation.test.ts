@@ -73,6 +73,7 @@ mock.module("@/lib/security/safe-fetch", {
 
 const {
   auditUrlsAccessibility,
+  clearCompanyWebsiteUrlCache,
   getLiveFeedCache,
   resolveCompanyWebsiteUrl,
   searchInternetOffers,
@@ -103,6 +104,7 @@ describe("AbortSignal propagation across web helpers and Vision OCR", () => {
     activeSafeFetchHandler = null;
     globalThis.fetch = originalFetch;
     getLiveFeedCache().clear();
+    clearCompanyWebsiteUrlCache();
   });
 
   after(async () => {
@@ -194,28 +196,31 @@ describe("AbortSignal propagation across web helpers and Vision OCR", () => {
     }
   });
 
-  it("resolveCompanyWebsiteUrl stops during posting fetch before Clearbit or HEAD probes (<100ms)", async () => {
+  it("resolveCompanyWebsiteUrl aborts all concurrent stages (<100ms) and skips all network calls when pre-aborted", async () => {
     const ac = new AbortController();
-    let clearbitCalls = 0;
-    let headProbeCalls = 0;
     let postingAborted = false;
+    let clearbitAborted = false;
+    let headProbesAborted = 0;
 
-    globalThis.fetch = (async (input: RequestInfo | URL) => {
-      const url = String(input);
-      if (url.includes("clearbit.com")) clearbitCalls += 1;
-      return new Response("[]", { status: 200 });
+    globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+      try {
+        await abortableDelay(3_000, init?.signal ?? undefined);
+        return new Response("[]", { status: 200 });
+      } catch (err) {
+        if (init?.signal?.aborted) clearbitAborted = true;
+        throw err;
+      }
     }) as typeof fetch;
 
     activeSafeFetchHandler = async (url, options) => {
-      if (options?.method === "HEAD") {
-        headProbeCalls += 1;
-        return makeSafeResponse("", { url, status: 200 });
-      }
       try {
         await abortableDelay(5_500, options?.signal);
         return makeSafeResponse("<html></html>", { url });
       } catch (err) {
-        if (options?.signal?.aborted) postingAborted = true;
+        if (options?.signal?.aborted) {
+          if (options?.method === "HEAD") headProbesAborted += 1;
+          else postingAborted = true;
+        }
         throw err;
       }
     };
@@ -232,14 +237,32 @@ describe("AbortSignal propagation across web helpers and Vision OCR", () => {
     assert.equal(result, "");
     assert.ok(elapsed < 100, `Expected resolveCompanyWebsiteUrl to settle in <100ms, got ${Math.round(elapsed)}ms`);
     assert.equal(postingAborted, true, "Expected posting fetch to abort");
-    assert.equal(clearbitCalls, 0, "Expected Clearbit stage to be skipped after abort");
-    assert.equal(headProbeCalls, 0, "Expected HEAD probes to be skipped after abort");
+    assert.equal(clearbitAborted, true, "Expected Clearbit fetch to abort");
+    assert.equal(headProbesAborted, 3, "Expected all parallel HEAD probes to abort");
+
+    // Pre-aborted signal must skip all stages completely
+    let preAbortedCalls = 0;
+    globalThis.fetch = (async () => {
+      preAbortedCalls += 1;
+      return new Response("[]", { status: 200 });
+    }) as typeof fetch;
+    activeSafeFetchHandler = async (url) => {
+      preAbortedCalls += 1;
+      return makeSafeResponse("", { url, status: 200 });
+    };
+    const preAbortedResult = await resolveCompanyWebsiteUrl(
+      "PreAbortedCo",
+      "https://remotive.com/remote-jobs/software-dev/backend-999",
+      ac.signal,
+    );
+    assert.equal(preAbortedResult, "");
+    assert.equal(preAbortedCalls, 0, "Expected zero network calls when signal is already aborted");
   });
 
-  it("resolveCompanyWebsiteUrl stops during Clearbit lookup before HEAD probes (<100ms)", async () => {
+  it("resolveCompanyWebsiteUrl aborts Clearbit and parallel HEAD probes together (<100ms)", async () => {
     const ac = new AbortController();
     let clearbitAborted = false;
-    let headProbeCalls = 0;
+    let headProbesAborted = 0;
 
     globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
       try {
@@ -252,8 +275,15 @@ describe("AbortSignal propagation across web helpers and Vision OCR", () => {
     }) as typeof fetch;
 
     activeSafeFetchHandler = async (url, options) => {
-      if (options?.method === "HEAD") headProbeCalls += 1;
-      return makeSafeResponse("", { url, status: 200 });
+      try {
+        await abortableDelay(2_500, options?.signal);
+        return makeSafeResponse("", { url, status: 200 });
+      } catch (err) {
+        if (options?.method === "HEAD" && options?.signal?.aborted) {
+          headProbesAborted += 1;
+        }
+        throw err;
+      }
     };
 
     const start = performance.now();
@@ -264,7 +294,7 @@ describe("AbortSignal propagation across web helpers and Vision OCR", () => {
     assert.equal(result, "");
     assert.ok(elapsed < 100, `Expected resolveCompanyWebsiteUrl to settle in <100ms, got ${Math.round(elapsed)}ms`);
     assert.equal(clearbitAborted, true, "Expected Clearbit fetch signal to abort");
-    assert.equal(headProbeCalls, 0, "Expected HEAD probes to be skipped when Clearbit aborts");
+    assert.equal(headProbesAborted, 3, "Expected all parallel HEAD probe signals to abort");
   });
 
   it("auditUrlsAccessibility skips fallback GET when aborted during HEAD", async () => {
@@ -474,7 +504,7 @@ describe("AbortSignal propagation across web helpers and Vision OCR", () => {
     const token = signWorkspaceToken(wid);
 
     let clearbitAborted = false;
-    let headProbeCalls = 0;
+    let headProbesAborted = 0;
     const unhandled: unknown[] = [];
     const onUnhandled = (reason: unknown) => unhandled.push(reason);
     process.on("unhandledRejection", onUnhandled);
@@ -498,8 +528,15 @@ describe("AbortSignal propagation across web helpers and Vision OCR", () => {
     }) as typeof fetch;
 
     activeSafeFetchHandler = async (url, options) => {
-      if (options?.method === "HEAD") headProbeCalls += 1;
-      return makeSafeResponse("", { url, status: 200 });
+      try {
+        await abortableDelay(2_500, options?.signal);
+        return makeSafeResponse("", { url, status: 200 });
+      } catch (err) {
+        if (options?.method === "HEAD" && options?.signal?.aborted) {
+          headProbesAborted += 1;
+        }
+        throw err;
+      }
     };
 
     try {
@@ -525,7 +562,7 @@ describe("AbortSignal propagation across web helpers and Vision OCR", () => {
       assert.equal(res.status, 502);
       assert.ok(elapsed < 150, `Expected POST /api/import-jd to settle in <150ms, got ${Math.round(elapsed)}ms`);
       assert.equal(clearbitAborted, true, "Expected speculative Clearbit fetch to abort on LLM error");
-      assert.equal(headProbeCalls, 0, "Expected speculative HEAD probes not to run after abort");
+      assert.equal(headProbesAborted, 3, "Expected all parallel speculative HEAD probes to abort on LLM error");
       assert.equal(unhandled.length, 0, "Expected zero unhandled rejections from speculative abort");
     } finally {
       process.off("unhandledRejection", onUnhandled);
