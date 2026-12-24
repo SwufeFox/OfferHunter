@@ -4,7 +4,11 @@ import { createHash } from "node:crypto";
 import { rm } from "node:fs/promises";
 import path from "node:path";
 import test from "node:test";
-import { cfStoreGetIfChanged } from "@/lib/storage/cf-store";
+import {
+  cfStoreGetIfChanged,
+  cfStoreGetMany,
+  cfStoreListValuesByPrefixes,
+} from "@/lib/storage/cf-store";
 import {
   deleteStore,
   getStoreSnapshot,
@@ -100,10 +104,33 @@ interface MockD1Call {
   op: "first" | "all" | "run" | "batch";
 }
 
-function createMockD1(options?: { rttMs?: number; forbidHead?: boolean }) {
+function createMockD1(options?: { rttMs?: number; forbidHead?: boolean; omitBatch?: boolean }) {
   const rows = new Map<string, { value: string; etag: string }>();
   const calls: MockD1Call[] = [];
   const rttMs = options?.rttMs ?? 0;
+
+  function querySelectSql(norm: string, params: unknown[]) {
+    if (norm.startsWith("SELECT key, value, etag FROM kv_blobs WHERE key IN")) {
+      const results: Array<{ key: string; value: string; etag: string }> = [];
+      for (const k of params as string[]) {
+        const row = rows.get(k);
+        if (row) results.push({ key: k, value: row.value, etag: row.etag });
+      }
+      return results;
+    }
+    if (
+      norm ===
+      "SELECT key, value FROM kv_blobs WHERE key >= ? AND key < ? ORDER BY key ASC LIMIT ?"
+    ) {
+      const [start, end, limit] = params as [string, string, number];
+      const matchedKeys = [...rows.keys()]
+        .filter((k) => k >= start && k < end)
+        .sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))
+        .slice(0, Math.max(0, Math.floor(limit)));
+      return matchedKeys.map((k) => ({ key: k, value: rows.get(k)!.value }));
+    }
+    return [];
+  }
 
   function runSql(norm: string, params: unknown[]) {
     if (norm.startsWith("DELETE FROM kv_blobs WHERE key >= ? AND key < ?")) {
@@ -284,15 +311,7 @@ function createMockD1(options?: { rttMs?: number; forbidHead?: boolean }) {
           const norm = sql.replace(/\s+/g, " ").trim();
           calls.push({ sql: norm, params: [...params], op: "all" });
           if (rttMs > 0) await sleep(rttMs);
-          if (norm.startsWith("SELECT key, value, etag FROM kv_blobs WHERE key IN")) {
-            const results: Array<{ key: string; value: string; etag: string }> = [];
-            for (const k of params as string[]) {
-              const row = rows.get(k);
-              if (row) results.push({ key: k, value: row.value, etag: row.etag });
-            }
-            return { results: results as T[] };
-          }
-          return { results: [] as T[] };
+          return { results: querySelectSql(norm, params) as T[] };
         },
         async run() {
           const norm = sql.replace(/\s+/g, " ").trim();
@@ -303,11 +322,21 @@ function createMockD1(options?: { rttMs?: number; forbidHead?: boolean }) {
       };
       return stmt;
     },
-    async batch(statements: Array<{ sql: string; getParams: () => unknown[] }>) {
-      calls.push({ sql: `BATCH(${statements.length})`, params: [], op: "batch" });
-      if (rttMs > 0) await sleep(rttMs);
-      return statements.map((s) => runSql(s.sql.replace(/\s+/g, " ").trim(), s.getParams()));
-    },
+    ...(options?.omitBatch
+      ? {}
+      : {
+          async batch(statements: Array<{ sql: string; getParams: () => unknown[] }>) {
+            calls.push({ sql: `BATCH(${statements.length})`, params: [], op: "batch" });
+            if (rttMs > 0) await sleep(rttMs);
+            return statements.map((s) => {
+              const norm = s.sql.replace(/\s+/g, " ").trim();
+              if (norm.startsWith("SELECT ")) {
+                return { success: true, results: querySelectSql(norm, s.getParams()) };
+              }
+              return runSql(norm, s.getParams());
+            });
+          },
+        }),
   };
 
   function seed(key: string, value: string): string {
@@ -682,4 +711,256 @@ test("Local filesystem mode preserves cache.pending coalescing and CRUD operatio
   } finally {
     await rm(localDir, { recursive: true, force: true });
   }
+});
+
+test("D1 cfStoreGetMany keeps single-chunk on stmt.all() and batches multi-chunk reads in one db.batch() call", async () => {
+  const d1 = createMockD1();
+  const expectedEtags = new Map<string, string>();
+  for (let i = 0; i < 193; i++) {
+    const key = `k/${String(i).padStart(3, "0")}`;
+    const value = `val-${i}`;
+    expectedEtags.set(key, d1.seed(key, value));
+  }
+
+  // Empty input returns early without touching D1
+  const emptyRes = await runInRequest(d1.env, () => cfStoreGetMany([]));
+  assert.equal(emptyRes.size, 0);
+  assert.equal(d1.calls.length, 0);
+
+  // 90 keys (1 chunk) stays on stmt.all()
+  const keys90 = Array.from({ length: 90 }, (_, i) => `k/${String(i).padStart(3, "0")}`);
+  const res90 = await runInRequest(d1.env, () => cfStoreGetMany(keys90));
+  assert.equal(res90.size, 90);
+  assert.equal(d1.calls.length, 1);
+  assert.equal(d1.calls[0].op, "all");
+  assert.deepEqual(res90.get("k/000"), { text: "val-0", etag: expectedEtags.get("k/000") });
+  assert.deepEqual(res90.get("k/089"), { text: "val-89", etag: expectedEtags.get("k/089") });
+
+  // 180 keys (2 chunks) uses one db.batch() call
+  d1.clearCalls();
+  const keys180 = Array.from({ length: 180 }, (_, i) => `k/${String(i).padStart(3, "0")}`);
+  const res180 = await runInRequest(d1.env, () => cfStoreGetMany(keys180));
+  assert.equal(res180.size, 180);
+  assert.equal(d1.calls.length, 1);
+  assert.equal(d1.calls[0].op, "batch");
+  assert.equal(d1.calls[0].sql, "BATCH(2)");
+  assert.deepEqual(res180.get("k/179"), { text: "val-179", etag: expectedEtags.get("k/179") });
+
+  // 193 keys (3 chunks: 90 + 90 + 3) + duplicates + missing key uses one db.batch() call
+  d1.clearCalls();
+  const keys193 = Array.from({ length: 193 }, (_, i) => `k/${String(i).padStart(3, "0")}`);
+  const res193 = await runInRequest(d1.env, () =>
+    cfStoreGetMany([...keys193, "k/000", "k/missing"]),
+  );
+  assert.equal(res193.size, 193);
+  assert.equal(res193.has("k/missing"), false);
+  assert.equal(d1.calls.length, 1);
+  assert.equal(d1.calls[0].op, "batch");
+  assert.equal(d1.calls[0].sql, "BATCH(3)");
+  for (let i = 0; i < 193; i++) {
+    const key = `k/${String(i).padStart(3, "0")}`;
+    assert.deepEqual(res193.get(key), { text: `val-${i}`, etag: expectedEtags.get(key) });
+  }
+});
+
+test("D1 cfStoreGetMany falls back to Promise.all when db.batch is omitted and tolerates missing results entries", async () => {
+  const d1 = createMockD1({ omitBatch: true });
+  const expectedEtags = new Map<string, string>();
+  for (let i = 0; i < 193; i++) {
+    const key = `fb/${String(i).padStart(3, "0")}`;
+    expectedEtags.set(key, d1.seed(key, `v-${i}`));
+  }
+
+  const keys193 = Array.from({ length: 193 }, (_, i) => `fb/${String(i).padStart(3, "0")}`);
+  const res = await runInRequest(d1.env, () => cfStoreGetMany(keys193));
+  assert.equal(res.size, 193);
+  assert.equal(d1.calls.length, 3);
+  assert.ok(d1.calls.every((c) => c.op === "all"));
+  assert.deepEqual(res.get("fb/192"), { text: "v-192", etag: expectedEtags.get("fb/192") });
+
+  // Missing res?.results entry from db.batch() defaults to empty array
+  const sparseEnv = {
+    OFFERHUNT_STORAGE: "d1",
+    STORE_DB: {
+      prepare(sql: string) {
+        let params: unknown[] = [];
+        const stmt = {
+          sql,
+          bind(...values: unknown[]) {
+            params = values;
+            return stmt;
+          },
+          async first() {
+            return null;
+          },
+          async all() {
+            return { results: [] };
+          },
+          async run() {
+            return { success: true };
+          },
+          getParams: () => params,
+        };
+        return stmt;
+      },
+      async batch() {
+        return [
+          { success: true },
+          { success: true, results: [{ key: "fb/090", value: "v-90", etag: "etag-90" }] },
+        ];
+      },
+    },
+  };
+  const sparseRes = await runInRequest(sparseEnv, () => cfStoreGetMany(keys193.slice(0, 120)));
+  assert.equal(sparseRes.size, 1);
+  assert.deepEqual(sparseRes.get("fb/090"), { text: "v-90", etag: "etag-90" });
+});
+
+test("D1 cfStoreListValuesByPrefixes keeps single-prefix on stmt.all() and batches multi-prefix queries preserving order", async () => {
+  const d1 = createMockD1();
+  // Seed 7 prefixes out of order with 3 keys each
+  const prefixes = [
+    "telemetry/2026-01-07/",
+    "telemetry/2026-01-06/",
+    "telemetry/2026-01-05/",
+    "telemetry/2026-01-04/",
+    "telemetry/2026-01-03/",
+    "telemetry/2026-01-02/",
+    "telemetry/2026-01-01/",
+  ];
+  for (const prefix of prefixes) {
+    d1.seed(`${prefix}c.json`, `${prefix}c`);
+    d1.seed(`${prefix}a.json`, `${prefix}a`);
+    d1.seed(`${prefix}b.json`, `${prefix}b`);
+  }
+
+  // Early returns before touching D1
+  assert.deepEqual(
+    await runInRequest(d1.env, () => cfStoreListValuesByPrefixes([], 10)),
+    [],
+  );
+  assert.deepEqual(
+    await runInRequest(d1.env, () => cfStoreListValuesByPrefixes(prefixes, 0)),
+    [],
+  );
+  assert.deepEqual(
+    await runInRequest(d1.env, () => cfStoreListValuesByPrefixes(prefixes, -3)),
+    [],
+  );
+  assert.equal(d1.calls.length, 0);
+
+  // 1 prefix stays on stmt.all()
+  const single = await runInRequest(d1.env, () =>
+    cfStoreListValuesByPrefixes([prefixes[0]], 2),
+  );
+  assert.equal(d1.calls.length, 1);
+  assert.equal(d1.calls[0].op, "all");
+  assert.deepEqual(single, [
+    { key: `${prefixes[0]}a.json`, text: `${prefixes[0]}a` },
+    { key: `${prefixes[0]}b.json`, text: `${prefixes[0]}b` },
+  ]);
+
+  // 7 prefixes uses one db.batch() call and preserves exact prefix order + per-prefix ASC LIMIT order
+  d1.clearCalls();
+  const multi = await runInRequest(d1.env, () => cfStoreListValuesByPrefixes(prefixes, 2));
+  assert.equal(d1.calls.length, 1);
+  assert.equal(d1.calls[0].op, "batch");
+  assert.equal(d1.calls[0].sql, "BATCH(7)");
+
+  const expected = prefixes.flatMap((prefix) => [
+    { key: `${prefix}a.json`, text: `${prefix}a` },
+    { key: `${prefix}b.json`, text: `${prefix}b` },
+  ]);
+  assert.deepEqual(multi, expected);
+});
+
+test("D1 cfStoreListValuesByPrefixes falls back to Promise.all when db.batch is omitted and tolerates missing results entries", async () => {
+  const d1 = createMockD1({ omitBatch: true });
+  const prefixes = Array.from({ length: 7 }, (_, i) => `p/${6 - i}/`);
+  for (const prefix of prefixes) {
+    d1.seed(`${prefix}2`, `${prefix}v2`);
+    d1.seed(`${prefix}1`, `${prefix}v1`);
+  }
+
+  const items = await runInRequest(d1.env, () => cfStoreListValuesByPrefixes(prefixes, 1));
+  assert.equal(d1.calls.length, 7);
+  assert.ok(d1.calls.every((c) => c.op === "all"));
+  assert.deepEqual(
+    items,
+    prefixes.map((prefix) => ({ key: `${prefix}1`, text: `${prefix}v1` })),
+  );
+
+  // Missing res?.results entry from db.batch() defaults to empty array
+  const sparseEnv = {
+    OFFERHUNT_STORAGE: "d1",
+    STORE_DB: {
+      prepare() {
+        const stmt = {
+          bind() {
+            return stmt;
+          },
+          async first() {
+            return null;
+          },
+          async all() {
+            return { results: [] };
+          },
+          async run() {
+            return { success: true };
+          },
+        };
+        return stmt;
+      },
+      async batch() {
+        return [
+          { success: true },
+          { success: true, results: [{ key: "p/1/a", value: "ok" }] },
+        ];
+      },
+    },
+  };
+  const sparseRes = await runInRequest(sparseEnv, () =>
+    cfStoreListValuesByPrefixes(["p/0/", "p/1/"], 10),
+  );
+  assert.deepEqual(sparseRes, [{ key: "p/1/a", text: "ok" }]);
+});
+
+test("D1 batched reads collapse multi-chunk and multi-prefix latency to a single RTT", async () => {
+  const rttMs = 25;
+  const d1 = createMockD1({ rttMs });
+
+  const keys270 = Array.from({ length: 270 }, (_, i) => `rtt/k/${String(i).padStart(3, "0")}`);
+  for (const key of keys270) {
+    d1.seed(key, `v-${key}`);
+  }
+  const prefixes7 = Array.from({ length: 7 }, (_, i) => `rtt/p/${i}/`);
+  for (const prefix of prefixes7) {
+    d1.seed(`${prefix}item`, `v-${prefix}`);
+  }
+
+  d1.clearCalls();
+  const t0 = performance.now();
+  const manyRes = await runInRequest(d1.env, () => cfStoreGetMany(keys270));
+  const getManyElapsed = performance.now() - t0;
+  assert.equal(manyRes.size, 270);
+  assert.equal(d1.calls.length, 1);
+  assert.equal(d1.calls[0].op, "batch");
+  assert.equal(d1.calls[0].sql, "BATCH(3)");
+  assert.ok(
+    getManyElapsed < rttMs * 2.5,
+    `expected 1 RTT (~${rttMs}ms) for 3-chunk cfStoreGetMany, got ${getManyElapsed.toFixed(1)}ms`,
+  );
+
+  d1.clearCalls();
+  const t1 = performance.now();
+  const prefixRes = await runInRequest(d1.env, () => cfStoreListValuesByPrefixes(prefixes7, 10));
+  const prefixElapsed = performance.now() - t1;
+  assert.equal(prefixRes.length, 7);
+  assert.equal(d1.calls.length, 1);
+  assert.equal(d1.calls[0].op, "batch");
+  assert.equal(d1.calls[0].sql, "BATCH(7)");
+  assert.ok(
+    prefixElapsed < rttMs * 3,
+    `expected 1 RTT (~${rttMs}ms) for 7-prefix cfStoreListValuesByPrefixes, got ${prefixElapsed.toFixed(1)}ms`,
+  );
 });
