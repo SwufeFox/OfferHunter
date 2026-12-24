@@ -627,19 +627,19 @@ describe("Targeted partitioned store readers", () => {
     await runInRequest(d1.env, () => writeStore(WS_ID, db));
 
     const stats = d1.totalStoredStats();
-    // 1 manifest + 3 branches + 20 offers + 10 materials + 10 resumes + 26 blobs (1 avatar + 5 material images + 20 offer thumbs) = 70 keys
-    assert.equal(stats.keyCount, 70, `Expected 70 partitioned keys (1+3+20+10+10+26), got ${stats.keyCount}`);
+    // 1 manifest + 3 branches + 2 indexes + 20 offers + 10 materials + 10 resumes + 26 blobs (1 avatar + 5 material images + 20 offer thumbs) = 72 keys
+    assert.equal(stats.keyCount, 72, `Expected 72 partitioned keys (1+3+2+20+10+10+26), got ${stats.keyCount}`);
     assert.ok(
       stats.totalBytes > 4_000_000,
       `Expected > 4.0 MiB partitioned workspace, got ${(stats.totalBytes / 1024 / 1024).toFixed(2)} MiB`,
     );
 
-    // Baseline comparison: full-snapshot cold load (?scope=full) reads all 44 non-blob keys in 2 D1 round-trips (26 blobs stay lazy)
+    // Baseline comparison: full-snapshot cold load (?scope=full) reads all 44 non-blob, non-index keys in 2 D1 round-trips (26 blobs stay lazy, 2 index keys untouched)
     resetGlobalStoreState();
     d1.resetMetrics();
     const fullRes = await runInRequest(d1.env, () => storeGet(makeStoreRequest("?scope=full")));
     assert.equal(fullRes.status, 200);
-    assert.equal(d1.metrics.keysRead.length, stats.keyCount - 26);
+    assert.equal(d1.metrics.keysRead.length, stats.keyCount - 26 - 2);
     assert.equal(d1.metrics.keysRead.some((k) => k.includes("/blobs/")), false);
     assert.equal(d1.metrics.roundTrips, 2);
 
@@ -673,22 +673,22 @@ describe("Targeted partitioned store readers", () => {
     assert.equal(d1.metrics.keysRead.some((k) => k.includes("/blobs/")), false);
     assert.ok(d1.metrics.bytesRead < stats.totalBytes * 0.05, "bootstrap must cut bytes by >95%");
 
-    // Mode 4: ?scope=resumes (<= 11 keys, <= 2 round-trips, 0 blobs)
+    // Mode 4: ?scope=resumes (<= 3 keys: manifest + resumes-index.json + 1 active resume, <= 2 round-trips, 0 blobs)
     resetGlobalStoreState();
     d1.resetMetrics();
     const resumesRes = await runInRequest(d1.env, () => storeGet(makeStoreRequest("?scope=resumes")));
     assert.equal(resumesRes.status, 200);
-    assert.ok(d1.metrics.keysRead.length <= 11, `resumes keys: ${d1.metrics.keysRead.length}`);
+    assert.ok(d1.metrics.keysRead.length <= 3, `resumes keys: ${d1.metrics.keysRead.length}`);
     assert.ok(d1.metrics.roundTrips <= 2, `resumes roundTrips: ${d1.metrics.roundTrips}`);
     assert.equal(d1.metrics.keysRead.some((k) => k.includes("/blobs/")), false);
     assert.ok(d1.metrics.bytesRead < stats.totalBytes * 0.05, "resumes must cut bytes by >95%");
 
-    // Mode 5: ?scope=offers (<= 22 keys, <= 2 round-trips, 0 blobs)
+    // Mode 5: ?scope=offers (<= 4 keys: manifest + latestPlaybook + offers-index.json + 1 active offer, <= 2 round-trips, 0 blobs)
     resetGlobalStoreState();
     d1.resetMetrics();
     const offersRes = await runInRequest(d1.env, () => storeGet(makeStoreRequest("?scope=offers")));
     assert.equal(offersRes.status, 200);
-    assert.ok(d1.metrics.keysRead.length <= 22, `offers keys: ${d1.metrics.keysRead.length}`);
+    assert.ok(d1.metrics.keysRead.length <= 4, `offers keys: ${d1.metrics.keysRead.length}`);
     assert.ok(d1.metrics.roundTrips <= 2, `offers roundTrips: ${d1.metrics.roundTrips}`);
     assert.equal(d1.metrics.keysRead.some((k) => k.includes("/blobs/")), false);
     assert.ok(d1.metrics.bytesRead < stats.totalBytes * 0.05, "offers must cut bytes by >95%");
