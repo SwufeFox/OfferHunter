@@ -16,7 +16,7 @@ import {
   projectClientResume,
   readStore,
   resolveWorkspaceBlob,
-  updateStore,
+  updateStoreScoped,
 } from "@/lib/storage/db";
 import { patchResponse } from "@/lib/storage/store-http";
 import {
@@ -267,56 +267,67 @@ export async function POST(req: Request) {
 
     signal.throwIfAborted();
 
-    const updated = await updateStore(wid, (draft) => {
-      const rec = draft.offers.find((o) => o.id === offerId);
-      if (!rec) return;
-      rec.packageReady = true;
-      const score =
-        typeof parsed.matchScore === "number"
-          ? Math.min(100, Math.max(0, Math.round(parsed.matchScore)))
-          : rec.matchScore;
-      rec.matchScore = score;
-      rec.tier = score >= 85 ? "S" : score >= 70 ? "A" : "B";
-      rec.jdHighlights = Array.isArray(parsed.jdHighlights) && parsed.jdHighlights.length > 0
-        ? parsed.jdHighlights.map(String)
-        : rec.jdHighlights;
-      rec.missingGaps = Array.isArray(parsed.missingGaps) ? parsed.missingGaps.map(String) : [];
-      if (resolvedCompanyUrl && !rec.companyUrl) {
-        rec.companyUrl = resolvedCompanyUrl;
-      }
-      rec.aestheticDna = aesthetic;
-      rec.tailoredResume = {
-        adaptationNotes: Array.isArray(parsed.tailoringNotes) ? parsed.tailoringNotes.map(String) : [],
-        highlight: header.highlight,
-        oneLineIntro: header.oneLineIntro,
-        projects,
-        markdown,
-        html,
-      };
-      rec.evidence = evidence;
-      rec.outreach = {
-        bossGreeting: String(parsed.bossGreeting || "").trim(),
-        coldEmailSubject: String(parsed.coldEmailSubject || `${target!.role} - ${header.name}`).trim(),
-        coldEmailBody: String(parsed.coldEmailBody || "").trim(),
-        applyChannel: target!.sourceUrl || target!.companyUrl || "官网直投",
-        greetingSteps: Array.isArray(parsed.greetingSteps)
-          ? parsed.greetingSteps.map((st) => String(st).trim()).filter(Boolean).slice(0, 4)
-          : [],
-        applySteps: Array.isArray(parsed.applySteps)
-          ? parsed.applySteps.map((st) => String(st).trim()).filter(Boolean).slice(0, 4)
-          : [],
-      };
-      rec.updatedAt = Date.now();
-      rec.syncedProfileAt = draft.profile.updatedAt;
-      const linkedResume = draft.generatedResumes.find((r) => r.sourceOfferId === rec.id);
-      if (linkedResume) {
-        linkedResume.markdown = markdown;
-        linkedResume.html = html;
-        linkedResume.highlight = header.highlight;
-        linkedResume.evidence = evidence;
-        linkedResume.syncedProfileAt = draft.profile.updatedAt;
-      }
-    });
+    const knownLinkedResumeId = db.generatedResumes.find((r) => r.sourceOfferId === offerId)?.id;
+    const candidateResumeIds = [
+      ...new Set([`from-offer-${offerId}`, ...(knownLinkedResumeId ? [knownLinkedResumeId] : [])]),
+    ];
+
+    const updated = await updateStoreScoped(
+      wid,
+      { offerIds: [offerId], resumeIds: candidateResumeIds },
+      (draft) => {
+        const rec = draft.offers.get(offerId);
+        if (!rec) return;
+        rec.packageReady = true;
+        const score =
+          typeof parsed.matchScore === "number"
+            ? Math.min(100, Math.max(0, Math.round(parsed.matchScore)))
+            : rec.matchScore;
+        rec.matchScore = score;
+        rec.tier = score >= 85 ? "S" : score >= 70 ? "A" : "B";
+        rec.jdHighlights = Array.isArray(parsed.jdHighlights) && parsed.jdHighlights.length > 0
+          ? parsed.jdHighlights.map(String)
+          : rec.jdHighlights;
+        rec.missingGaps = Array.isArray(parsed.missingGaps) ? parsed.missingGaps.map(String) : [];
+        if (resolvedCompanyUrl && !rec.companyUrl) {
+          rec.companyUrl = resolvedCompanyUrl;
+        }
+        rec.aestheticDna = aesthetic;
+        rec.tailoredResume = {
+          adaptationNotes: Array.isArray(parsed.tailoringNotes) ? parsed.tailoringNotes.map(String) : [],
+          highlight: header.highlight,
+          oneLineIntro: header.oneLineIntro,
+          projects,
+          markdown,
+          html,
+        };
+        rec.evidence = evidence;
+        rec.outreach = {
+          bossGreeting: String(parsed.bossGreeting || "").trim(),
+          coldEmailSubject: String(parsed.coldEmailSubject || `${target!.role} - ${header.name}`).trim(),
+          coldEmailBody: String(parsed.coldEmailBody || "").trim(),
+          applyChannel: target!.sourceUrl || target!.companyUrl || "官网直投",
+          greetingSteps: Array.isArray(parsed.greetingSteps)
+            ? parsed.greetingSteps.map((st) => String(st).trim()).filter(Boolean).slice(0, 4)
+            : [],
+          applySteps: Array.isArray(parsed.applySteps)
+            ? parsed.applySteps.map((st) => String(st).trim()).filter(Boolean).slice(0, 4)
+            : [],
+        };
+        rec.updatedAt = Date.now();
+        rec.syncedProfileAt = draft.profileUpdatedAt;
+        for (const linkedResume of draft.generatedResumes.values()) {
+          if (linkedResume.sourceOfferId === rec.id) {
+            linkedResume.markdown = markdown;
+            linkedResume.html = html;
+            linkedResume.highlight = header.highlight;
+            linkedResume.evidence = evidence;
+            linkedResume.syncedProfileAt = draft.profileUpdatedAt;
+            break;
+          }
+        }
+      },
+    );
 
     step("done", "完成", "定制投递包已生成", "done");
     return updated;
@@ -341,8 +352,10 @@ export async function POST(req: Request) {
         try {
           const updated = await executeTailor(routeAbort.signal, (ev) => send("trace", ev));
           if (routeAbort.signal.aborted) return;
-          const updatedOffer = updated.offers.find((o) => o.id === offerId);
-          const linkedResume = updated.generatedResumes.find((r) => r.sourceOfferId === offerId);
+          const updatedOffer = updated.offers.get(offerId);
+          const linkedResume = [...updated.generatedResumes.values()].find(
+            (r) => r.sourceOfferId === offerId,
+          );
           if (updatedOffer) {
             send("result", {
               patch: {
@@ -350,7 +363,7 @@ export async function POST(req: Request) {
                 offer: projectClientOffer(updatedOffer, { includeBody: true }),
                 ...(linkedResume ? { linkedResume: projectClientResume(linkedResume) } : {}),
               },
-              updatedAt: updated.profile.updatedAt,
+              updatedAt: updated.profileUpdatedAt,
             });
           }
         } catch (err) {
@@ -385,8 +398,10 @@ export async function POST(req: Request) {
 
   try {
     const updated = await executeTailor(req.signal);
-    const updatedOffer = updated.offers.find((o) => o.id === offerId);
-    const linkedResume = updated.generatedResumes.find((r) => r.sourceOfferId === offerId);
+    const updatedOffer = updated.offers.get(offerId);
+    const linkedResume = [...updated.generatedResumes.values()].find(
+      (r) => r.sourceOfferId === offerId,
+    );
     if (!updatedOffer) {
       return NextResponse.json({ error: "该岗位记录已移除。" }, { status: 404 });
     }
@@ -396,7 +411,7 @@ export async function POST(req: Request) {
         offer: projectClientOffer(updatedOffer, { includeBody: true }),
         ...(linkedResume ? { linkedResume: projectClientResume(linkedResume) } : {}),
       },
-      updated.profile.updatedAt,
+      updated.profileUpdatedAt,
       access.workspaceCookie,
     );
   } catch (err) {

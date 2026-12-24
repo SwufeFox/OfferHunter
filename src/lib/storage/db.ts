@@ -482,6 +482,7 @@ export function usesR2Storage(): boolean {
 interface WorkspaceManifest {
   version: 2;
   updatedAt: number;
+  profileUpdatedAt?: number;
   branches: {
     profile: string;
     dialog: string;
@@ -1216,6 +1217,7 @@ function buildPartitionedDelta(
   const manifest: WorkspaceManifest = {
     version: 2,
     updatedAt: now,
+    profileUpdatedAt: nextDb.profile.updatedAt,
     branches: {
       profile: profileRev,
       dialog: dialogRev,
@@ -1599,6 +1601,9 @@ function parseManifest(raw: string): WorkspaceManifest {
   return {
     version: 2,
     updatedAt: typeof parsed.updatedAt === "number" ? parsed.updatedAt : Date.now(),
+    ...(typeof parsed.profileUpdatedAt === "number"
+      ? { profileUpdatedAt: parsed.profileUpdatedAt }
+      : {}),
     branches: {
       profile: String(parsed.branches.profile ?? ""),
       dialog: String(parsed.branches.dialog ?? ""),
@@ -2190,10 +2195,14 @@ async function loadLatestSnapshot(workspaceId: string, force = false): Promise<S
 // Resolves either a fresh/unchanged warm full StoreSnapshot, or a parsed v2 manifest
 // for targeted partitioned reads without hydrating untouched workspace keys or storing
 // partial data in cache.snapshot. Callers hold the store read lock.
-async function resolveStoreReadState(workspaceId: string): Promise<ResolvedStoreReadState> {
+async function resolveStoreReadState(
+  workspaceId: string,
+  force = false,
+): Promise<ResolvedStoreReadState> {
   const cache = getWorkspaceCache(workspaceId);
   const cached = cache.snapshot as InternalStoreSnapshot | null;
   if (
+    !force &&
     cached &&
     STORE_REVALIDATE_MS > 0 &&
     Date.now() - cache.lastCheckedAt < STORE_REVALIDATE_MS
@@ -2205,7 +2214,7 @@ async function resolveStoreReadState(workspaceId: string): Promise<ResolvedStore
   const requestScope = isCloud ? getCloudRequestContext() : null;
   const requestPendingMap = requestScope ? getRequestManifestPendingMap(requestScope) : null;
 
-  if (isCloud) {
+  if (isCloud && !force) {
     const inFlight = requestPendingMap?.get(workspaceId);
     if (inFlight) return inFlight;
   }
@@ -2383,14 +2392,14 @@ async function resolveStoreReadState(workspaceId: string): Promise<ResolvedStore
     }
   })();
 
-  if (isCloud && requestPendingMap) {
+  if (isCloud && requestPendingMap && !force) {
     requestPendingMap.set(workspaceId, pending);
   }
 
   try {
     return await pending;
   } finally {
-    if (isCloud && requestPendingMap?.get(workspaceId) === pending) {
+    if (isCloud && !force && requestPendingMap?.get(workspaceId) === pending) {
       requestPendingMap.delete(workspaceId);
     }
   }
@@ -2675,6 +2684,335 @@ export async function getStoreMedia(
   }
 }
 
+export interface StoreManifestSummary {
+  storageFormat: "partitioned" | "legacy" | "missing";
+  fingerprint: string;
+  updatedAt: number;
+  profileUpdatedAt?: number;
+  offerOrder: readonly string[];
+  materialOrder: readonly string[];
+  resumeOrder: readonly string[];
+}
+
+export interface StoreKeySelector {
+  branches?: ReadonlyArray<"profile" | "dialog" | "latestPlaybook">;
+  offerIds?: readonly string[];
+  materialIds?: readonly string[];
+  resumeIds?: readonly string[];
+  allOffers?: boolean;
+  allMaterials?: boolean;
+  allResumes?: boolean;
+}
+
+export interface StoreKeysResult {
+  manifest: StoreManifestSummary;
+  profile?: UserProfile;
+  dialog?: MentorMessage[];
+  latestPlaybook?: BatchApplyPlaybook | null;
+  offers: Map<string, StoredOfferRecord>;
+  materials: Map<string, MaterialItem>;
+  generatedResumes: Map<string, GeneratedResumeRecord>;
+}
+
+export type ScopedMutationSelector = StoreKeySelector;
+
+export interface ScopedMutationDraft {
+  readonly manifest: StoreManifestSummary;
+  readonly profileUpdatedAt: number;
+  profile?: UserProfile;
+  dialog?: MentorMessage[];
+  latestPlaybook?: BatchApplyPlaybook | null;
+  offers: Map<string, StoredOfferRecord>;
+  materials: Map<string, MaterialItem>;
+  generatedResumes: Map<string, GeneratedResumeRecord>;
+  offerOrder: string[];
+  materialOrder: string[];
+  resumeOrder: string[];
+}
+
+export interface ScopedMutationResult {
+  profileUpdatedAt: number;
+  updatedAt: number;
+  profile?: UserProfile;
+  dialog?: MentorMessage[];
+  latestPlaybook?: BatchApplyPlaybook | null;
+  offers: Map<string, StoredOfferRecord>;
+  materials: Map<string, MaterialItem>;
+  generatedResumes: Map<string, GeneratedResumeRecord>;
+  offerOrder: readonly string[];
+  materialOrder: readonly string[];
+  resumeOrder: readonly string[];
+}
+
+export interface UpdateStoreScopedOptions {
+  resolveExtraScope?: (
+    loaded: Readonly<ScopedMutationDraft>,
+  ) => ScopedMutationSelector | null | undefined;
+}
+
+function summarizeReadState(state: ResolvedStoreReadState): StoreManifestSummary {
+  if (state.kind === "snapshot") {
+    const snap = state.snapshot as InternalStoreSnapshot;
+    return {
+      storageFormat: snap.storageFormat,
+      fingerprint: snap.fingerprint,
+      updatedAt: snap.updatedAt,
+      profileUpdatedAt: snap.db.profile.updatedAt,
+      offerOrder: snap.db.offers.map((o) => o.id),
+      materialOrder: snap.db.materials.map((m) => m.id),
+      resumeOrder: snap.db.generatedResumes.map((r) => r.id),
+    };
+  }
+  return {
+    storageFormat: "partitioned",
+    fingerprint: state.fingerprint,
+    updatedAt: state.manifest.updatedAt,
+    ...(state.manifest.profileUpdatedAt !== undefined
+      ? { profileUpdatedAt: state.manifest.profileUpdatedAt }
+      : {}),
+    offerOrder: state.manifest.offerOrder,
+    materialOrder: state.manifest.materialOrder,
+    resumeOrder: state.manifest.resumeOrder,
+  };
+}
+
+function dedupeOrder(ids: readonly string[]): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const id of ids) {
+    if (seen.has(id)) continue;
+    seen.add(id);
+    out.push(id);
+  }
+  return out;
+}
+
+function populateSelectorFromSnapshot(
+  db: OfferHuntDatabase,
+  selector: StoreKeySelector,
+  target: {
+    profile?: UserProfile;
+    dialog?: MentorMessage[];
+    latestPlaybook?: BatchApplyPlaybook | null;
+    offers: Map<string, StoredOfferRecord>;
+    materials: Map<string, MaterialItem>;
+    generatedResumes: Map<string, GeneratedResumeRecord>;
+  },
+): void {
+  const branches = selector.branches ?? [];
+  if (branches.includes("profile") && target.profile === undefined) {
+    target.profile = db.profile;
+  }
+  if (branches.includes("dialog") && target.dialog === undefined) {
+    target.dialog = db.dialog;
+  }
+  if (branches.includes("latestPlaybook") && target.latestPlaybook === undefined) {
+    target.latestPlaybook = db.latestPlaybook;
+  }
+
+  if (selector.allOffers) {
+    for (const o of db.offers) {
+      if (!target.offers.has(o.id)) target.offers.set(o.id, o);
+    }
+  } else if (selector.offerIds && selector.offerIds.length > 0) {
+    const wanted = new Set(selector.offerIds);
+    for (const o of db.offers) {
+      if (wanted.has(o.id) && !target.offers.has(o.id)) target.offers.set(o.id, o);
+    }
+  }
+
+  if (selector.allMaterials) {
+    for (const m of db.materials) {
+      if (!target.materials.has(m.id)) target.materials.set(m.id, m);
+    }
+  } else if (selector.materialIds && selector.materialIds.length > 0) {
+    const wanted = new Set(selector.materialIds);
+    for (const m of db.materials) {
+      if (wanted.has(m.id) && !target.materials.has(m.id)) target.materials.set(m.id, m);
+    }
+  }
+
+  if (selector.allResumes) {
+    for (const r of db.generatedResumes) {
+      if (!target.generatedResumes.has(r.id)) target.generatedResumes.set(r.id, r);
+    }
+  } else if (selector.resumeIds && selector.resumeIds.length > 0) {
+    const wanted = new Set(selector.resumeIds);
+    for (const r of db.generatedResumes) {
+      if (wanted.has(r.id) && !target.generatedResumes.has(r.id)) {
+        target.generatedResumes.set(r.id, r);
+      }
+    }
+  }
+}
+
+async function fetchSelectorFromPartitioned(
+  workspaceId: string,
+  manifest: WorkspaceManifest,
+  selector: StoreKeySelector,
+  target: {
+    profile?: UserProfile;
+    dialog?: MentorMessage[];
+    latestPlaybook?: BatchApplyPlaybook | null;
+    offers: Map<string, StoredOfferRecord>;
+    materials: Map<string, MaterialItem>;
+    generatedResumes: Map<string, GeneratedResumeRecord>;
+  },
+  extra?: {
+    needProfileTimestamp?: boolean;
+    knownBlobHashes?: Set<string>;
+  },
+): Promise<{ fetchedProfileUpdatedAt?: number }> {
+  const branches = selector.branches ?? [];
+  const wantProfile = branches.includes("profile") && target.profile === undefined;
+  const fetchProfileForTimestamp =
+    !wantProfile && Boolean(extra?.needProfileTimestamp) && target.profile === undefined;
+  const wantDialog = branches.includes("dialog") && target.dialog === undefined;
+  const wantPlaybook = branches.includes("latestPlaybook") && target.latestPlaybook === undefined;
+
+  const keysToFetch: string[] = [];
+  const profileKey = getBranchKey(workspaceId, "profile");
+  const dialogKey = getBranchKey(workspaceId, "dialog");
+  const playbookKey = getBranchKey(workspaceId, "latestPlaybook");
+
+  if (wantProfile || fetchProfileForTimestamp) keysToFetch.push(profileKey);
+  if (wantDialog) keysToFetch.push(dialogKey);
+  if (wantPlaybook) keysToFetch.push(playbookKey);
+
+  const offerOrderSet = new Set(manifest.offerOrder);
+  const offerIdsToFetch: string[] = [];
+  const candidateOffers = selector.allOffers ? manifest.offerOrder : (selector.offerIds ?? []);
+  for (const oid of candidateOffers) {
+    if (offerOrderSet.has(oid) && !target.offers.has(oid)) {
+      offerIdsToFetch.push(oid);
+      keysToFetch.push(getOfferKey(workspaceId, oid));
+    }
+  }
+
+  const materialOrderSet = new Set(manifest.materialOrder);
+  const materialIdsToFetch: string[] = [];
+  const candidateMaterials = selector.allMaterials
+    ? manifest.materialOrder
+    : (selector.materialIds ?? []);
+  for (const mid of candidateMaterials) {
+    if (materialOrderSet.has(mid) && !target.materials.has(mid)) {
+      materialIdsToFetch.push(mid);
+      keysToFetch.push(getMaterialKey(workspaceId, mid));
+    }
+  }
+
+  const resumeOrderSet = new Set(manifest.resumeOrder);
+  const resumeIdsToFetch: string[] = [];
+  const candidateResumes = selector.allResumes ? manifest.resumeOrder : (selector.resumeIds ?? []);
+  for (const rid of candidateResumes) {
+    if (resumeOrderSet.has(rid) && !target.generatedResumes.has(rid)) {
+      resumeIdsToFetch.push(rid);
+      keysToFetch.push(getResumeKey(workspaceId, rid));
+    }
+  }
+
+  if (keysToFetch.length === 0) {
+    return {};
+  }
+
+  const fetched = await fetchKeys(workspaceId, keysToFetch);
+  let fetchedProfileUpdatedAt: number | undefined;
+
+  if (wantProfile || fetchProfileForTimestamp) {
+    const item = fetched.get(profileKey);
+    const parsedProfile: UserProfile = item
+      ? (JSON.parse(item.text) as UserProfile)
+      : createEmptyDatabase().profile;
+    fetchedProfileUpdatedAt = parsedProfile.updatedAt;
+    if (wantProfile) {
+      if (extra?.knownBlobHashes) {
+        collectBlobHashesFromProfile(parsedProfile, extra.knownBlobHashes);
+      }
+      target.profile = parsedProfile;
+    }
+  }
+
+  if (wantDialog) {
+    const item = fetched.get(dialogKey);
+    if (item) {
+      const parsed = JSON.parse(item.text);
+      target.dialog = Array.isArray(parsed) ? (parsed as MentorMessage[]) : [];
+    } else {
+      target.dialog = [];
+    }
+  }
+
+  if (wantPlaybook) {
+    const item = fetched.get(playbookKey);
+    target.latestPlaybook = item ? (JSON.parse(item.text) as BatchApplyPlaybook | null) : null;
+  }
+
+  for (const oid of offerIdsToFetch) {
+    const item = fetched.get(getOfferKey(workspaceId, oid));
+    if (!item) continue;
+    const parsed = JSON.parse(item.text) as StoredOfferRecord;
+    if (extra?.knownBlobHashes) {
+      collectBlobHashesFromOffer(parsed, extra.knownBlobHashes);
+    }
+    target.offers.set(oid, parsed);
+  }
+
+  for (const mid of materialIdsToFetch) {
+    const item = fetched.get(getMaterialKey(workspaceId, mid));
+    if (!item) continue;
+    const parsed = JSON.parse(item.text) as MaterialItem;
+    if (extra?.knownBlobHashes) {
+      collectBlobHashesFromMaterial(parsed, extra.knownBlobHashes);
+    }
+    target.materials.set(mid, parsed);
+  }
+
+  for (const rid of resumeIdsToFetch) {
+    const item = fetched.get(getResumeKey(workspaceId, rid));
+    if (!item) continue;
+    target.generatedResumes.set(rid, JSON.parse(item.text) as GeneratedResumeRecord);
+  }
+
+  return { fetchedProfileUpdatedAt };
+}
+
+export async function readStoreManifest(workspaceId: string): Promise<StoreManifestSummary> {
+  const id = assertWorkspaceId(workspaceId);
+  const release = usesR2Storage() ? null : await acquireStoreLock(id, "read");
+  try {
+    const state = await resolveStoreReadState(id);
+    return summarizeReadState(state);
+  } finally {
+    release?.();
+  }
+}
+
+export async function readStoreKeys(
+  workspaceId: string,
+  selector: StoreKeySelector,
+): Promise<StoreKeysResult> {
+  const id = assertWorkspaceId(workspaceId);
+  const release = usesR2Storage() ? null : await acquireStoreLock(id, "read");
+  try {
+    const state = await resolveStoreReadState(id);
+    const manifestSummary = summarizeReadState(state);
+    const result: StoreKeysResult = {
+      manifest: manifestSummary,
+      offers: new Map(),
+      materials: new Map(),
+      generatedResumes: new Map(),
+    };
+    if (state.kind === "snapshot") {
+      populateSelectorFromSnapshot(state.snapshot.db, selector, result);
+      return result;
+    }
+    await fetchSelectorFromPartitioned(id, state.manifest, selector, result);
+    return result;
+  } finally {
+    release?.();
+  }
+}
+
 export async function getStoreSnapshot(workspaceId: string): Promise<StoreSnapshot> {
   const id = assertWorkspaceId(workspaceId);
   const release = usesR2Storage() ? null : await acquireStoreLock(id, "read");
@@ -2778,102 +3116,814 @@ export async function writeStore(workspaceId: string, db: OfferHuntDatabase): Pr
   });
 }
 
+async function updateStoreUnlocked(
+  id: string,
+  mutator: (db: OfferHuntDatabase) => OfferHuntDatabase | void,
+): Promise<OfferHuntDatabase> {
+  for (let attempt = 0; attempt < 4; attempt++) {
+    const wsCache = getWorkspaceCache(id);
+    const cachedForWrite =
+      attempt === 0 && usesR2Storage() && wsCache.lastCheckedAt > 0 ? wsCache.snapshot : null;
+    const current = (cachedForWrite ??
+      (await loadLatestSnapshot(id, attempt > 0))) as InternalStoreSnapshot;
+    const draft = createCowDraft(current.db);
+    const returned = mutator(draft);
+    const profileModified =
+      returned !== undefined && returned !== draft
+        ? returned.profile !== current.db.profile || wasDraftPropertyModified(draft, "profile")
+        : wasDraftPropertyModified(draft, "profile");
+    let next = finalizeCowDraft(returned ?? draft);
+    const now = Date.now();
+    if (profileModified) {
+      const sanitizedProfile = sanitizeProfile(next.profile);
+      const { completeness, missingSlots } = computeProfileCompleteness(sanitizedProfile);
+      sanitizedProfile.completeness = completeness;
+      sanitizedProfile.missingSlots = missingSlots;
+      sanitizedProfile.updatedAt = now;
+      if (next === current.db) {
+        next = { ...next, profile: sanitizedProfile };
+      } else {
+        next.profile = sanitizedProfile;
+      }
+    }
+    if (
+      next.materials !== current.db.materials ||
+      next.profile.avatarUrl !== current.db.profile.avatarUrl
+    ) {
+      const normalizedMaterials = normalizeMaterials(
+        next.materials,
+        next.profile.avatarUrl,
+        current.partitioned?.blobHashByValue,
+      );
+      if (normalizedMaterials !== next.materials) {
+        if (next === current.db) {
+          next = { ...next, materials: normalizedMaterials };
+        } else {
+          next.materials = normalizedMaterials;
+        }
+      }
+    }
+    if (next.generatedResumes !== current.db.generatedResumes) {
+      const normalizedResumes = normalizeGeneratedResumes(next.generatedResumes);
+      if (normalizedResumes !== next.generatedResumes) {
+        if (next === current.db) {
+          next = { ...next, generatedResumes: normalizedResumes };
+        } else {
+          next.generatedResumes = normalizedResumes;
+        }
+      }
+    }
+    if (next.offers !== current.db.offers) {
+      const normalizedOffers = normalizeOffers(next.offers);
+      if (normalizedOffers !== next.offers) {
+        if (next === current.db) {
+          next = { ...next, offers: normalizedOffers };
+        } else {
+          next.offers = normalizedOffers;
+        }
+      }
+    }
+
+    const isLegacyMigration = current.storageFormat === "legacy";
+    const isFreshCreate = current.storageFormat === "missing";
+    const delta = buildPartitionedDelta(id, next, now, current, isLegacyMigration || isFreshCreate);
+    const writeGeneration = getWorkspaceCache(id).cacheGeneration;
+
+    const fingerprint = await persistPartitioned(
+      id,
+      delta,
+      isLegacyMigration
+        ? {
+            onlyIfMissing: true,
+            legacyGuard: { key: getLegacyStoreKey(id), expectedEtag: current.fingerprint },
+            cleanupLegacyOnLocal: true,
+          }
+        : isFreshCreate
+          ? { onlyIfMissing: true }
+          : { expectedEtag: current.fingerprint },
+    );
+    if (fingerprint === null) continue;
+    const snapshot = createSnapshot(next, fingerprint, {
+      storageFormat: "partitioned",
+      updatedAt: now,
+      partitioned: delta.partitioned,
+    });
+    publishSnapshot(id, snapshot, { expectedWriteGeneration: writeGeneration, isWrite: true });
+    return snapshot.db;
+  }
+  throw new Error("档案正在被其他请求更新，请重试。");
+}
+
 export async function updateStore(
   workspaceId: string,
   mutator: (db: OfferHuntDatabase) => OfferHuntDatabase | void,
 ): Promise<OfferHuntDatabase> {
   const id = assertWorkspaceId(workspaceId);
+  return runSerializedWrite(id, () => updateStoreUnlocked(id, mutator));
+}
+
+export async function updateStoreScoped(
+  workspaceId: string,
+  selector: ScopedMutationSelector,
+  mutator: (draft: ScopedMutationDraft) => void,
+  options?: UpdateStoreScopedOptions,
+): Promise<ScopedMutationResult> {
+  const id = assertWorkspaceId(workspaceId);
   return runSerializedWrite(id, async () => {
     for (let attempt = 0; attempt < 4; attempt++) {
       const wsCache = getWorkspaceCache(id);
-      const cachedForWrite =
-        attempt === 0 && usesR2Storage() && wsCache.lastCheckedAt > 0 ? wsCache.snapshot : null;
-      const current = (cachedForWrite ??
-        (await loadLatestSnapshot(id, attempt > 0))) as InternalStoreSnapshot;
-      const draft = createCowDraft(current.db);
-      const returned = mutator(draft);
-      const profileModified =
-        returned !== undefined && returned !== draft
-          ? returned.profile !== current.db.profile || wasDraftPropertyModified(draft, "profile")
-          : wasDraftPropertyModified(draft, "profile");
-      let next = finalizeCowDraft(returned ?? draft);
+      const cachedWarm =
+        attempt === 0 &&
+        usesR2Storage() &&
+        wsCache.lastCheckedAt > 0 &&
+        (wsCache.snapshot as InternalStoreSnapshot | null)?.storageFormat === "partitioned"
+          ? (wsCache.snapshot as InternalStoreSnapshot)
+          : null;
+
+      const state: ResolvedStoreReadState = cachedWarm
+        ? { kind: "snapshot", snapshot: cachedWarm }
+        : await resolveStoreReadState(id, attempt > 0);
+
+      // Automatic fallback to full updateStore for legacy or missing workspaces
+      // so legacy migration and fresh workspace creation stay unchanged.
+      if (
+        state.kind === "snapshot" &&
+        (state.snapshot as InternalStoreSnapshot).storageFormat !== "partitioned"
+      ) {
+        let finalSelectorBranches = new Set(selector.branches ?? []);
+        let finalOfferIds = new Set(selector.offerIds ?? []);
+        let finalMaterialIds = new Set(selector.materialIds ?? []);
+        let finalResumeIds = new Set(selector.resumeIds ?? []);
+        let finalAllOffers = Boolean(selector.allOffers);
+        let finalAllMaterials = Boolean(selector.allMaterials);
+        let finalAllResumes = Boolean(selector.allResumes);
+
+        const fullDb = await updateStoreUnlocked(id, (fullDraft) => {
+          finalSelectorBranches = new Set(selector.branches ?? []);
+          finalOfferIds = new Set(selector.offerIds ?? []);
+          finalMaterialIds = new Set(selector.materialIds ?? []);
+          finalResumeIds = new Set(selector.resumeIds ?? []);
+          finalAllOffers = Boolean(selector.allOffers);
+          finalAllMaterials = Boolean(selector.allMaterials);
+          finalAllResumes = Boolean(selector.allResumes);
+
+          const manifestSummary: StoreManifestSummary = {
+            storageFormat: (state.snapshot as InternalStoreSnapshot).storageFormat,
+            fingerprint: state.snapshot.fingerprint,
+            updatedAt: (state.snapshot as InternalStoreSnapshot).updatedAt,
+            profileUpdatedAt: fullDraft.profile.updatedAt,
+            offerOrder: fullDraft.offers.map((o) => o.id),
+            materialOrder: fullDraft.materials.map((m) => m.id),
+            resumeOrder: fullDraft.generatedResumes.map((r) => r.id),
+          };
+
+          const scopedDraft: ScopedMutationDraft = {
+            manifest: manifestSummary,
+            profileUpdatedAt: fullDraft.profile.updatedAt,
+            offers: new Map(),
+            materials: new Map(),
+            generatedResumes: new Map(),
+            offerOrder: fullDraft.offers.map((o) => o.id),
+            materialOrder: fullDraft.materials.map((m) => m.id),
+            resumeOrder: fullDraft.generatedResumes.map((r) => r.id),
+          };
+
+          populateSelectorFromSnapshot(fullDraft, selector, scopedDraft);
+          if (options?.resolveExtraScope) {
+            const extra = options.resolveExtraScope(scopedDraft);
+            if (extra) {
+              for (const b of extra.branches ?? []) finalSelectorBranches.add(b);
+              for (const oid of extra.offerIds ?? []) finalOfferIds.add(oid);
+              for (const mid of extra.materialIds ?? []) finalMaterialIds.add(mid);
+              for (const rid of extra.resumeIds ?? []) finalResumeIds.add(rid);
+              if (extra.allOffers) finalAllOffers = true;
+              if (extra.allMaterials) finalAllMaterials = true;
+              if (extra.allResumes) finalAllResumes = true;
+              populateSelectorFromSnapshot(fullDraft, extra, scopedDraft);
+            }
+          }
+
+          const origOffersById = new Map(fullDraft.offers.map((o) => [o.id, o]));
+          const origMaterialsById = new Map(fullDraft.materials.map((m) => [m.id, m]));
+          const origResumesById = new Map(fullDraft.generatedResumes.map((r) => [r.id, r]));
+
+          const origScopedDialog = scopedDraft.dialog;
+          const origScopedPlaybook = scopedDraft.latestPlaybook;
+
+          mutator(scopedDraft);
+
+          if (scopedDraft.dialog !== undefined && scopedDraft.dialog !== origScopedDialog) {
+            fullDraft.dialog = scopedDraft.dialog;
+          }
+          if (
+            scopedDraft.latestPlaybook !== undefined &&
+            scopedDraft.latestPlaybook !== origScopedPlaybook
+          ) {
+            fullDraft.latestPlaybook = scopedDraft.latestPlaybook;
+          }
+
+          const nextOfferOrder = dedupeOrder(scopedDraft.offerOrder);
+          const offerOrderChanged = !arraysEqual(manifestSummary.offerOrder, nextOfferOrder);
+          let offerReplacedOrAdded = false;
+          for (const [oid, val] of scopedDraft.offers) {
+            if (origOffersById.get(oid) !== val) {
+              offerReplacedOrAdded = true;
+              finalOfferIds.add(oid);
+            }
+          }
+          if (offerOrderChanged || offerReplacedOrAdded) {
+            const nextOffers: StoredOfferRecord[] = [];
+            for (const oid of nextOfferOrder) {
+              const item = scopedDraft.offers.get(oid) ?? origOffersById.get(oid);
+              if (item) nextOffers.push(item);
+            }
+            fullDraft.offers = nextOffers;
+          }
+
+          const nextMaterialOrder = dedupeOrder(scopedDraft.materialOrder);
+          const materialOrderChanged = !arraysEqual(manifestSummary.materialOrder, nextMaterialOrder);
+          let materialReplacedOrAdded = false;
+          for (const [mid, val] of scopedDraft.materials) {
+            if (origMaterialsById.get(mid) !== val) {
+              materialReplacedOrAdded = true;
+              finalMaterialIds.add(mid);
+            }
+          }
+          if (materialOrderChanged || materialReplacedOrAdded) {
+            const nextMaterials: MaterialItem[] = [];
+            for (const mid of nextMaterialOrder) {
+              const item = scopedDraft.materials.get(mid) ?? origMaterialsById.get(mid);
+              if (item) nextMaterials.push(item);
+            }
+            fullDraft.materials = nextMaterials;
+          }
+
+          const nextResumeOrder = dedupeOrder(scopedDraft.resumeOrder);
+          const resumeOrderChanged = !arraysEqual(manifestSummary.resumeOrder, nextResumeOrder);
+          let resumeReplacedOrAdded = false;
+          for (const [rid, val] of scopedDraft.generatedResumes) {
+            if (origResumesById.get(rid) !== val) {
+              resumeReplacedOrAdded = true;
+              finalResumeIds.add(rid);
+            }
+          }
+          if (resumeOrderChanged || resumeReplacedOrAdded) {
+            const nextResumes: GeneratedResumeRecord[] = [];
+            for (const rid of nextResumeOrder) {
+              const item = scopedDraft.generatedResumes.get(rid) ?? origResumesById.get(rid);
+              if (item) nextResumes.push(item);
+            }
+            fullDraft.generatedResumes = nextResumes;
+          }
+        });
+
+        const resultOffers = new Map<string, StoredOfferRecord>();
+        for (const o of fullDb.offers) {
+          if (finalAllOffers || finalOfferIds.has(o.id)) resultOffers.set(o.id, o);
+        }
+        const resultMaterials = new Map<string, MaterialItem>();
+        for (const m of fullDb.materials) {
+          if (finalAllMaterials || finalMaterialIds.has(m.id)) resultMaterials.set(m.id, m);
+        }
+        const resultResumes = new Map<string, GeneratedResumeRecord>();
+        for (const r of fullDb.generatedResumes) {
+          if (finalAllResumes || finalResumeIds.has(r.id)) resultResumes.set(r.id, r);
+        }
+        const latestSnap = getStoreSnapshotForDb(fullDb) as InternalStoreSnapshot | undefined;
+        return {
+          profileUpdatedAt: fullDb.profile.updatedAt,
+          updatedAt: latestSnap?.updatedAt ?? Date.now(),
+          ...(finalSelectorBranches.has("profile") ? { profile: fullDb.profile } : {}),
+          ...(finalSelectorBranches.has("dialog") ? { dialog: fullDb.dialog } : {}),
+          ...(finalSelectorBranches.has("latestPlaybook")
+            ? { latestPlaybook: fullDb.latestPlaybook }
+            : {}),
+          offers: resultOffers,
+          materials: resultMaterials,
+          generatedResumes: resultResumes,
+          offerOrder: fullDb.offers.map((o) => o.id),
+          materialOrder: fullDb.materials.map((m) => m.id),
+          resumeOrder: fullDb.generatedResumes.map((r) => r.id),
+        };
+      }
+
+      // Partitioned path (either warm full snapshot or cold/stale manifest)
+      const warmSnapshot =
+        state.kind === "snapshot" ? (state.snapshot as InternalStoreSnapshot) : null;
+      const prevManifest: WorkspaceManifest = warmSnapshot
+        ? warmSnapshot.partitioned!.manifest
+        : (state as Extract<ResolvedStoreReadState, { kind: "partitioned" }>).manifest;
+      const preCommitFingerprint = warmSnapshot
+        ? warmSnapshot.fingerprint
+        : (state as Extract<ResolvedStoreReadState, { kind: "partitioned" }>).fingerprint;
+      const manifestSummary = summarizeReadState(state);
+
+      const loaded: {
+        profile?: UserProfile;
+        dialog?: MentorMessage[];
+        latestPlaybook?: BatchApplyPlaybook | null;
+        offers: Map<string, StoredOfferRecord>;
+        materials: Map<string, MaterialItem>;
+        generatedResumes: Map<string, GeneratedResumeRecord>;
+      } = {
+        offers: new Map(),
+        materials: new Map(),
+        generatedResumes: new Map(),
+      };
+
+      const knownBlobHashes = new Set<string>(warmSnapshot?.partitioned?.knownBlobHashes);
+      let baseProfileUpdatedAt: number;
+
+      if (warmSnapshot) {
+        populateSelectorFromSnapshot(warmSnapshot.db, selector, loaded);
+        baseProfileUpdatedAt = warmSnapshot.db.profile.updatedAt;
+      } else {
+        const needProfileTimestamp = prevManifest.profileUpdatedAt === undefined;
+        const { fetchedProfileUpdatedAt } = await fetchSelectorFromPartitioned(
+          id,
+          prevManifest,
+          selector,
+          loaded,
+          { needProfileTimestamp, knownBlobHashes },
+        );
+        baseProfileUpdatedAt =
+          loaded.profile?.updatedAt ??
+          fetchedProfileUpdatedAt ??
+          prevManifest.profileUpdatedAt ??
+          prevManifest.updatedAt;
+      }
+
+      // Optional second-phase key resolution (e.g. dynamic resume.sourceOfferId)
+      if (options?.resolveExtraScope) {
+        const previewDraft: ScopedMutationDraft = {
+          manifest: manifestSummary,
+          profileUpdatedAt: baseProfileUpdatedAt,
+          ...(loaded.profile !== undefined ? { profile: loaded.profile } : {}),
+          ...(loaded.dialog !== undefined ? { dialog: loaded.dialog } : {}),
+          ...(loaded.latestPlaybook !== undefined ? { latestPlaybook: loaded.latestPlaybook } : {}),
+          offers: loaded.offers,
+          materials: loaded.materials,
+          generatedResumes: loaded.generatedResumes,
+          offerOrder: [...prevManifest.offerOrder],
+          materialOrder: [...prevManifest.materialOrder],
+          resumeOrder: [...prevManifest.resumeOrder],
+        };
+        const extraSelector = options.resolveExtraScope(previewDraft);
+        if (extraSelector) {
+          if (warmSnapshot) {
+            populateSelectorFromSnapshot(warmSnapshot.db, extraSelector, loaded);
+          } else {
+            await fetchSelectorFromPartitioned(id, prevManifest, extraSelector, loaded, {
+              knownBlobHashes,
+            });
+          }
+        }
+      }
+
+      // Snapshot original references and wrap in COW drafts
+      const origProfile = loaded.profile;
+      const origDialog = loaded.dialog;
+      const origPlaybook = loaded.latestPlaybook;
+      const origOffers = new Map(loaded.offers);
+      const origMaterials = new Map(loaded.materials);
+      const origResumes = new Map(loaded.generatedResumes);
+
+      const draftOffers = new Map<string, StoredOfferRecord>();
+      for (const [k, v] of origOffers) draftOffers.set(k, createCowDraft(v));
+      const draftMaterials = new Map<string, MaterialItem>();
+      for (const [k, v] of origMaterials) draftMaterials.set(k, createCowDraft(v));
+      const draftResumes = new Map<string, GeneratedResumeRecord>();
+      for (const [k, v] of origResumes) draftResumes.set(k, createCowDraft(v));
+
+      const scopedDraft: ScopedMutationDraft = {
+        manifest: manifestSummary,
+        profileUpdatedAt: baseProfileUpdatedAt,
+        ...(origProfile !== undefined ? { profile: createCowDraft(origProfile) } : {}),
+        ...(origDialog !== undefined ? { dialog: createCowDraft(origDialog) } : {}),
+        ...(origPlaybook !== undefined
+          ? { latestPlaybook: origPlaybook ? createCowDraft(origPlaybook) : null }
+          : {}),
+        offers: draftOffers,
+        materials: draftMaterials,
+        generatedResumes: draftResumes,
+        offerOrder: [...prevManifest.offerOrder],
+        materialOrder: [...prevManifest.materialOrder],
+        resumeOrder: [...prevManifest.resumeOrder],
+      };
+
+      mutator(scopedDraft);
+
       const now = Date.now();
-      if (profileModified) {
-        const sanitizedProfile = sanitizeProfile(next.profile);
+
+      // Finalize singleton branches
+      let nextProfile: UserProfile | undefined =
+        scopedDraft.profile !== undefined ? finalizeCowDraft(scopedDraft.profile) : origProfile;
+      const profileModified = nextProfile !== undefined && nextProfile !== origProfile;
+      let nextProfileUpdatedAt = baseProfileUpdatedAt;
+
+      if (profileModified && nextProfile) {
+        const sanitizedProfile = sanitizeProfile(nextProfile);
         const { completeness, missingSlots } = computeProfileCompleteness(sanitizedProfile);
         sanitizedProfile.completeness = completeness;
         sanitizedProfile.missingSlots = missingSlots;
         sanitizedProfile.updatedAt = now;
-        if (next === current.db) {
-          next = { ...next, profile: sanitizedProfile };
-        } else {
-          next.profile = sanitizedProfile;
+        nextProfile = sanitizedProfile;
+        nextProfileUpdatedAt = now;
+      }
+
+      const nextDialog: MentorMessage[] | undefined =
+        scopedDraft.dialog !== undefined ? finalizeCowDraft(scopedDraft.dialog) : origDialog;
+      const dialogModified = nextDialog !== undefined && nextDialog !== origDialog;
+
+      const nextPlaybook: BatchApplyPlaybook | null | undefined =
+        scopedDraft.latestPlaybook !== undefined
+          ? scopedDraft.latestPlaybook
+            ? finalizeCowDraft(scopedDraft.latestPlaybook)
+            : null
+          : origPlaybook;
+      const playbookModified =
+        scopedDraft.latestPlaybook !== undefined && nextPlaybook !== origPlaybook;
+
+      // Finalize collections and detect modified/inserted entities
+      const nextOfferOrder = dedupeOrder(scopedDraft.offerOrder);
+      const nextOfferOrderSet = new Set(nextOfferOrder);
+      const nextOffers = new Map<string, StoredOfferRecord>();
+      const modifiedOfferIds = new Set<string>();
+      for (const [oid, val] of scopedDraft.offers) {
+        if (!nextOfferOrderSet.has(oid)) continue;
+        const finalized = finalizeCowDraft(val);
+        nextOffers.set(oid, finalized);
+        if (finalized !== origOffers.get(oid)) {
+          modifiedOfferIds.add(oid);
         }
       }
+
+      const nextMaterialOrder = dedupeOrder(scopedDraft.materialOrder);
+      const nextMaterialOrderSet = new Set(nextMaterialOrder);
+      const nextMaterials = new Map<string, MaterialItem>();
+      const modifiedMaterialIds = new Set<string>();
+      for (const [mid, val] of scopedDraft.materials) {
+        if (!nextMaterialOrderSet.has(mid)) continue;
+        const finalized = finalizeCowDraft(val);
+        nextMaterials.set(mid, finalized);
+        if (finalized !== origMaterials.get(mid)) {
+          modifiedMaterialIds.add(mid);
+        }
+      }
+
+      const nextResumeOrder = dedupeOrder(scopedDraft.resumeOrder);
+      const nextResumeOrderSet = new Set(nextResumeOrder);
+      const nextResumes = new Map<string, GeneratedResumeRecord>();
+      const modifiedResumeIds = new Set<string>();
+      for (const [rid, val] of scopedDraft.generatedResumes) {
+        if (!nextResumeOrderSet.has(rid)) continue;
+        const finalized = finalizeCowDraft(val);
+        nextResumes.set(rid, finalized);
+        if (finalized !== origResumes.get(rid)) {
+          modifiedResumeIds.add(rid);
+        }
+      }
+
+      // Domain normalization on modified entities / branches
+      const avatarChanged =
+        profileModified && nextProfile?.avatarUrl !== origProfile?.avatarUrl;
       if (
-        next.materials !== current.db.materials ||
-        next.profile.avatarUrl !== current.db.profile.avatarUrl
+        nextProfile?.avatarUrl &&
+        nextMaterials.size > 0 &&
+        (modifiedMaterialIds.size > 0 || avatarChanged)
       ) {
-        const normalizedMaterials = normalizeMaterials(
-          next.materials,
-          next.profile.avatarUrl,
-          current.partitioned?.blobHashByValue,
+        const matEntries = [...nextMaterials.values()];
+        const normalizedMats = normalizeMaterials(
+          matEntries,
+          nextProfile.avatarUrl,
+          warmSnapshot?.partitioned?.blobHashByValue,
         );
-        if (normalizedMaterials !== next.materials) {
-          if (next === current.db) {
-            next = { ...next, materials: normalizedMaterials };
-          } else {
-            next.materials = normalizedMaterials;
-          }
-        }
-      }
-      if (next.generatedResumes !== current.db.generatedResumes) {
-        const normalizedResumes = normalizeGeneratedResumes(next.generatedResumes);
-        if (normalizedResumes !== next.generatedResumes) {
-          if (next === current.db) {
-            next = { ...next, generatedResumes: normalizedResumes };
-          } else {
-            next.generatedResumes = normalizedResumes;
-          }
-        }
-      }
-      if (next.offers !== current.db.offers) {
-        const normalizedOffers = normalizeOffers(next.offers);
-        if (normalizedOffers !== next.offers) {
-          if (next === current.db) {
-            next = { ...next, offers: normalizedOffers };
-          } else {
-            next.offers = normalizedOffers;
-          }
-        }
-      }
-
-      const isLegacyMigration = current.storageFormat === "legacy";
-      const isFreshCreate = current.storageFormat === "missing";
-      const delta = buildPartitionedDelta(id, next, now, current, isLegacyMigration || isFreshCreate);
-      const writeGeneration = getWorkspaceCache(id).cacheGeneration;
-
-      const fingerprint = await persistPartitioned(
-        id,
-        delta,
-        isLegacyMigration
-          ? {
-              onlyIfMissing: true,
-              legacyGuard: { key: getLegacyStoreKey(id), expectedEtag: current.fingerprint },
-              cleanupLegacyOnLocal: true,
+        if (normalizedMats !== matEntries) {
+          for (let i = 0; i < normalizedMats.length; i++) {
+            const norm = normalizedMats[i]!;
+            if (norm !== matEntries[i]) {
+              nextMaterials.set(norm.id, norm);
+              modifiedMaterialIds.add(norm.id);
             }
-          : isFreshCreate
-            ? { onlyIfMissing: true }
-            : { expectedEtag: current.fingerprint },
-      );
-      if (fingerprint === null) continue;
-      const snapshot = createSnapshot(next, fingerprint, {
-        storageFormat: "partitioned",
+          }
+        }
+      }
+
+      for (const rid of modifiedResumeIds) {
+        const res = nextResumes.get(rid);
+        if (!res) continue;
+        const strippedHtml = stripInlinedAvatarHtml(res.html);
+        if (strippedHtml !== res.html) {
+          nextResumes.set(rid, { ...res, html: strippedHtml });
+        }
+      }
+
+      for (const oid of modifiedOfferIds) {
+        const offer = nextOffers.get(oid);
+        if (!offer?.tailoredResume?.html) continue;
+        const strippedHtml = stripInlinedAvatarHtml(offer.tailoredResume.html);
+        if (strippedHtml !== offer.tailoredResume.html) {
+          nextOffers.set(oid, {
+            ...offer,
+            tailoredResume: { ...offer.tailoredResume, html: strippedHtml },
+          });
+        }
+      }
+
+      const offerOrderChanged = !arraysEqual(prevManifest.offerOrder, nextOfferOrder);
+      const materialOrderChanged = !arraysEqual(prevManifest.materialOrder, nextMaterialOrder);
+      const resumeOrderChanged = !arraysEqual(prevManifest.resumeOrder, nextResumeOrder);
+
+      const hasAnyChange =
+        profileModified ||
+        dialogModified ||
+        playbookModified ||
+        modifiedOfferIds.size > 0 ||
+        modifiedMaterialIds.size > 0 ||
+        modifiedResumeIds.size > 0 ||
+        offerOrderChanged ||
+        materialOrderChanged ||
+        resumeOrderChanged;
+
+      if (!hasAnyChange) {
+        return {
+          profileUpdatedAt: nextProfileUpdatedAt,
+          updatedAt: prevManifest.updatedAt,
+          ...(nextProfile !== undefined ? { profile: nextProfile } : {}),
+          ...(nextDialog !== undefined ? { dialog: nextDialog } : {}),
+          ...(nextPlaybook !== undefined ? { latestPlaybook: nextPlaybook } : {}),
+          offers: nextOffers,
+          materials: nextMaterials,
+          generatedResumes: nextResumes,
+          offerOrder: nextOfferOrder,
+          materialOrder: nextMaterialOrder,
+          resumeOrder: nextResumeOrder,
+        };
+      }
+
+      // Build targeted delta
+      const prevPart = warmSnapshot?.partitioned;
+      const blobCache = new Map(prevPart?.blobCache);
+      const blobHashByValue = new Map(prevPart?.blobHashByValue);
+      const collector: BlobWriteCollector = {
+        blobCache,
+        blobHashByValue,
+        knownBlobHashes,
+        pendingByHash: new Map(),
+      };
+
+      const puts: Array<{ key: string; value: string }> = [];
+      const deletes: string[] = [];
+
+      let profileRev = prevManifest.branches.profile;
+      let profileJson: string | undefined;
+      if (profileModified && nextProfile) {
+        profileRev = createRevisionToken();
+        profileJson = JSON.stringify(externalizeProfileForStorage(nextProfile, collector));
+        puts.push({ key: getBranchKey(id, "profile"), value: profileJson });
+      }
+
+      let dialogRev = prevManifest.branches.dialog;
+      let dialogJson: string | undefined;
+      if (dialogModified && nextDialog !== undefined) {
+        dialogRev = createRevisionToken();
+        dialogJson = JSON.stringify(nextDialog);
+        puts.push({ key: getBranchKey(id, "dialog"), value: dialogJson });
+      }
+
+      let playbookRev = prevManifest.branches.latestPlaybook;
+      let playbookJson: string | undefined;
+      if (playbookModified) {
+        playbookRev = createRevisionToken();
+        playbookJson = JSON.stringify(nextPlaybook ?? null);
+        puts.push({ key: getBranchKey(id, "latestPlaybook"), value: playbookJson });
+      }
+
+      const nextOfferRevs: Record<string, string> =
+        modifiedOfferIds.size === 0 && !offerOrderChanged
+          ? prevManifest.offerRevs
+          : { ...prevManifest.offerRevs };
+      const putOfferJson = new Map<string, string>();
+      for (const oid of modifiedOfferIds) {
+        const offer = nextOffers.get(oid);
+        if (!offer) continue;
+        const json = JSON.stringify(externalizeOfferForStorage(offer, collector));
+        nextOfferRevs[oid] = createRevisionToken();
+        putOfferJson.set(oid, json);
+        puts.push({ key: getOfferKey(id, oid), value: json });
+      }
+      if (offerOrderChanged) {
+        for (const oldId of prevManifest.offerOrder) {
+          if (!nextOfferOrderSet.has(oldId)) {
+            delete nextOfferRevs[oldId];
+            deletes.push(getOfferKey(id, oldId));
+          }
+        }
+      }
+
+      const nextMaterialRevs: Record<string, string> =
+        modifiedMaterialIds.size === 0 && !materialOrderChanged
+          ? prevManifest.materialRevs
+          : { ...prevManifest.materialRevs };
+      const putMaterialJson = new Map<string, string>();
+      for (const mid of modifiedMaterialIds) {
+        const mat = nextMaterials.get(mid);
+        if (!mat) continue;
+        const json = JSON.stringify(externalizeMaterialForStorage(mat, collector));
+        nextMaterialRevs[mid] = createRevisionToken();
+        putMaterialJson.set(mid, json);
+        puts.push({ key: getMaterialKey(id, mid), value: json });
+      }
+      if (materialOrderChanged) {
+        for (const oldId of prevManifest.materialOrder) {
+          if (!nextMaterialOrderSet.has(oldId)) {
+            delete nextMaterialRevs[oldId];
+            deletes.push(getMaterialKey(id, oldId));
+          }
+        }
+      }
+
+      const nextResumeRevs: Record<string, string> =
+        modifiedResumeIds.size === 0 && !resumeOrderChanged
+          ? prevManifest.resumeRevs
+          : { ...prevManifest.resumeRevs };
+      const putResumeJson = new Map<string, string>();
+      for (const rid of modifiedResumeIds) {
+        const res = nextResumes.get(rid);
+        if (!res) continue;
+        const json = JSON.stringify(res);
+        nextResumeRevs[rid] = createRevisionToken();
+        putResumeJson.set(rid, json);
+        puts.push({ key: getResumeKey(id, rid), value: json });
+      }
+      if (resumeOrderChanged) {
+        for (const oldId of prevManifest.resumeOrder) {
+          if (!nextResumeOrderSet.has(oldId)) {
+            delete nextResumeRevs[oldId];
+            deletes.push(getResumeKey(id, oldId));
+          }
+        }
+      }
+
+      const blobs: Array<{ key: string; value: string }> = [];
+      for (const [hash, value] of collector.pendingByHash) {
+        blobs.push({ key: getBlobKey(id, hash), value });
+        knownBlobHashes.add(hash);
+      }
+
+      const nextManifest: WorkspaceManifest = {
+        version: 2,
         updatedAt: now,
-        partitioned: delta.partitioned,
-      });
-      publishSnapshot(id, snapshot, { expectedWriteGeneration: writeGeneration, isWrite: true });
-      return snapshot.db;
+        profileUpdatedAt: nextProfileUpdatedAt,
+        branches: {
+          profile: profileRev,
+          dialog: dialogRev,
+          latestPlaybook: playbookRev,
+        },
+        offerOrder: nextOfferOrder,
+        offerRevs: nextOfferRevs,
+        materialOrder: nextMaterialOrder,
+        materialRevs: nextMaterialRevs,
+        resumeOrder: nextResumeOrder,
+        resumeRevs: nextResumeRevs,
+      };
+      const manifestJson = JSON.stringify(nextManifest);
+
+      const writeGeneration = getWorkspaceCache(id).cacheGeneration;
+      const nextFingerprint = await persistPartitioned(
+        id,
+        {
+          manifestJson,
+          puts,
+          blobs,
+          deletes,
+          partitioned: {
+            manifest: nextManifest,
+            branchJson: {
+              profile: profileJson ?? "",
+              dialog: dialogJson ?? "",
+              latestPlaybook: playbookJson ?? "",
+            },
+            offerJson: putOfferJson,
+            materialJson: putMaterialJson,
+            resumeJson: putResumeJson,
+            blobCache,
+            blobHashByValue,
+            knownBlobHashes,
+          },
+        },
+        { expectedEtag: preCommitFingerprint },
+      );
+
+      if (nextFingerprint === null) continue;
+
+      // Update warm full snapshot in place ONLY if it matched the pre-commit ETag.
+      // Never store a partial snapshot in wsCache.snapshot.
+      const latestCache = getWorkspaceCache(id);
+      if (
+        warmSnapshot &&
+        prevPart &&
+        latestCache.snapshot === warmSnapshot &&
+        warmSnapshot.fingerprint === preCommitFingerprint &&
+        latestCache.cacheGeneration === writeGeneration
+      ) {
+        const prevDb = warmSnapshot.db;
+
+        let nextFullOffers = prevDb.offers;
+        let nextFullOfferJson = prevPart.offerJson;
+        if (modifiedOfferIds.size > 0 || offerOrderChanged) {
+          const prevOfferById = new Map(prevDb.offers.map((o) => [o.id, o]));
+          nextFullOffers = [];
+          nextFullOfferJson = new Map();
+          for (const oid of nextOfferOrder) {
+            const item = nextOffers.get(oid) ?? prevOfferById.get(oid);
+            if (item) nextFullOffers.push(item);
+            const json = putOfferJson.get(oid) ?? prevPart.offerJson.get(oid);
+            if (json !== undefined) nextFullOfferJson.set(oid, json);
+          }
+        }
+
+        let nextFullMaterials = prevDb.materials;
+        let nextFullMaterialJson = prevPart.materialJson;
+        if (modifiedMaterialIds.size > 0 || materialOrderChanged) {
+          const prevMatById = new Map(prevDb.materials.map((m) => [m.id, m]));
+          nextFullMaterials = [];
+          nextFullMaterialJson = new Map();
+          for (const mid of nextMaterialOrder) {
+            const item = nextMaterials.get(mid) ?? prevMatById.get(mid);
+            if (item) nextFullMaterials.push(item);
+            const json = putMaterialJson.get(mid) ?? prevPart.materialJson.get(mid);
+            if (json !== undefined) nextFullMaterialJson.set(mid, json);
+          }
+        }
+
+        let nextFullResumes = prevDb.generatedResumes;
+        let nextFullResumeJson = prevPart.resumeJson;
+        if (modifiedResumeIds.size > 0 || resumeOrderChanged) {
+          const prevResById = new Map(prevDb.generatedResumes.map((r) => [r.id, r]));
+          nextFullResumes = [];
+          nextFullResumeJson = new Map();
+          for (const rid of nextResumeOrder) {
+            const item = nextResumes.get(rid) ?? prevResById.get(rid);
+            if (item) nextFullResumes.push(item);
+            const json = putResumeJson.get(rid) ?? prevPart.resumeJson.get(rid);
+            if (json !== undefined) nextFullResumeJson.set(rid, json);
+          }
+        }
+
+        const nextFullDb: OfferHuntDatabase = {
+          profile: profileModified && nextProfile ? nextProfile : prevDb.profile,
+          materials: nextFullMaterials,
+          dialog: dialogModified && nextDialog !== undefined ? nextDialog : prevDb.dialog,
+          generatedResumes: nextFullResumes,
+          offers: nextFullOffers,
+          latestPlaybook: playbookModified ? (nextPlaybook ?? null) : prevDb.latestPlaybook,
+        };
+
+        const nextFullSnapshot = createSnapshot(nextFullDb, nextFingerprint, {
+          storageFormat: "partitioned",
+          updatedAt: now,
+          partitioned: {
+            manifest: nextManifest,
+            branchJson: {
+              profile: profileJson ?? prevPart.branchJson.profile,
+              dialog: dialogJson ?? prevPart.branchJson.dialog,
+              latestPlaybook: playbookJson ?? prevPart.branchJson.latestPlaybook,
+            },
+            offerJson: nextFullOfferJson,
+            materialJson: nextFullMaterialJson,
+            resumeJson: nextFullResumeJson,
+            blobCache,
+            blobHashByValue,
+            knownBlobHashes,
+          },
+        });
+        publishSnapshot(id, nextFullSnapshot, {
+          expectedWriteGeneration: writeGeneration,
+          isWrite: true,
+        });
+      } else {
+        // Cold isolate or stale snapshot: leave wsCache.snapshot unhydrated/stale and
+        // bump generations so any concurrent slower read cannot publish stale data.
+        latestCache.cacheGeneration += 1;
+        latestCache.snapshotVersion += 1;
+        latestCache.lastCheckedAt = 0;
+        latestCache.pending = null;
+      }
+
+      return {
+        profileUpdatedAt: nextProfileUpdatedAt,
+        updatedAt: now,
+        ...(nextProfile !== undefined ? { profile: nextProfile } : {}),
+        ...(nextDialog !== undefined ? { dialog: nextDialog } : {}),
+        ...(nextPlaybook !== undefined ? { latestPlaybook: nextPlaybook } : {}),
+        offers: nextOffers,
+        materials: nextMaterials,
+        generatedResumes: nextResumes,
+        offerOrder: nextOfferOrder,
+        materialOrder: nextMaterialOrder,
+        resumeOrder: nextResumeOrder,
+      };
     }
     throw new Error("档案正在被其他请求更新，请重试。");
   });

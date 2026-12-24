@@ -12,7 +12,7 @@ import { buildResumeDocumentHtml } from "@/lib/resume-html";
 import { guardApiRequest } from "@/lib/security/access";
 import { acquireRunSlot, buildRunSlotBusyResponse } from "@/lib/security/rate-limit";
 import { recordBetaTokenUsage, type LlmUsagePayload } from "@/lib/security/beta-budget";
-import { projectClientOffer, projectClientResume, readStore, updateStore } from "@/lib/storage/db";
+import { projectClientOffer, projectClientResume, readStore, updateStoreScoped } from "@/lib/storage/db";
 
 export const runtime = "nodejs";
 export const maxDuration = 90;
@@ -161,37 +161,47 @@ export async function POST(req: Request) {
         const evidence = indexResumeSources(db, materialLimits.builder).snapshot(nextMd);
         const now = Date.now();
 
-        const updated = await updateStore(wid, (draft) => {
-          const target = draft.generatedResumes.find((r) => r.id === resumeId);
-          if (!target) return;
-          target.markdown = nextMd;
-          target.evidence = evidence;
-          target.syncedProfileAt = draft.profile.updatedAt;
-          target.html = buildResumeDocumentHtml(nextMd, {
-            title: `${target.targetRole} - 定制简历`,
-            avatarUrl: draft.profile.avatarUrl,
-            customCss: target.customCss,
-          });
-          // Bidirectional sync back to linked offer in 投递
-          if (target.sourceOfferId) {
-            const linkedOffer = draft.offers.find((o) => o.id === target.sourceOfferId);
-            if (linkedOffer) {
-              linkedOffer.tailoredResume.markdown = nextMd;
-              linkedOffer.tailoredResume.html = target.html;
-              linkedOffer.evidence = evidence;
-              linkedOffer.updatedAt = now;
-              linkedOffer.syncedProfileAt = draft.profile.updatedAt;
+        const updated = await updateStoreScoped(
+          wid,
+          { branches: ["profile"], resumeIds: [resumeId] },
+          (draft) => {
+            const target = draft.generatedResumes.get(resumeId);
+            if (!target) return;
+            target.markdown = nextMd;
+            target.evidence = evidence;
+            target.syncedProfileAt = draft.profile!.updatedAt;
+            target.html = buildResumeDocumentHtml(nextMd, {
+              title: `${target.targetRole} - 定制简历`,
+              avatarUrl: draft.profile?.avatarUrl,
+              customCss: target.customCss,
+            });
+            // Bidirectional sync back to linked offer in 投递
+            if (target.sourceOfferId) {
+              const linkedOffer = draft.offers.get(target.sourceOfferId);
+              if (linkedOffer) {
+                linkedOffer.tailoredResume.markdown = nextMd;
+                linkedOffer.tailoredResume.html = target.html;
+                linkedOffer.evidence = evidence;
+                linkedOffer.updatedAt = now;
+                linkedOffer.syncedProfileAt = draft.profile!.updatedAt;
+              }
             }
-          }
-          // Feed concise editing preference back to profile
-          const pref = `简历精修偏好：${instruction.slice(0, 50)}`;
-          const prev = (draft.profile.preferences ?? []).filter((p) => p !== pref);
-          draft.profile.preferences = [...prev, pref].slice(-12);
-        });
+            // Feed concise editing preference back to profile
+            const pref = `简历精修偏好：${instruction.slice(0, 50)}`;
+            const prev = (draft.profile!.preferences ?? []).filter((p) => p !== pref);
+            draft.profile!.preferences = [...prev, pref].slice(-12);
+          },
+          {
+            resolveExtraScope: (current) => {
+              const sourceOfferId = current.generatedResumes.get(resumeId)?.sourceOfferId;
+              return sourceOfferId ? { offerIds: [sourceOfferId] } : null;
+            },
+          },
+        );
 
-        const editedRec = updated.generatedResumes.find((r) => r.id === resumeId);
+        const editedRec = updated.generatedResumes.get(resumeId);
         const linkedOffer = editedRec?.sourceOfferId
-          ? updated.offers.find((o) => o.id === editedRec.sourceOfferId)
+          ? updated.offers.get(editedRec.sourceOfferId)
           : undefined;
         send("done", {
           ...(editedRec
@@ -202,9 +212,9 @@ export async function POST(req: Request) {
                   ...(linkedOffer
                     ? { linkedOffer: projectClientOffer(linkedOffer, { includeBody: true }) }
                     : {}),
-                  preferences: updated.profile.preferences ?? [],
+                  preferences: updated.profile?.preferences ?? [],
                 },
-                updatedAt: updated.profile.updatedAt,
+                updatedAt: updated.profileUpdatedAt,
               }
             : {}),
           markdown: nextMd,

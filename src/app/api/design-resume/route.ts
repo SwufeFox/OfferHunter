@@ -13,7 +13,7 @@ import { acquireRunSlot, buildRunSlotBusyResponse } from "@/lib/security/rate-li
 import { recordBetaTokenUsage, type LlmUsagePayload } from "@/lib/security/beta-budget";
 import { hydrateAvatarHtml } from "@/lib/avatar-placeholder";
 import { buildResumeDocumentHtml, sanitizeResumeCss } from "@/lib/resume-html";
-import { projectClientResume, readStore, resolveWorkspaceBlob, updateStore } from "@/lib/storage/db";
+import { projectClientResume, readStoreKeys, resolveWorkspaceBlob, updateStoreScoped } from "@/lib/storage/db";
 import { patchResponse } from "@/lib/storage/store-http";
 import { recordTelemetryEvent } from "@/lib/telemetry/events";
 import { captureWebsite, renderResumeForVisualCheck } from "@/lib/tools/website-capture";
@@ -125,34 +125,44 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: "缺少简历版本 ID。" }, { status: 400 });
   }
 
-  const db = await readStore(wid);
-  const targetResume = db.generatedResumes.find((r) => r.id === resumeId);
+  const loaded = await readStoreKeys(wid, { branches: ["profile"], resumeIds: [resumeId] });
+  const targetResume = loaded.generatedResumes.get(resumeId);
   if (!targetResume) {
     return NextResponse.json({ error: "未找到对应的简历版本。" }, { status: 404 });
   }
 
   if (body.action === "reset") {
-    const updated = await updateStore(wid, (draft) => {
-      const rec = draft.generatedResumes.find((r) => r.id === resumeId);
-      if (!rec) return;
-      rec.customCss = undefined;
-      rec.visualBrief = undefined;
-      rec.designNote = undefined;
-      rec.html = buildResumeDocumentHtml(rec.markdown, {
-        title: `${rec.targetRole} - 定制简历`,
-        avatarUrl: draft.profile.avatarUrl,
-      });
-      if (rec.sourceOfferId) {
-        const linkedOffer = draft.offers.find((o) => o.id === rec.sourceOfferId);
-        if (linkedOffer) {
-          linkedOffer.tailoredResume.html = rec.html;
-          linkedOffer.updatedAt = Date.now();
+    const updated = await updateStoreScoped(
+      wid,
+      { branches: ["profile"], resumeIds: [resumeId] },
+      (draft) => {
+        const rec = draft.generatedResumes.get(resumeId);
+        if (!rec) return;
+        rec.customCss = undefined;
+        rec.visualBrief = undefined;
+        rec.designNote = undefined;
+        rec.html = buildResumeDocumentHtml(rec.markdown, {
+          title: `${rec.targetRole} - 定制简历`,
+          avatarUrl: draft.profile?.avatarUrl,
+        });
+        if (rec.sourceOfferId) {
+          const linkedOffer = draft.offers.get(rec.sourceOfferId);
+          if (linkedOffer) {
+            linkedOffer.tailoredResume.html = rec.html;
+            linkedOffer.updatedAt = Date.now();
+          }
         }
-      }
-    });
-    const resetRec = updated.generatedResumes.find((r) => r.id === resumeId);
+      },
+      {
+        resolveExtraScope: (current) => {
+          const sourceOfferId = current.generatedResumes.get(resumeId)?.sourceOfferId;
+          return sourceOfferId ? { offerIds: [sourceOfferId] } : null;
+        },
+      },
+    );
+    const resetRec = updated.generatedResumes.get(resumeId);
     const linkedOffer = resetRec?.sourceOfferId
-      ? updated.offers.find((o) => o.id === resetRec.sourceOfferId)
+      ? updated.offers.get(resetRec.sourceOfferId)
       : undefined;
     if (!resetRec) {
       return NextResponse.json({ error: "未找到对应的简历版本。" }, { status: 404 });
@@ -169,7 +179,7 @@ export async function POST(req: Request) {
             }
           : {}),
       },
-      updated.profile.updatedAt,
+      updated.profileUpdatedAt,
       access.workspaceCookie,
       { css: "", designNote: "" },
     );
@@ -332,7 +342,7 @@ export async function POST(req: Request) {
         // inspect DOM layout + screenshot with Vision model, and auto-fix any broken layout.
         if (isWebsiteCaptureSupported() && !routeAbort.signal.aborted) {
           send("trace", { stage: "正在渲染 A4 成品并视觉质检…" });
-          const resolvedAvatarUrl = await resolveWorkspaceBlob(wid, db.profile.avatarUrl);
+          const resolvedAvatarUrl = await resolveWorkspaceBlob(wid, loaded.profile?.avatarUrl);
           const candidateHtml = hydrateAvatarHtml(
             buildResumeDocumentHtml(targetResume.markdown, {
               title: `${targetResume.targetRole} - 定制简历`,
@@ -417,32 +427,42 @@ export async function POST(req: Request) {
 
         if (routeAbort.signal.aborted) return;
 
-        const updated = await updateStore(wid, (draft) => {
-          const rec = draft.generatedResumes.find((r) => r.id === resumeId);
-          if (!rec) return;
-          rec.visualBrief = prompt.slice(0, 200);
-          rec.customCss = cleanCss;
-          rec.designNote = designNote;
-          rec.html = buildResumeDocumentHtml(rec.markdown, {
-            title: `${rec.targetRole} - 定制简历`,
-            avatarUrl: draft.profile.avatarUrl,
-            customCss: cleanCss,
-          });
-          // Bidirectional live sync: push new visual CSS HTML back to linked offer in 投递
-          if (rec.sourceOfferId) {
-            const linkedOffer = draft.offers.find((o) => o.id === rec.sourceOfferId);
-            if (linkedOffer) {
-              linkedOffer.tailoredResume.html = rec.html;
-              linkedOffer.updatedAt = Date.now();
+        const updated = await updateStoreScoped(
+          wid,
+          { branches: ["profile"], resumeIds: [resumeId] },
+          (draft) => {
+            const rec = draft.generatedResumes.get(resumeId);
+            if (!rec) return;
+            rec.visualBrief = prompt.slice(0, 200);
+            rec.customCss = cleanCss;
+            rec.designNote = designNote;
+            rec.html = buildResumeDocumentHtml(rec.markdown, {
+              title: `${rec.targetRole} - 定制简历`,
+              avatarUrl: draft.profile?.avatarUrl,
+              customCss: cleanCss,
+            });
+            // Bidirectional live sync: push new visual CSS HTML back to linked offer in 投递
+            if (rec.sourceOfferId) {
+              const linkedOffer = draft.offers.get(rec.sourceOfferId);
+              if (linkedOffer) {
+                linkedOffer.tailoredResume.html = rec.html;
+                linkedOffer.updatedAt = Date.now();
+              }
             }
-          }
-          // Feed visual style preference back to profile so future agents respect it
-          const prefEntry = `视觉风格偏好：${prompt.slice(0, 60)}`;
-          const existing = (draft.profile.preferences ?? []).filter(
-            (p) => !p.startsWith("视觉风格偏好："),
-          );
-          draft.profile.preferences = [...existing, prefEntry].slice(-12);
-        });
+            // Feed visual style preference back to profile so future agents respect it
+            const prefEntry = `视觉风格偏好：${prompt.slice(0, 60)}`;
+            const existing = (draft.profile!.preferences ?? []).filter(
+              (p) => !p.startsWith("视觉风格偏好："),
+            );
+            draft.profile!.preferences = [...existing, prefEntry].slice(-12);
+          },
+          {
+            resolveExtraScope: (current) => {
+              const sourceOfferId = current.generatedResumes.get(resumeId)?.sourceOfferId;
+              return sourceOfferId ? { offerIds: [sourceOfferId] } : null;
+            },
+          },
+        );
 
         void recordTelemetryEvent({
           workspaceId: wid,
@@ -450,9 +470,9 @@ export async function POST(req: Request) {
           meta: { hasUrl: Boolean(refUrl), captured: Boolean(captured) },
         });
 
-        const designedRec = updated.generatedResumes.find((r) => r.id === resumeId);
+        const designedRec = updated.generatedResumes.get(resumeId);
         const linkedOffer = designedRec?.sourceOfferId
-          ? updated.offers.find((o) => o.id === designedRec.sourceOfferId)
+          ? updated.offers.get(designedRec.sourceOfferId)
           : undefined;
         send("result", {
           ...(designedRec
@@ -467,9 +487,9 @@ export async function POST(req: Request) {
                         linkedOfferUpdatedAt: linkedOffer.updatedAt,
                       }
                     : {}),
-                  preferences: updated.profile.preferences ?? [],
+                  preferences: updated.profile?.preferences ?? [],
                 },
-                updatedAt: updated.profile.updatedAt,
+                updatedAt: updated.profileUpdatedAt,
               }
             : {}),
           css: cleanCss,
