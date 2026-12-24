@@ -1,3 +1,4 @@
+import { combineAbortSignal } from "@/lib/abort-signal";
 import {
   SafeUrlError,
   safeFetch,
@@ -2676,15 +2677,109 @@ async function fetchGreenhouseOffers(
   return groups.flat().slice(0, Math.max(limit * 2, 12));
 }
 
-// Job feeds omit employer URLs. Only accept links attributed to the hiring
-// organization itself, never the board's own profile or an inferred domain.
-export async function employerSiteFromPosting(postingUrl: string): Promise<string> {
+export interface ResolveCompanyWebsiteUrlOptions {
+  signal?: AbortSignal;
+}
+
+const SUPPORTED_POSTING_HOST_RE = /^(www\.)?(remotive|arbeitnow)\.com$/;
+const POSTING_EXCLUDED_HOST_RE =
+  /(^|\.)(remotive\.com|arbeitnow\.com|linkedin\.com|facebook\.com|instagram\.com|twitter\.com|x\.com)$/i;
+
+const COMPANY_URL_CACHE_MAX_ENTRIES = 500;
+const COMPANY_URL_POSITIVE_TTL_MS = 15 * 60 * 1000;
+const COMPANY_URL_NEGATIVE_TTL_MS = 60 * 1000;
+
+interface CompanyUrlCacheEntry {
+  value: string;
+  expiresAt: number;
+}
+
+interface InFlightCompanyUrlLookup {
+  promise: Promise<string>;
+  controller: AbortController;
+  waiters: number;
+}
+
+const companyWebsiteUrlCache = new Map<string, CompanyUrlCacheEntry>();
+const inFlightCompanyWebsiteLookups = new Map<string, InFlightCompanyUrlLookup>();
+
+export function clearCompanyWebsiteUrlCache(): void {
+  companyWebsiteUrlCache.clear();
+  inFlightCompanyWebsiteLookups.clear();
+}
+
+function extractAbortSignal(options?: ResolveCompanyWebsiteUrlOptions | AbortSignal): AbortSignal | undefined {
+  if (!options) return undefined;
+  return options instanceof AbortSignal ? options : options.signal;
+}
+
+function linkAbortSignal(parent: AbortSignal | undefined, child: AbortController): () => void {
+  if (!parent) return () => {};
+  const onAbort = () => {
+    if (!child.signal.aborted) {
+      child.abort(parent.reason ?? new DOMException("Aborted", "AbortError"));
+    }
+  };
+  if (parent.aborted) {
+    onAbort();
+    return () => {};
+  }
+  parent.addEventListener("abort", onAbort, { once: true });
+  return () => {
+    parent.removeEventListener("abort", onAbort);
+  };
+}
+
+function normalizeSupportedPostingUrl(postingUrl?: string): string {
   if (!postingUrl || !URL.canParse(postingUrl)) return "";
   const posting = new URL(postingUrl);
-  if (posting.protocol !== "https:" || !/^(www\.)?(remotive|arbeitnow)\.com$/.test(posting.hostname))
+  if (posting.protocol !== "https:" || !SUPPORTED_POSTING_HOST_RE.test(posting.hostname)) {
     return "";
+  }
+  return `${posting.origin}${posting.pathname}${posting.search}`;
+}
+
+function getCachedCompanyWebsiteUrl(key: string): string | undefined {
+  const entry = companyWebsiteUrlCache.get(key);
+  if (!entry) return undefined;
+  if (Date.now() >= entry.expiresAt) {
+    companyWebsiteUrlCache.delete(key);
+    return undefined;
+  }
+  // Refresh LRU recency
+  companyWebsiteUrlCache.delete(key);
+  companyWebsiteUrlCache.set(key, entry);
+  return entry.value;
+}
+
+function setCachedCompanyWebsiteUrl(key: string, value: string): void {
+  const ttlMs = value ? COMPANY_URL_POSITIVE_TTL_MS : COMPANY_URL_NEGATIVE_TTL_MS;
+  if (companyWebsiteUrlCache.has(key)) {
+    companyWebsiteUrlCache.delete(key);
+  }
+  companyWebsiteUrlCache.set(key, {
+    value,
+    expiresAt: Date.now() + ttlMs,
+  });
+  while (companyWebsiteUrlCache.size > COMPANY_URL_CACHE_MAX_ENTRIES) {
+    const oldestKey = companyWebsiteUrlCache.keys().next().value;
+    if (oldestKey === undefined) break;
+    companyWebsiteUrlCache.delete(oldestKey);
+  }
+}
+
+// Job feeds omit employer URLs. Only accept links attributed to the hiring
+// organization itself, never the board's own profile or an inferred domain.
+export async function employerSiteFromPosting(
+  postingUrl: string,
+  options?: ResolveCompanyWebsiteUrlOptions | AbortSignal,
+): Promise<string> {
+  const signal = extractAbortSignal(options);
+  if (signal?.aborted) return "";
+  const normalizedPosting = normalizeSupportedPostingUrl(postingUrl);
+  if (!normalizedPosting) return "";
   try {
-    const res = await safeFetch(posting.href, {
+    const res = await safeFetch(normalizedPosting, {
       allowedProtocols: ["https:"],
       allowNonStandardPorts: false,
       timeoutMs: 5500,
@@ -2692,6 +2787,7 @@ export async function employerSiteFromPosting(postingUrl: string): Promise<strin
       maxBytes: 512_000,
       truncateBody: true,
       headers: { "User-Agent": USER_AGENT },
+      signal,
     });
     if (!res.ok) {
       await res.cancel();
@@ -2719,9 +2815,7 @@ export async function employerSiteFromPosting(postingUrl: string): Promise<strin
               site.username ||
               site.password ||
               site.port ||
-              /(^|\.)(remotive\.com|arbeitnow\.com|linkedin\.com|facebook\.com|instagram\.com|twitter\.com|x\.com)$/i.test(
-                site.hostname,
-              )
+              POSTING_EXCLUDED_HOST_RE.test(site.hostname)
             )
               continue;
             return site.href;
@@ -2738,56 +2832,53 @@ export async function employerSiteFromPosting(postingUrl: string): Promise<strin
 const AGGREGATOR_HOST_RE =
   /(^|\.)(remotive\.com|arbeitnow\.com|linkedin\.com|facebook\.com|instagram\.com|twitter\.com|x\.com|glassdoor\.com|indeed\.com|crunchbase\.com|wikipedia\.org|github\.com|greenhouse\.io|lever\.co|ashbyhq\.com|workable\.com|bamboohr\.com|wellfound\.com)$/i;
 
-/**
- * Resolves a company's real official homepage URL when a job feed omits companyUrl.
- * Order: posting JSON-LD -> Clearbit company domain autocomplete -> verified brand .com/.ai/.io probe.
- */
-export async function resolveCompanyWebsiteUrl(
-  companyName: string,
-  postingUrl?: string,
-): Promise<string> {
-  if (postingUrl) {
-    const fromPosting = await employerSiteFromPosting(postingUrl);
-    if (fromPosting) return fromPosting;
-  }
-
-  const cleanName = companyName
-    .replace(/\b(inc|llc|ltd|corp|co|gmbh|sas|bv|plc|technologies|technology|labs|ai)\b\.?/gi, " ")
-    .replace(/[（(][^）)]*[）)]/g, " ")
-    .replace(/\s+/g, " ")
-    .trim();
-  if (!cleanName || cleanName.length < 2) return "";
-
-  // 1. Clearbit company autocomplete (fast, accurate official domain lookup)
+async function resolveFromClearbit(cleanName: string, signal: AbortSignal): Promise<string> {
+  if (signal.aborted) return "";
   try {
     const res = await fetch(
       `https://autocomplete.clearbit.com/v1/companies/suggest?query=${encodeURIComponent(cleanName)}`,
-      { signal: AbortSignal.timeout(3000), headers: { "User-Agent": USER_AGENT } },
+      { signal: combineAbortSignal(3000, signal), headers: { "User-Agent": USER_AGENT } },
     );
-    if (res.ok) {
-      const suggestions = (await res.json()) as Array<{ name?: string; domain?: string }>;
-      const targetNorm = cleanName.toLowerCase().replace(/[^a-z0-9\u4e00-\u9fa5]/g, "");
-      const matched = suggestions.find((s) => {
+    if (!res.ok) return "";
+    const suggestions = (await res.json()) as Array<{ name?: string; domain?: string }>;
+    if (!Array.isArray(suggestions)) return "";
+    const targetNorm = cleanName.toLowerCase().replace(/[^a-z0-9\u4e00-\u9fa5]/g, "");
+    const matched =
+      suggestions.find((s) => {
         if (!s.domain || AGGREGATOR_HOST_RE.test(s.domain)) return false;
         const sNorm = (s.name ?? "").toLowerCase().replace(/[^a-z0-9\u4e00-\u9fa5]/g, "");
         return sNorm === targetNorm || sNorm.startsWith(targetNorm) || targetNorm.startsWith(sNorm);
       }) ?? suggestions.find((s) => s.domain && !AGGREGATOR_HOST_RE.test(s.domain));
 
-      if (matched?.domain) {
-        return `https://${matched.domain.replace(/^https?:\/\//i, "").replace(/\/+$/, "")}/`;
-      }
+    if (matched?.domain) {
+      return `https://${matched.domain.replace(/^https?:\/\//i, "").replace(/\/+$/, "")}/`;
     }
   } catch {
     // continue to fallback
   }
+  return "";
+}
 
-  // 2. Direct verified domain probe for concise ASCII brand names (e.g. Qonto -> https://qonto.com/)
-  const slug = cleanName.toLowerCase().replace(/[^a-z0-9]/g, "");
-  if (slug.length >= 3 && slug.length <= 24) {
-    const tlds = ["com", "ai", "io"] as const;
-    const probeResults = await Promise.allSettled(
-      tlds.map(async (tld): Promise<string> => {
-        const candidate = `https://${slug}.${tld}/`;
+async function resolveFromTldProbes(slug: string, signal: AbortSignal): Promise<string> {
+  if (signal.aborted) return "";
+  const tlds = ["com", "ai", "io"] as const;
+  const controllers = tlds.map(() => new AbortController());
+  const cleanups = controllers.map((c) => linkAbortSignal(signal, c));
+
+  const abortLowerTlds = (fromIndex: number) => {
+    for (let i = fromIndex; i < controllers.length; i++) {
+      if (!controllers[i].signal.aborted) {
+        controllers[i].abort(new DOMException("Superseded by higher-priority TLD", "AbortError"));
+      }
+    }
+  };
+
+  const probePromises = tlds.map((tld, idx): Promise<string> => {
+    const candidate = `https://${slug}.${tld}/`;
+    const probeController = controllers[idx];
+    return (async (): Promise<string> => {
+      if (probeController.signal.aborted) return "";
+      try {
         const probe = await safeFetch(candidate, {
           method: "HEAD",
           allowedProtocols: ["https:"],
@@ -2795,24 +2886,231 @@ export async function resolveCompanyWebsiteUrl(
           timeoutMs: 2500,
           maxRedirects: 3,
           headers: { "User-Agent": USER_AGENT },
+          signal: probeController.signal,
         });
         if (probe.ok || (probe.status >= 300 && probe.status < 400)) {
-          const finalUrl = probe.url && URL.canParse(probe.url) ? new URL(probe.url) : new URL(candidate);
+          const finalUrl =
+            probe.url && URL.canParse(probe.url) ? new URL(probe.url) : new URL(candidate);
           if (finalUrl.protocol === "https:" && !AGGREGATOR_HOST_RE.test(finalUrl.hostname)) {
             return `${finalUrl.origin}/`;
           }
         }
-        return "";
-      }),
-    );
-    for (const result of probeResults) {
-      if (result.status === "fulfilled" && result.value) {
-        return result.value;
+      } catch {
+        // ignore failed or aborted probe
+      }
+      return "";
+    })().then((url) => {
+      if (url) {
+        abortLowerTlds(idx + 1);
+      }
+      return url;
+    });
+  });
+
+  try {
+    for (const p of probePromises) {
+      const value = await p;
+      if (value) return value;
+    }
+    return "";
+  } finally {
+    for (const cleanup of cleanups) cleanup();
+  }
+}
+
+async function executeParallelCompanyWebsiteResolution(
+  normalizedPostingUrl: string,
+  cleanName: string,
+  slug: string,
+  sharedSignal: AbortSignal,
+): Promise<string> {
+  if (sharedSignal.aborted) return "";
+
+  const stage1Controller = new AbortController();
+  const stage2Controller = new AbortController();
+  const stage3Controller = new AbortController();
+
+  const cleanups = [
+    linkAbortSignal(sharedSignal, stage1Controller),
+    linkAbortSignal(sharedSignal, stage2Controller),
+    linkAbortSignal(sharedSignal, stage3Controller),
+  ];
+
+  const abortControllerSafely = (controller: AbortController, reason: string) => {
+    if (!controller.signal.aborted) {
+      controller.abort(new DOMException(reason, "AbortError"));
+    }
+  };
+
+  const hasPostingStage = Boolean(normalizedPostingUrl);
+  const hasClearbitStage = cleanName.length >= 2;
+  const hasTldStage = hasClearbitStage && slug.length >= 3 && slug.length <= 24;
+
+  // Launch all eligible stages concurrently before awaiting any of them
+  const stage1Promise = hasPostingStage
+    ? employerSiteFromPosting(normalizedPostingUrl, { signal: stage1Controller.signal })
+        .catch(() => "")
+        .then((url) => {
+          if (url) {
+            abortControllerSafely(stage2Controller, "Superseded by posting URL");
+            abortControllerSafely(stage3Controller, "Superseded by posting URL");
+          }
+          return url;
+        })
+    : null;
+
+  const stage2Promise = hasClearbitStage
+    ? resolveFromClearbit(cleanName, stage2Controller.signal)
+        .catch(() => "")
+        .then((url) => {
+          if (url) {
+            abortControllerSafely(stage3Controller, "Superseded by Clearbit URL");
+          }
+          return url;
+        })
+    : null;
+
+  const stage3Promise = hasTldStage
+    ? resolveFromTldProbes(slug, stage3Controller.signal).catch(() => "")
+    : null;
+
+  try {
+    if (stage1Promise) {
+      const fromPosting = await stage1Promise;
+      if (fromPosting) return fromPosting;
+    }
+    if (stage2Promise) {
+      const fromClearbit = await stage2Promise;
+      if (fromClearbit) return fromClearbit;
+    }
+    if (stage3Promise) {
+      const fromProbe = await stage3Promise;
+      if (fromProbe) return fromProbe;
+    }
+    return "";
+  } finally {
+    for (const cleanup of cleanups) cleanup();
+  }
+}
+
+function awaitLookupWithSignal(
+  cacheKey: string,
+  entry: InFlightCompanyUrlLookup,
+  signal?: AbortSignal,
+): Promise<string> {
+  entry.waiters += 1;
+  if (!signal) {
+    return entry.promise;
+  }
+  if (signal.aborted) {
+    entry.waiters -= 1;
+    if (entry.waiters <= 0) {
+      if (inFlightCompanyWebsiteLookups.get(cacheKey) === entry) {
+        inFlightCompanyWebsiteLookups.delete(cacheKey);
+      }
+      if (!entry.controller.signal.aborted) {
+        entry.controller.abort(signal.reason ?? new DOMException("Aborted", "AbortError"));
       }
     }
+    return Promise.resolve("");
   }
 
-  return "";
+  return new Promise<string>((resolve) => {
+    let settled = false;
+    const onAbort = () => {
+      if (settled) return;
+      settled = true;
+      entry.waiters -= 1;
+      if (entry.waiters <= 0) {
+        if (inFlightCompanyWebsiteLookups.get(cacheKey) === entry) {
+          inFlightCompanyWebsiteLookups.delete(cacheKey);
+        }
+        if (!entry.controller.signal.aborted) {
+          entry.controller.abort(signal.reason ?? new DOMException("Aborted", "AbortError"));
+        }
+      }
+      resolve("");
+    };
+
+    signal.addEventListener("abort", onAbort, { once: true });
+
+    entry.promise.then(
+      (result) => {
+        if (settled) return;
+        settled = true;
+        signal.removeEventListener("abort", onAbort);
+        resolve(result);
+      },
+      () => {
+        if (settled) return;
+        settled = true;
+        signal.removeEventListener("abort", onAbort);
+        resolve("");
+      },
+    );
+  });
+}
+
+/**
+ * Resolves a company's real official homepage URL when a job feed omits companyUrl.
+ * Launches eligible stages in parallel with strict precedence:
+ * posting JSON-LD > Clearbit company domain autocomplete > verified brand .com/.ai/.io probe.
+ */
+export async function resolveCompanyWebsiteUrl(
+  companyName: string,
+  postingUrl?: string,
+  options?: ResolveCompanyWebsiteUrlOptions | AbortSignal,
+): Promise<string> {
+  const signal = extractAbortSignal(options);
+  if (signal?.aborted) return "";
+
+  const normalizedPostingUrl = normalizeSupportedPostingUrl(postingUrl);
+  const cleanName = (companyName ?? "")
+    .replace(/\b(inc|llc|ltd|corp|co|gmbh|sas|bv|plc|technologies|technology|labs|ai)\b\.?/gi, " ")
+    .replace(/[（(][^）)]*[）)]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+
+  const hasPostingStage = Boolean(normalizedPostingUrl);
+  const hasClearbitStage = cleanName.length >= 2;
+  if (!hasPostingStage && !hasClearbitStage) return "";
+
+  const cacheKey = `${hasClearbitStage ? cleanName.toLowerCase() : ""}|${normalizedPostingUrl}`;
+  const cached = getCachedCompanyWebsiteUrl(cacheKey);
+  if (cached !== undefined) return cached;
+
+  let inFlight = inFlightCompanyWebsiteLookups.get(cacheKey);
+  if (!inFlight) {
+    const slug = hasClearbitStage ? cleanName.toLowerCase().replace(/[^a-z0-9]/g, "") : "";
+    const controller = new AbortController();
+    const entry: InFlightCompanyUrlLookup = {
+      controller,
+      waiters: 0,
+      promise: Promise.resolve(""),
+    };
+    entry.promise = executeParallelCompanyWebsiteResolution(
+      normalizedPostingUrl,
+      cleanName,
+      slug,
+      controller.signal,
+    )
+      .catch(() => "")
+      .then((result) => {
+        if (!controller.signal.aborted) {
+          setCachedCompanyWebsiteUrl(cacheKey, result);
+        }
+        return result;
+      })
+      .finally(() => {
+        if (inFlightCompanyWebsiteLookups.get(cacheKey) === entry) {
+          inFlightCompanyWebsiteLookups.delete(cacheKey);
+        }
+      });
+    inFlightCompanyWebsiteLookups.set(cacheKey, entry);
+    inFlight = entry;
+  }
+
+  return awaitLookupWithSignal(cacheKey, inFlight, signal);
 }
 
 async function fetchV2exJobOffers(filterTerms: string[], limit: number): Promise<RawWebOffer[]> {

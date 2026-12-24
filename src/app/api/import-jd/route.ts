@@ -218,7 +218,9 @@ export async function POST(req: Request) {
   // Speculatively resolve company website and chain visual inspection concurrently with the primary LLM call
   const speculativeCompanyUrlPromise =
     companyHint || validJdUrl
-      ? resolveCompanyWebsiteUrl(companyHint, validJdUrl || undefined).catch(() => "")
+      ? resolveCompanyWebsiteUrl(companyHint, validJdUrl || undefined, {
+          signal: speculativeAbort.signal,
+        }).catch(() => "")
       : null;
   const speculativeVisualPromise = speculativeCompanyUrlPromise
     ? speculativeCompanyUrlPromise
@@ -298,24 +300,31 @@ export async function POST(req: Request) {
   const role = (parsed.role || body.roleHint || db.profile.targetRoles[0] || "目标岗位").trim();
 
   // Auto-resolve company homepage & reuse speculative visual inspection when URLs match; abort & run bounded fallback otherwise
-  const speculativeUrl = speculativeCompanyUrlPromise ? await speculativeCompanyUrlPromise : "";
   let candidateCompanyUrl = parsed.companyUrl && URL.canParse(parsed.companyUrl) ? parsed.companyUrl : "";
+  const hintMatches =
+    Boolean(companyHint) && normalizeCompanyName(company) === normalizeCompanyName(companyHint);
+  if (!candidateCompanyUrl && speculativeCompanyUrlPromise && companyHint && !hintMatches) {
+    speculativeAbort.abort();
+  }
+  const speculativeUrl = speculativeCompanyUrlPromise ? await speculativeCompanyUrlPromise : "";
   if (!candidateCompanyUrl) {
     if (speculativeCompanyUrlPromise) {
-      const hintMatches =
-        Boolean(companyHint) && normalizeCompanyName(company) === normalizeCompanyName(companyHint);
       if (hintMatches) {
         candidateCompanyUrl = speculativeUrl;
       } else if (!companyHint && speculativeUrl) {
         candidateCompanyUrl = speculativeUrl;
       } else {
+        speculativeAbort.abort();
         candidateCompanyUrl = await resolveCompanyWebsiteUrl(
           company,
           companyHint ? validJdUrl || undefined : undefined,
+          { signal: req.signal },
         ).catch(() => "");
       }
     } else {
-      candidateCompanyUrl = await resolveCompanyWebsiteUrl(company, validJdUrl || undefined).catch(() => "");
+      candidateCompanyUrl = await resolveCompanyWebsiteUrl(company, validJdUrl || undefined, {
+        signal: req.signal,
+      }).catch(() => "");
     }
   }
 

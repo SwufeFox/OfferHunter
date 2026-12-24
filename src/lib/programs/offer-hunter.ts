@@ -71,7 +71,7 @@ export function createOfferHuntTools(
   async function inspect(offer: RawWebOffer, signal?: AbortSignal) {
     signal?.throwIfAborted();
     if (!offer.companyUrl) {
-      offer.companyUrl = await resolveCompanyWebsiteUrl(offer.company, offer.sourceUrl);
+      offer.companyUrl = await resolveCompanyWebsiteUrl(offer.company, offer.sourceUrl, { signal });
     }
     signal?.throwIfAborted();
     const url = offer.companyUrl;
