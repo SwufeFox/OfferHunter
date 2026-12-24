@@ -160,6 +160,8 @@ type RoleDomainKey =
   | "mobile"
   | "general";
 
+export type CompiledTermMatcher = RegExp | string;
+
 interface ExpandedSearchPlan {
   originalQuery: string;
   isNonEnglish: boolean;
@@ -167,6 +169,7 @@ interface ExpandedSearchPlan {
   domainKey: RoleDomainKey;
   englishQueries: string[];
   filterTerms: string[];
+  filterMatchers: CompiledTermMatcher[];
 }
 
 interface CuratedCompanySeed {
@@ -665,6 +668,7 @@ function expandSearchQuery(rawQuery: string): ExpandedSearchPlan {
         domainKey: rule.domainKey,
         englishQueries,
         filterTerms,
+        filterMatchers: compileTermMatchers(filterTerms),
       };
     }
   }
@@ -675,19 +679,21 @@ function expandSearchQuery(rawQuery: string): ExpandedSearchPlan {
       : isNonEnglish
         ? "software product operations"
         : originalQuery;
+  const fallbackFilterTerms =
+    asciiTokens.length > 0
+      ? asciiTokens
+      : fallbackEnglish
+          .toLowerCase()
+          .split(/[\s,/]+/)
+          .filter((t) => t.length >= 2);
   return {
     originalQuery,
     isNonEnglish,
     isInternship,
     domainKey: "general",
     englishQueries: [fallbackEnglish],
-    filterTerms:
-      asciiTokens.length > 0
-        ? asciiTokens
-        : fallbackEnglish
-            .toLowerCase()
-            .split(/[\s,/]+/)
-            .filter((t) => t.length >= 2),
+    filterTerms: fallbackFilterTerms,
+    filterMatchers: compileTermMatchers(fallbackFilterTerms),
   };
 }
 
@@ -2163,16 +2169,29 @@ function plainText(html: string, maxLength = 600): string {
   return text.slice(0, maxLength);
 }
 
-function countTermHits(text: string, terms: string[]): number {
-  const hay = text.toLowerCase();
-  let hits = 0;
+export function compileTermMatchers(terms: readonly string[]): CompiledTermMatcher[] {
+  const matchers: CompiledTermMatcher[] = [];
   for (const raw of terms) {
     const term = raw.trim().toLowerCase();
     if (!term) continue;
     if (/^[a-z0-9+#.]+$/.test(term)) {
       const escaped = term.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-      if (new RegExp(`(^|[^a-z0-9])${escaped}($|[^a-z0-9])`).test(hay)) hits++;
-    } else if (hay.includes(term)) {
+      matchers.push(new RegExp(`(^|[^a-z0-9])${escaped}($|[^a-z0-9])`));
+    } else {
+      matchers.push(term);
+    }
+  }
+  return matchers;
+}
+
+export function countTermHits(text: string, matchers: readonly CompiledTermMatcher[]): number {
+  const hay = text.toLowerCase();
+  let hits = 0;
+  for (let i = 0; i < matchers.length; i++) {
+    const matcher = matchers[i]!;
+    if (typeof matcher === "string") {
+      if (hay.includes(matcher)) hits++;
+    } else if (matcher.test(hay)) {
       hits++;
     }
   }
@@ -2181,10 +2200,14 @@ function countTermHits(text: string, terms: string[]): number {
 
 // Require a title hit, or at least two distinct tag/category hits. This removes
 // jobs that only share one generic word with the query.
-function scoreOfferText(title: string, tagText: string, filterTerms: string[]): number {
-  if (filterTerms.length === 0) return 1;
-  const titleHits = countTermHits(title, filterTerms);
-  const tagHits = countTermHits(tagText, filterTerms);
+export function scoreOfferText(
+  title: string,
+  tagText: string,
+  matchers: readonly CompiledTermMatcher[],
+): number {
+  if (matchers.length === 0) return 1;
+  const titleHits = countTermHits(title, matchers);
+  const tagHits = tagText.trim() ? countTermHits(tagText, matchers) : 0;
   if (titleHits === 0 && tagHits < 2) return 0;
   return titleHits * 2 + tagHits;
 }
@@ -2196,7 +2219,7 @@ function asStringList(value: unknown): string[] {
 
 async function fetchRemotiveOffers(
   searchTerm: string,
-  filterTerms: string[],
+  filterMatchers: readonly CompiledTermMatcher[],
   limit: number,
   timeoutMs = 4500,
 ): Promise<RawWebOffer[]> {
@@ -2218,7 +2241,7 @@ async function fetchRemotiveOffers(
     const scored = (json.jobs ?? [])
       .map((job) => ({
         job,
-        relevance: scoreOfferText(job.title, (job.tags ?? []).join(" "), filterTerms),
+        relevance: scoreOfferText(job.title, (job.tags ?? []).join(" "), filterMatchers),
       }))
       .filter((entry) => entry.relevance > 0)
       .sort((a, b) => b.relevance - a.relevance);
@@ -2241,7 +2264,7 @@ async function fetchRemotiveOffers(
 }
 
 async function fetchArbeitnowOffers(
-  filterTerms: string[],
+  filterMatchers: readonly CompiledTermMatcher[],
   limit: number,
   timeoutMs = 4500,
 ): Promise<RawWebOffer[]> {
@@ -2261,7 +2284,7 @@ async function fetchArbeitnowOffers(
     const scored = (json.data ?? [])
       .map((item) => ({
         item,
-        relevance: scoreOfferText(item.title, (item.tags ?? []).join(" "), filterTerms),
+        relevance: scoreOfferText(item.title, (item.tags ?? []).join(" "), filterMatchers),
       }))
       .filter((x) => x.relevance > 0)
       .sort((a, b) => b.relevance - a.relevance);
@@ -2283,7 +2306,7 @@ async function fetchArbeitnowOffers(
 }
 
 async function fetchRemoteOkOffers(
-  filterTerms: string[],
+  filterMatchers: readonly CompiledTermMatcher[],
   limit: number,
   timeoutMs = 5000,
 ): Promise<RawWebOffer[]> {
@@ -2306,7 +2329,7 @@ async function fetchRemoteOkOffers(
       .filter((job) => job?.company && job?.position && (job.url || job.apply_url))
       .map((job) => ({
         job,
-        relevance: scoreOfferText(job.position!, (job.tags ?? []).join(" "), filterTerms),
+        relevance: scoreOfferText(job.position!, (job.tags ?? []).join(" "), filterMatchers),
       }))
       .filter((x) => x.relevance > 0)
       .sort((a, b) => b.relevance - a.relevance || (b.job.epoch ?? 0) - (a.job.epoch ?? 0));
@@ -2335,7 +2358,7 @@ async function fetchRemoteOkOffers(
 }
 
 async function fetchJobicyOffers(
-  filterTerms: string[],
+  filterMatchers: readonly CompiledTermMatcher[],
   limit: number,
   timeoutMs = 5000,
 ): Promise<RawWebOffer[]> {
@@ -2361,7 +2384,7 @@ async function fetchJobicyOffers(
         relevance: scoreOfferText(
           job.jobTitle!,
           [...asStringList(job.jobIndustry), ...asStringList(job.jobType)].join(" "),
-          filterTerms,
+          filterMatchers,
         ),
       }))
       .filter((x) => x.relevance > 0)
@@ -2384,7 +2407,7 @@ async function fetchJobicyOffers(
 }
 
 async function fetchHimalayasOffers(
-  filterTerms: string[],
+  filterMatchers: readonly CompiledTermMatcher[],
   limit: number,
   timeoutMs = 5000,
 ): Promise<RawWebOffer[]> {
@@ -2412,7 +2435,7 @@ async function fetchHimalayasOffers(
         relevance: scoreOfferText(
           job.title!,
           [...(job.categories ?? []), ...(job.parentCategories ?? [])].join(" "),
-          filterTerms,
+          filterMatchers,
         ),
       }))
       .filter((x) => x.relevance > 0)
@@ -2434,49 +2457,70 @@ async function fetchHimalayasOffers(
   }
 }
 
+export type WwrRssTagName =
+  | "title"
+  | "skills"
+  | "category"
+  | "region"
+  | "link"
+  | "guid"
+  | "description";
+
+export const WWR_RSS_TAG_PATTERNS: Readonly<Record<WwrRssTagName, RegExp>> = {
+  title: /<title>([\s\S]*?)<\/title>/,
+  skills: /<skills>([\s\S]*?)<\/skills>/,
+  category: /<category>([\s\S]*?)<\/category>/,
+  region: /<region>([\s\S]*?)<\/region>/,
+  link: /<link>([\s\S]*?)<\/link>/,
+  guid: /<guid>([\s\S]*?)<\/guid>/,
+  description: /<description>([\s\S]*?)<\/description>/,
+};
+
+export function extractWwrRssTag(item: string, name: WwrRssTagName): string {
+  return decodeEntities(item.match(WWR_RSS_TAG_PATTERNS[name])?.[1] ?? "").trim();
+}
+
 async function fetchWwrOffers(
-  filterTerms: string[],
+  filterMatchers: readonly CompiledTermMatcher[],
   limit: number,
   timeoutMs = 5000,
 ): Promise<RawWebOffer[]> {
   const res = await fetchTextWithTimeout("https://weworkremotely.com/remote-jobs.rss", timeoutMs);
   if (!res.ok) return [];
-  const tag = (item: string, name: string) =>
-    decodeEntities(item.match(new RegExp(`<${name}>([\\s\\S]*?)<\\/${name}>`))?.[1] ?? "").trim();
   const scored: Array<{
     item: string;
     relevance: number;
     title: string;
     company: string;
     role: string;
+    skills: string;
+    category: string;
   }> = [];
   for (const match of res.text.matchAll(/<item>([\s\S]*?)<\/item>/gi)) {
     const item = match[1]!;
-    const title = tag(item, "title");
+    const title = extractWwrRssTag(item, "title");
     const splitAt = title.indexOf(":");
     if (splitAt <= 0) continue;
     const company = title.slice(0, splitAt).trim();
     const role = title.slice(splitAt + 1).trim();
     if (!company || !role) continue;
-    const relevance = scoreOfferText(
-      role,
-      `${tag(item, "skills")} ${tag(item, "category")}`,
-      filterTerms,
-    );
-    if (relevance > 0) scored.push({ item, relevance, title, company, role });
+    const skills = extractWwrRssTag(item, "skills");
+    const category = extractWwrRssTag(item, "category");
+    const relevance = scoreOfferText(role, `${skills} ${category}`, filterMatchers);
+    if (relevance > 0) scored.push({ item, relevance, title, company, role, skills, category });
   }
   scored.sort((a, b) => b.relevance - a.relevance);
-  return scored.slice(0, limit).map(({ item, company, role, relevance }) => ({
+  return scored.slice(0, limit).map(({ item, company, role, relevance, skills, category }) => ({
     company,
     role,
-    location: tag(item, "region") || "Remote",
+    location: extractWwrRssTag(item, "region") || "Remote",
     relevance,
     sourceKind: "posting",
     source: "We Work Remotely RSS",
-    sourceUrl: tag(item, "link") || tag(item, "guid"),
+    sourceUrl: extractWwrRssTag(item, "link") || extractWwrRssTag(item, "guid"),
     companyUrl: "",
-    snippet: plainText(tag(item, "description")),
-    tags: [tag(item, "category"), tag(item, "skills")].filter(Boolean).slice(0, 6),
+    snippet: plainText(extractWwrRssTag(item, "description")),
+    tags: [category, skills].filter(Boolean).slice(0, 6),
   }));
 }
 
@@ -2571,13 +2615,13 @@ const GREENHOUSE_BOARDS: Array<{
 ];
 
 async function fetchGreenhouseOffers(
-  filterTerms: string[],
+  filterMatchers: readonly CompiledTermMatcher[],
   limit: number,
   scale: CompanyScale,
   timeoutMs = 4500,
   maxBoards = 4,
 ): Promise<RawWebOffer[]> {
-  if (scale === "startup" || filterTerms.length === 0) return [];
+  if (scale === "startup" || filterMatchers.length === 0) return [];
   const perBoard = Math.max(2, Math.ceil(limit / 2));
   const offset = Math.floor(Date.now() / (5 * 60 * 1000)) % GREENHOUSE_BOARDS.length;
   const selectedBoards = Array.from(
@@ -2604,7 +2648,7 @@ async function fetchGreenhouseOffers(
           .filter((job) => job?.title && job?.absolute_url)
           .map((job) => ({
             job,
-            relevance: scoreOfferText(job.title!, "", filterTerms),
+            relevance: scoreOfferText(job.title!, "", filterMatchers),
           }))
           .filter((x) => x.relevance > 0)
           .sort((a, b) => b.relevance - a.relevance)
@@ -3636,25 +3680,25 @@ export async function searchInternetOffers(params: {
         ? fetchEleduckJobOffers(plan.filterTerms, fetchLimit)
         : Promise.resolve([]),
       runGlobalBoards
-        ? fetchRemotiveOffers(plan.englishQueries[0] ?? plan.originalQuery, plan.filterTerms, fetchLimit)
+        ? fetchRemotiveOffers(plan.englishQueries[0] ?? plan.originalQuery, plan.filterMatchers, fetchLimit)
         : Promise.resolve([]),
       runGlobalBoards && !hasDeepSeek
-        ? fetchArbeitnowOffers(plan.filterTerms, fetchLimit)
+        ? fetchArbeitnowOffers(plan.filterMatchers, fetchLimit)
         : Promise.resolve([]),
       runGlobalBoards && !hasDeepSeek
-        ? fetchRemoteOkOffers(plan.filterTerms, fetchLimit)
+        ? fetchRemoteOkOffers(plan.filterMatchers, fetchLimit)
         : Promise.resolve([]),
       runGlobalBoards && !hasDeepSeek && !isChineseQuery
-        ? fetchJobicyOffers(plan.filterTerms, fetchLimit)
+        ? fetchJobicyOffers(plan.filterMatchers, fetchLimit)
         : Promise.resolve([]),
       runGlobalBoards && !hasDeepSeek
-        ? fetchHimalayasOffers(plan.filterTerms, fetchLimit)
+        ? fetchHimalayasOffers(plan.filterMatchers, fetchLimit)
         : Promise.resolve([]),
       runGlobalBoards && !hasDeepSeek && !isChineseQuery
-        ? fetchWwrOffers(plan.filterTerms, fetchLimit)
+        ? fetchWwrOffers(plan.filterMatchers, fetchLimit)
         : Promise.resolve([]),
       greenhouseLimit > 0
-        ? fetchGreenhouseOffers(plan.filterTerms, fetchLimit, scale, 4500, greenhouseLimit)
+        ? fetchGreenhouseOffers(plan.filterMatchers, fetchLimit, scale, 4500, greenhouseLimit)
         : Promise.resolve([]),
       fetchDeepSeekSearchOffers(plan.originalQuery, fetchLimit, scale),
       fetchTavilyOffers(plan.originalQuery, fetchLimit),
@@ -3663,7 +3707,7 @@ export async function searchInternetOffers(params: {
     const remotive =
       !runGlobalBoards || primaryRemotive.length > 0 || !plan.englishQueries[1]
         ? primaryRemotive
-        : await fetchRemotiveOffers(plan.englishQueries[1], plan.filterTerms, fetchLimit, 3500);
+        : await fetchRemotiveOffers(plan.englishQueries[1], plan.filterMatchers, fetchLimit, 3500);
 
     const domesticLive = [
       ...deepseekSearch.filter((o) => /BOSS直聘|字节|腾讯|小红书|nowcoder|shixiseng/i.test(`${o.source} ${o.company} ${o.sourceUrl}`)),
