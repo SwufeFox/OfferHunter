@@ -1,6 +1,16 @@
 "use client";
 
-import { memo, useCallback, useEffect, useId, useMemo, useRef, useState, type RefObject } from "react";
+import {
+  memo,
+  useCallback,
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+  type DragEvent,
+  type RefObject,
+} from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import {
   ArrowDown,
@@ -112,6 +122,10 @@ const STAGE_DISPLAY_ORDER: readonly OfferStage[] = [
   "saved",
 ];
 
+export const ORDERED_STAGE_OPTIONS = STAGE_DISPLAY_ORDER.map(
+  (stageId) => STAGES.find((s) => s.id === stageId)!,
+);
+
 export const HUNT_STOPPED_ANNOUNCEMENT = "已停止岗位搜索";
 
 export function formatHuntCompletionAnnouncement(discoveredCount: number): string {
@@ -149,7 +163,7 @@ function sourceLabel(offer: StoredOfferRecord) {
   return offer.sourceKind === "lead" ? "公司线索" : "待核实";
 }
 
-function extractOfferEmail(offer: StoredOfferRecord): string | null {
+export function extractOfferEmail(offer: StoredOfferRecord): string | null {
   const hay = [
     ...offer.jdHighlights,
     ...(offer.outreach.greetingSteps ?? []),
@@ -205,7 +219,7 @@ interface OfferSearchBarProps {
   onSubmit: (searchQuery: string, companyScale: CompanyScale) => void;
 }
 
-const OfferSearchBar = memo(function OfferSearchBar({
+export const OfferSearchBar = memo(function OfferSearchBar({
   initialQuery,
   hasData,
   running,
@@ -342,6 +356,195 @@ const HuntProgressPanel = memo(function HuntProgressPanel({
   );
 });
 
+export interface OfferCardProps {
+  offer: StoredOfferRecord;
+  active: boolean;
+  isDragging: boolean;
+  isDragOver: boolean;
+  isTailoring: boolean;
+  isFirst: boolean;
+  isLast: boolean;
+  prevOfferId: string | null;
+  nextAfterOfferId: string | null;
+  onRegisterControlRef: (offerId: string, kind: OfferControlKind, el: HTMLElement | null) => void;
+  onSelect: (offerId: string, primaryColor: string) => void;
+  onDragStart: (offerId: string, e: DragEvent<HTMLDivElement>) => void;
+  onDragOver: (offerId: string, stage: OfferStage, e: DragEvent<HTMLDivElement>) => void;
+  onDrop: (offerId: string, stage: OfferStage, e: DragEvent<HTMLDivElement>) => void;
+  onDragEnd: () => void;
+  onStageChange: (offerId: string, currentStage: OfferStage, nextStage: OfferStage) => void;
+  onMoveUp: (offerId: string, stage: OfferStage, prevOfferId: string) => void;
+  onMoveDown: (offerId: string, stage: OfferStage, nextAfterOfferId: string | null) => void;
+}
+
+export const OfferCard = memo(function OfferCard({
+  offer,
+  active,
+  isDragging,
+  isDragOver,
+  isTailoring,
+  isFirst,
+  isLast,
+  prevOfferId,
+  nextAfterOfferId,
+  onRegisterControlRef,
+  onSelect,
+  onDragStart,
+  onDragOver,
+  onDrop,
+  onDragEnd,
+  onStageChange,
+  onMoveUp,
+  onMoveDown,
+}: OfferCardProps) {
+  const cardRef = useCallback(
+    (el: HTMLButtonElement | null) => onRegisterControlRef(offer.id, "card", el),
+    [onRegisterControlRef, offer.id],
+  );
+  const stageRef = useCallback(
+    (el: HTMLSelectElement | null) => onRegisterControlRef(offer.id, "stage", el),
+    [onRegisterControlRef, offer.id],
+  );
+  const upRef = useCallback(
+    (el: HTMLButtonElement | null) => onRegisterControlRef(offer.id, "up", el),
+    [onRegisterControlRef, offer.id],
+  );
+  const downRef = useCallback(
+    (el: HTMLButtonElement | null) => onRegisterControlRef(offer.id, "down", el),
+    [onRegisterControlRef, offer.id],
+  );
+
+  const timeLabel = formatShortTime(offer.updatedAt || offer.savedAt);
+
+  return (
+    <div
+      draggable
+      onDragStart={(e) => onDragStart(offer.id, e)}
+      onDragOver={(e) => onDragOver(offer.id, offer.stage, e)}
+      onDrop={(e) => onDrop(offer.id, offer.stage, e)}
+      onDragEnd={onDragEnd}
+      className={`relative transition-all ${
+        isDragging ? "opacity-45" : "opacity-100"
+      } ${isDragOver ? "pt-1" : ""}`}
+    >
+      {isDragOver && (
+        <div className="mb-1 h-0.5 rounded-full bg-[var(--md-sys-color-primary)]" />
+      )}
+      <div
+        className={`rounded-2xl transition-colors lg:rounded-xl ${
+          active
+            ? "bg-white ring-1 ring-[var(--md-sys-color-outline-variant)]/80 lg:bg-[var(--md-sys-color-primary-container)]/55 lg:ring-[1.5px] lg:ring-[var(--md-sys-color-primary)]"
+            : "bg-white hover:bg-[var(--md-sys-color-surface-container-low)] lg:bg-[var(--md-sys-color-surface-container-lowest)]"
+        }`}
+      >
+        <button
+          ref={cardRef}
+          aria-pressed={active}
+          type="button"
+          onClick={() => onSelect(offer.id, offer.aestheticDna.primaryColor)}
+          className="group relative block w-full overflow-hidden rounded-t-2xl px-3 pt-2.5 pb-2 text-left focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--md-sys-color-primary)] lg:rounded-t-xl"
+        >
+          <md-ripple />
+          <div className="flex items-center justify-between gap-2">
+            <span className="flex min-w-0 items-center gap-2">
+              <GripVertical
+                aria-hidden
+                className="hidden size-3.5 shrink-0 cursor-grab text-[var(--md-sys-color-on-surface-variant)]/35 transition-opacity group-hover:text-[var(--md-sys-color-on-surface-variant)]/80 lg:block"
+              />
+              <span
+                className="h-2.5 w-2.5 shrink-0 rounded-full"
+                style={{ backgroundColor: offer.aestheticDna.primaryColor }}
+              />
+              <span className="truncate text-[14px] font-semibold text-[var(--md-sys-color-on-surface)] lg:text-[13px]">
+                {offer.company}
+              </span>
+            </span>
+            <span className="flex shrink-0 items-center gap-1.5">
+              {offer.packageReady === false && isTailoring ? (
+                <span className="text-[11px] font-medium text-[var(--md-sys-color-primary)]">
+                  生成中…
+                </span>
+              ) : (
+                <span className="text-[11px] tabular-nums text-[var(--md-sys-color-on-surface-variant)]">
+                  {timeLabel}
+                </span>
+              )}
+              <ChevronRight
+                aria-hidden
+                className="size-4 text-[var(--app-color-icon-muted)] lg:hidden"
+              />
+            </span>
+          </div>
+          <div className="mt-1 flex items-center justify-between gap-2 pl-4.5 lg:pl-7">
+            <span className="truncate text-xs text-[var(--md-sys-color-on-surface-variant)] lg:text-[11px]">
+              {offer.role}
+            </span>
+            <span className="shrink-0 text-[11px] text-[var(--md-sys-color-on-surface-variant)]">
+              {offer.location || sourceLabel(offer)}
+            </span>
+          </div>
+        </button>
+        <div
+          className="flex items-center justify-between gap-1.5 border-t border-[var(--md-sys-color-outline-variant)]/40 px-2.5 py-1.5"
+          onClick={(e) => e.stopPropagation()}
+        >
+          <AccessibleSelect
+            ref={stageRef}
+            aria-label={`切换「${offer.company}」所在阶段`}
+            value={offer.stage}
+            onClick={(e) => e.stopPropagation()}
+            onChange={(e) => {
+              e.stopPropagation();
+              const nextStage = e.target.value as OfferStage;
+              if (nextStage === offer.stage) return;
+              onStageChange(offer.id, offer.stage, nextStage);
+            }}
+            className="min-h-6 h-7 min-w-0 flex-1 rounded-lg bg-[var(--md-sys-color-surface-container-low)]/75 px-2 text-[11px] font-medium text-[var(--md-sys-color-on-surface-variant)] transition-colors hover:bg-[var(--md-sys-color-surface-container-low)]"
+          >
+            {ORDERED_STAGE_OPTIONS.map((stageMeta) => (
+              <option key={stageMeta.id} value={stageMeta.id}>
+                {stageMeta.label}
+              </option>
+            ))}
+          </AccessibleSelect>
+          <div className="flex shrink-0 items-center gap-1">
+            <button
+              ref={upRef}
+              type="button"
+              disabled={isFirst}
+              aria-label={`上移「${offer.company}」`}
+              title="上移"
+              onClick={(e) => {
+                e.stopPropagation();
+                if (isFirst || !prevOfferId) return;
+                onMoveUp(offer.id, offer.stage, prevOfferId);
+              }}
+              className="inline-flex h-7 w-7 min-h-6 min-w-6 items-center justify-center rounded-lg border border-[var(--md-sys-color-outline-variant)]/70 bg-[var(--md-sys-color-surface-container-low)]/75 text-[var(--md-sys-color-on-surface-variant)] transition-colors hover:bg-[var(--md-sys-color-surface-container)] hover:text-[var(--md-sys-color-on-surface)] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--md-sys-color-primary)] disabled:cursor-not-allowed disabled:opacity-35"
+            >
+              <ArrowUp aria-hidden className="size-3.5" />
+            </button>
+            <button
+              ref={downRef}
+              type="button"
+              disabled={isLast}
+              aria-label={`下移「${offer.company}」`}
+              title="下移"
+              onClick={(e) => {
+                e.stopPropagation();
+                if (isLast) return;
+                onMoveDown(offer.id, offer.stage, nextAfterOfferId);
+              }}
+              className="inline-flex h-7 w-7 min-h-6 min-w-6 items-center justify-center rounded-lg border border-[var(--md-sys-color-outline-variant)]/70 bg-[var(--md-sys-color-surface-container-low)]/75 text-[var(--md-sys-color-on-surface-variant)] transition-colors hover:bg-[var(--md-sys-color-surface-container)] hover:text-[var(--md-sys-color-on-surface)] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--md-sys-color-primary)] disabled:cursor-not-allowed disabled:opacity-35"
+            >
+              <ArrowDown aria-hidden className="size-3.5" />
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+});
+
 interface OfferHuntWorkspaceProps {
   active?: boolean;
   store: ClientOfferHuntDatabase;
@@ -409,6 +612,9 @@ export const OfferHuntWorkspace = memo(function OfferHuntWorkspace({
   const autoTriggeredRef = useRef(false);
   const streams = useAbortableStreams(resetSignal);
   const iframeRef = useRef<HTMLIFrameElement>(null);
+  const latestOffersRef = useRef(store.offers);
+  latestOffersRef.current = store.offers;
+  const draggingOfferIdRef = useRef<string | null>(null);
   const offerControlRefs = useRef<Map<string, HTMLElement>>(new Map());
   const pendingFocusRef = useRef<{
     offerId: string;
@@ -419,8 +625,8 @@ export const OfferHuntWorkspace = memo(function OfferHuntWorkspace({
   const mobileBackButtonRef = useRef<HTMLButtonElement | null>(null);
   const prevMobileDetailOpenRef = useRef(mobileDetailOpen);
 
-  const registerOfferControlRef = useCallback(
-    (offerId: string, kind: OfferControlKind) => (el: HTMLElement | null) => {
+  const handleRegisterOfferControlRef = useCallback(
+    (offerId: string, kind: OfferControlKind, el: HTMLElement | null) => {
       const key = `${offerId}:${kind}`;
       if (el) {
         offerControlRefs.current.set(key, el);
@@ -519,7 +725,7 @@ export const OfferHuntWorkspace = memo(function OfferHuntWorkspace({
                   data.patch.action === "hunt_results" ? data.patch.upsertedOffers : [];
                 discoveredCount = upsertedOffers.length;
                 const candidateOffers =
-                  upsertedOffers.length > 0 ? upsertedOffers : store.offers;
+                  upsertedOffers.length > 0 ? upsertedOffers : latestOffersRef.current;
                 const nextSessionId =
                   data.searchSessionId ??
                   candidateOffers.find((o) => o.searchSessionId)?.searchSessionId ??
@@ -556,7 +762,7 @@ export const OfferHuntWorkspace = memo(function OfferHuntWorkspace({
         }
       }
     },
-    [hasData, running, onStoreUpdated, streams, store.offers, announcePolite],
+    [hasData, running, onStoreUpdated, streams, announcePolite],
   );
 
   const handleSearchSubmit = useCallback(
@@ -688,13 +894,18 @@ export const OfferHuntWorkspace = memo(function OfferHuntWorkspace({
     for (const offer of offers) {
       buckets[offer.stage].push(offer);
     }
-    return STAGE_DISPLAY_ORDER.map((stageId) => ({
-      stageId,
-      meta: STAGES.find((s) => s.id === stageId)!,
-      offers: sortOffersByOrderAndTime(buckets[stageId]),
+    return ORDERED_STAGE_OPTIONS.map((meta) => ({
+      stageId: meta.id,
+      meta,
+      offers: sortOffersByOrderAndTime(buckets[meta.id]),
     }));
   }, [offers]);
+  const tailoringIdSet = useMemo(() => new Set(tailoringIds), [tailoringIds]);
   const selectedOffer = offers.find((o) => o.id === selectedOfferId) ?? offers[0] ?? null;
+  const selectedOfferEmail = useMemo(
+    () => (selectedOffer ? extractOfferEmail(selectedOffer) : null),
+    [selectedOffer],
+  );
   const avatarPreviewUrl = useAvatarPreviewUrl(store.profile.avatarUrl);
   const selectedOfferPreviewHtml = useMemo(
     () =>
@@ -754,71 +965,163 @@ export const OfferHuntWorkspace = memo(function OfferHuntWorkspace({
     trackEvent("outreach_copied", { tab: key, tier: userTier });
   }
 
-  async function commitStageReorder(
-    targetStage: OfferStage,
-    draggedId: string,
-    beforeOfferId?: string | null,
-  ) {
-    const dragged = store.offers.find((o) => o.id === draggedId);
-    if (!dragged) return;
-    if (beforeOfferId === draggedId) return;
+  const commitStageReorder = useCallback(
+    async (
+      targetStage: OfferStage,
+      draggedId: string,
+      beforeOfferId?: string | null,
+    ) => {
+      const currentOffers = latestOffersRef.current;
+      const dragged = currentOffers.find((o) => o.id === draggedId);
+      if (!dragged) return;
+      if (beforeOfferId === draggedId) return;
 
-    const stageList = sortOffersByOrderAndTime(
-      store.offers.filter((o) => o.stage === targetStage && o.id !== draggedId),
-    );
-    const insertIdx = beforeOfferId
-      ? stageList.findIndex((o) => o.id === beforeOfferId)
-      : stageList.length;
-    const nextStageList = [...stageList];
-    nextStageList.splice(insertIdx >= 0 ? insertIdx : nextStageList.length, 0, {
-      ...dragged,
-      stage: targetStage,
-    });
-    const orderedIds = nextStageList.map((o) => o.id);
-    const rankMap = new Map(orderedIds.map((id, idx) => [id, idx]));
-    const stageChanged = dragged.stage !== targetStage;
-    const targetPosition = nextStageList.findIndex((o) => o.id === draggedId) + 1;
-    const targetStageLabel = STAGES.find((s) => s.id === targetStage)?.label ?? targetStage;
-    setReorderAnnouncement(
-      stageChanged
-        ? `已将「${dragged.company}」移至「${targetStageLabel}」阶段，第 ${targetPosition} 位（共 ${nextStageList.length} 项）`
-        : `已将「${dragged.company}」移至「${targetStageLabel}」第 ${targetPosition} 位（共 ${nextStageList.length} 项）`,
-    );
-
-    // Optimistic update for snappy drag-and-drop
-    const nextOffers = store.offers.map((o) => {
-      const rank = rankMap.get(o.id);
-      if (o.id === draggedId) {
-        return {
-          ...o,
-          stage: targetStage,
-          sortOrder: rank ?? 0,
-          ...(stageChanged ? { updatedAt: Date.now() } : {}),
-        };
-      }
-      return rank !== undefined ? { ...o, sortOrder: rank } : o;
-    });
-    onStoreUpdated({ ...store, offers: nextOffers });
-
-    try {
-      const res = await fetch("/api/store", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          action: "reorder_offers",
-          stage: targetStage,
-          orderedIds,
-          ...(stageChanged ? { movedOfferId: draggedId } : {}),
-        }),
+      const stageList = sortOffersByOrderAndTime(
+        currentOffers.filter((o) => o.stage === targetStage && o.id !== draggedId),
+      );
+      const insertIdx = beforeOfferId
+        ? stageList.findIndex((o) => o.id === beforeOfferId)
+        : stageList.length;
+      const nextStageList = [...stageList];
+      nextStageList.splice(insertIdx >= 0 ? insertIdx : nextStageList.length, 0, {
+        ...dragged,
+        stage: targetStage,
       });
-      if (res.ok) {
-        const result = (await res.json()) as StoreMutationResult;
-        onStoreUpdated((prev) => applyStoreMutation(prev, result));
+      const orderedIds = nextStageList.map((o) => o.id);
+      const rankMap = new Map(orderedIds.map((id, idx) => [id, idx]));
+      const stageChanged = dragged.stage !== targetStage;
+      const targetPosition = nextStageList.findIndex((o) => o.id === draggedId) + 1;
+      const targetStageLabel = STAGES.find((s) => s.id === targetStage)?.label ?? targetStage;
+      setReorderAnnouncement(
+        stageChanged
+          ? `已将「${dragged.company}」移至「${targetStageLabel}」阶段，第 ${targetPosition} 位（共 ${nextStageList.length} 项）`
+          : `已将「${dragged.company}」移至「${targetStageLabel}」第 ${targetPosition} 位（共 ${nextStageList.length} 项）`,
+      );
+
+      // Optimistic update for snappy drag-and-drop
+      const nextOffers = currentOffers.map((o) => {
+        const rank = rankMap.get(o.id);
+        if (o.id === draggedId) {
+          return {
+            ...o,
+            stage: targetStage,
+            sortOrder: rank ?? 0,
+            ...(stageChanged ? { updatedAt: Date.now() } : {}),
+          };
+        }
+        return rank !== undefined ? { ...o, sortOrder: rank } : o;
+      });
+      onStoreUpdated((prev) => ({ ...prev, offers: nextOffers }));
+
+      try {
+        const res = await fetch("/api/store", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            action: "reorder_offers",
+            stage: targetStage,
+            orderedIds,
+            ...(stageChanged ? { movedOfferId: draggedId } : {}),
+          }),
+        });
+        if (res.ok) {
+          const result = (await res.json()) as StoreMutationResult;
+          onStoreUpdated((prev) => applyStoreMutation(prev, result));
+        }
+      } catch {
+        // Keep optimistic state on transient network hiccup
       }
-    } catch {
-      // Keep optimistic state on transient network hiccup
-    }
-  }
+    },
+    [onStoreUpdated],
+  );
+
+  const handleSelectOffer = useCallback((offerId: string, primaryColor: string) => {
+    setSelectedOfferId(offerId);
+    setMobileDetailOpen(true);
+    applyMaterialDynamicSeed(primaryColor);
+  }, []);
+
+  const handleOfferDragStart = useCallback(
+    (offerId: string, e: DragEvent<HTMLDivElement>) => {
+      draggingOfferIdRef.current = offerId;
+      setDraggingOfferId(offerId);
+      e.dataTransfer.effectAllowed = "move";
+      e.dataTransfer.setData("text/plain", offerId);
+    },
+    [],
+  );
+
+  const handleOfferDragOver = useCallback(
+    (offerId: string, stage: OfferStage, e: DragEvent<HTMLDivElement>) => {
+      const currentDraggingId = draggingOfferIdRef.current;
+      if (!currentDraggingId || currentDraggingId === offerId) return;
+      e.preventDefault();
+      e.dataTransfer.dropEffect = "move";
+      setDragOverOfferId((prev) => (prev === offerId ? prev : offerId));
+      setDragOverStage((prev) => (prev === stage ? prev : stage));
+    },
+    [],
+  );
+
+  const handleOfferDrop = useCallback(
+    (offerId: string, stage: OfferStage, e: DragEvent<HTMLDivElement>) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const srcId = draggingOfferIdRef.current || e.dataTransfer.getData("text/plain");
+      draggingOfferIdRef.current = null;
+      setDraggingOfferId(null);
+      setDragOverOfferId(null);
+      setDragOverStage(null);
+      if (srcId && srcId !== offerId) {
+        void commitStageReorder(stage, srcId, offerId);
+      }
+    },
+    [commitStageReorder],
+  );
+
+  const handleOfferDragEnd = useCallback(() => {
+    draggingOfferIdRef.current = null;
+    setDraggingOfferId(null);
+    setDragOverOfferId(null);
+    setDragOverStage(null);
+  }, []);
+
+  const handleOfferStageChange = useCallback(
+    (offerId: string, currentStage: OfferStage, nextStage: OfferStage) => {
+      if (nextStage === currentStage) return;
+      pendingFocusRef.current = {
+        offerId,
+        preferred: "stage",
+        fallbacks: ["card"],
+      };
+      void commitStageReorder(nextStage, offerId, null);
+    },
+    [commitStageReorder],
+  );
+
+  const handleOfferMoveUp = useCallback(
+    (offerId: string, stage: OfferStage, prevOfferId: string) => {
+      pendingFocusRef.current = {
+        offerId,
+        preferred: "up",
+        fallbacks: ["down", "card"],
+      };
+      void commitStageReorder(stage, offerId, prevOfferId);
+    },
+    [commitStageReorder],
+  );
+
+  const handleOfferMoveDown = useCallback(
+    (offerId: string, stage: OfferStage, nextAfterOfferId: string | null) => {
+      pendingFocusRef.current = {
+        offerId,
+        preferred: "down",
+        fallbacks: ["up", "card"],
+      };
+      void commitStageReorder(stage, offerId, nextAfterOfferId);
+    },
+    [commitStageReorder],
+  );
 
   async function handleOpenInBuilder(offerId: string) {
     if (importingToBuilder) return;
@@ -906,271 +1209,94 @@ export const OfferHuntWorkspace = memo(function OfferHuntWorkspace({
                 </button>
               </div>
             )}
-            {(() => {
-              const renderOfferCard = (
-                offer: StoredOfferRecord,
-                idx: number,
-                groupOffers: StoredOfferRecord[],
-              ) => {
-                const active = offer.id === selectedOffer?.id;
-                const isDragging = draggingOfferId === offer.id;
-                const isDragOver = dragOverOfferId === offer.id && draggingOfferId !== offer.id;
-                const timeLabel = formatShortTime(offer.updatedAt || offer.savedAt);
-                const isFirst = idx === 0;
-                const isLast = idx === groupOffers.length - 1;
+            <div className="space-y-2.5">
+              <div
+                role="status"
+                aria-live="polite"
+                aria-atomic="true"
+                className="sr-only"
+              >
+                {reorderAnnouncement}
+              </div>
+              {sortedStageGroups.map(({ stageId, meta, offers: groupOffers }) => {
+                if (groupOffers.length === 0 && !draggingOfferId) return null;
+                const isStageTarget = dragOverStage === stageId && draggingOfferId !== null;
                 return (
-                  <div
-                    key={offer.id}
-                    draggable
-                    onDragStart={(e) => {
-                      setDraggingOfferId(offer.id);
-                      e.dataTransfer.effectAllowed = "move";
-                      e.dataTransfer.setData("text/plain", offer.id);
-                    }}
+                  <details
+                    key={stageId}
+                    open
                     onDragOver={(e) => {
-                      if (!draggingOfferId || draggingOfferId === offer.id) return;
+                      if (!draggingOfferIdRef.current) return;
                       e.preventDefault();
                       e.dataTransfer.dropEffect = "move";
-                      if (dragOverOfferId !== offer.id) setDragOverOfferId(offer.id);
-                      if (dragOverStage !== offer.stage) setDragOverStage(offer.stage);
+                      setDragOverStage((prev) => (prev === stageId ? prev : stageId));
                     }}
                     onDrop={(e) => {
                       e.preventDefault();
-                      e.stopPropagation();
-                      const srcId = draggingOfferId || e.dataTransfer.getData("text/plain");
+                      const srcId =
+                        draggingOfferIdRef.current || e.dataTransfer.getData("text/plain");
+                      draggingOfferIdRef.current = null;
                       setDraggingOfferId(null);
                       setDragOverOfferId(null);
                       setDragOverStage(null);
-                      if (srcId && srcId !== offer.id) {
-                        void commitStageReorder(offer.stage, srcId, offer.id);
+                      if (srcId) {
+                        void commitStageReorder(stageId, srcId, null);
                       }
                     }}
-                    onDragEnd={() => {
-                      setDraggingOfferId(null);
-                      setDragOverOfferId(null);
-                      setDragOverStage(null);
-                    }}
-                    className={`relative transition-all ${
-                      isDragging ? "opacity-45" : "opacity-100"
-                    } ${isDragOver ? "pt-1" : ""}`}
+                    className={`group/stage rounded-2xl transition-colors ${
+                      isStageTarget
+                        ? "bg-[var(--md-sys-color-primary-container)]/30 p-1.5 ring-1 ring-[var(--md-sys-color-primary)]/40"
+                        : ""
+                    }`}
                   >
-                    {isDragOver && (
-                      <div className="mb-1 h-0.5 rounded-full bg-[var(--md-sys-color-primary)]" />
-                    )}
-                    <div
-                      className={`rounded-2xl transition-colors lg:rounded-xl ${
-                        active
-                          ? "bg-white ring-1 ring-[var(--md-sys-color-outline-variant)]/80 lg:bg-[var(--md-sys-color-primary-container)]/55 lg:ring-[1.5px] lg:ring-[var(--md-sys-color-primary)]"
-                          : "bg-white hover:bg-[var(--md-sys-color-surface-container-low)] lg:bg-[var(--md-sys-color-surface-container-lowest)]"
-                      }`}
-                    >
-                      <button
-                        ref={registerOfferControlRef(offer.id, "card")}
-                        aria-pressed={active}
-                        type="button"
-                        onClick={() => {
-                          setSelectedOfferId(offer.id);
-                          setMobileDetailOpen(true);
-                          applyMaterialDynamicSeed(offer.aestheticDna.primaryColor);
-                        }}
-                        className="group relative block w-full overflow-hidden rounded-t-2xl px-3 pt-2.5 pb-2 text-left focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--md-sys-color-primary)] lg:rounded-t-xl"
-                      >
-                        <md-ripple />
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="flex min-w-0 items-center gap-2">
-                            <GripVertical
-                              aria-hidden
-                              className="hidden size-3.5 shrink-0 cursor-grab text-[var(--md-sys-color-on-surface-variant)]/35 transition-opacity group-hover:text-[var(--md-sys-color-on-surface-variant)]/80 lg:block"
-                            />
-                            <span
-                              className="h-2.5 w-2.5 shrink-0 rounded-full"
-                              style={{ backgroundColor: offer.aestheticDna.primaryColor }}
-                            />
-                            <span className="truncate text-[14px] font-semibold text-[var(--md-sys-color-on-surface)] lg:text-[13px]">
-                              {offer.company}
-                            </span>
-                          </span>
-                          <span className="flex shrink-0 items-center gap-1.5">
-                            {offer.packageReady === false && tailoringIds.includes(offer.id) ? (
-                              <span className="text-[11px] font-medium text-[var(--md-sys-color-primary)]">
-                                生成中…
-                              </span>
-                            ) : (
-                              <span className="text-[11px] tabular-nums text-[var(--md-sys-color-on-surface-variant)]">
-                                {timeLabel}
-                              </span>
-                            )}
-                            <ChevronRight
-                              aria-hidden
-                              className="size-4 text-[var(--app-color-icon-muted)] lg:hidden"
-                            />
-                          </span>
+                    <summary className="flex cursor-pointer list-none items-center justify-between gap-2 px-1.5 py-1.5 text-xs font-medium text-[var(--md-sys-color-on-surface-variant)] hover:text-[var(--md-sys-color-on-surface)]">
+                      <span className="inline-flex items-center gap-1.5">
+                        <ChevronDown
+                          aria-hidden
+                          className="size-3.5 transition-transform group-open/stage:rotate-0 -rotate-90"
+                        />
+                        <span aria-hidden>{meta.emoji}</span>
+                        <span>{meta.label}</span>
+                        <span className="tabular-nums text-[var(--app-color-text-muted)]">({groupOffers.length})</span>
+                      </span>
+                      {groupOffers.length > 1 && (
+                        <span className="text-[10px] text-[var(--app-color-text-muted)]">支持按钮或拖动排序</span>
+                      )}
+                    </summary>
+                    <div className="mt-1.5 space-y-2 lg:space-y-1.5">
+                      {groupOffers.map((offer, idx) => (
+                        <OfferCard
+                          key={offer.id}
+                          offer={offer}
+                          active={offer.id === selectedOffer?.id}
+                          isDragging={draggingOfferId === offer.id}
+                          isDragOver={dragOverOfferId === offer.id && draggingOfferId !== offer.id}
+                          isTailoring={offer.packageReady === false && tailoringIdSet.has(offer.id)}
+                          isFirst={idx === 0}
+                          isLast={idx === groupOffers.length - 1}
+                          prevOfferId={groupOffers[idx - 1]?.id ?? null}
+                          nextAfterOfferId={groupOffers[idx + 2]?.id ?? null}
+                          onRegisterControlRef={handleRegisterOfferControlRef}
+                          onSelect={handleSelectOffer}
+                          onDragStart={handleOfferDragStart}
+                          onDragOver={handleOfferDragOver}
+                          onDrop={handleOfferDrop}
+                          onDragEnd={handleOfferDragEnd}
+                          onStageChange={handleOfferStageChange}
+                          onMoveUp={handleOfferMoveUp}
+                          onMoveDown={handleOfferMoveDown}
+                        />
+                      ))}
+                      {groupOffers.length === 0 && isStageTarget && (
+                        <div className="rounded-xl border border-dashed border-[var(--md-sys-color-primary)]/50 py-3 text-center text-[11px] text-[var(--md-sys-color-primary)]">
+                          拖到这里移入「{meta.label}」
                         </div>
-                        <div className="mt-1 flex items-center justify-between gap-2 pl-4.5 lg:pl-7">
-                          <span className="truncate text-xs text-[var(--md-sys-color-on-surface-variant)] lg:text-[11px]">
-                            {offer.role}
-                          </span>
-                          <span className="shrink-0 text-[11px] text-[var(--md-sys-color-on-surface-variant)]">
-                            {offer.location || sourceLabel(offer)}
-                          </span>
-                        </div>
-                      </button>
-                      <div
-                        className="flex items-center justify-between gap-1.5 border-t border-[var(--md-sys-color-outline-variant)]/40 px-2.5 py-1.5"
-                        onClick={(e) => e.stopPropagation()}
-                      >
-                        <AccessibleSelect
-                          ref={registerOfferControlRef(offer.id, "stage")}
-                          aria-label={`切换「${offer.company}」所在阶段`}
-                          value={offer.stage}
-                          onClick={(e) => e.stopPropagation()}
-                          onChange={(e) => {
-                            e.stopPropagation();
-                            const nextStage = e.target.value as OfferStage;
-                            if (nextStage === offer.stage) return;
-                            pendingFocusRef.current = {
-                              offerId: offer.id,
-                              preferred: "stage",
-                              fallbacks: ["card"],
-                            };
-                            void commitStageReorder(nextStage, offer.id, null);
-                          }}
-                          className="min-h-6 h-7 min-w-0 flex-1 rounded-lg bg-[var(--md-sys-color-surface-container-low)]/75 px-2 text-[11px] font-medium text-[var(--md-sys-color-on-surface-variant)] transition-colors hover:bg-[var(--md-sys-color-surface-container-low)]"
-                        >
-                          {STAGE_DISPLAY_ORDER.map((stId) => {
-                            const stageMeta = STAGES.find((s) => s.id === stId)!;
-                            return (
-                              <option key={stId} value={stId}>
-                                {stageMeta.label}
-                              </option>
-                            );
-                          })}
-                        </AccessibleSelect>
-                        <div className="flex shrink-0 items-center gap-1">
-                          <button
-                            ref={registerOfferControlRef(offer.id, "up")}
-                            type="button"
-                            disabled={isFirst}
-                            aria-label={`上移「${offer.company}」`}
-                            title="上移"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              if (isFirst) return;
-                              pendingFocusRef.current = {
-                                offerId: offer.id,
-                                preferred: "up",
-                                fallbacks: ["down", "card"],
-                              };
-                              void commitStageReorder(
-                                offer.stage,
-                                offer.id,
-                                groupOffers[idx - 1].id,
-                              );
-                            }}
-                            className="inline-flex h-7 w-7 min-h-6 min-w-6 items-center justify-center rounded-lg border border-[var(--md-sys-color-outline-variant)]/70 bg-[var(--md-sys-color-surface-container-low)]/75 text-[var(--md-sys-color-on-surface-variant)] transition-colors hover:bg-[var(--md-sys-color-surface-container)] hover:text-[var(--md-sys-color-on-surface)] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--md-sys-color-primary)] disabled:cursor-not-allowed disabled:opacity-35"
-                          >
-                            <ArrowUp aria-hidden className="size-3.5" />
-                          </button>
-                          <button
-                            ref={registerOfferControlRef(offer.id, "down")}
-                            type="button"
-                            disabled={isLast}
-                            aria-label={`下移「${offer.company}」`}
-                            title="下移"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              if (isLast) return;
-                              pendingFocusRef.current = {
-                                offerId: offer.id,
-                                preferred: "down",
-                                fallbacks: ["up", "card"],
-                              };
-                              void commitStageReorder(
-                                offer.stage,
-                                offer.id,
-                                groupOffers[idx + 2]?.id ?? null,
-                              );
-                            }}
-                            className="inline-flex h-7 w-7 min-h-6 min-w-6 items-center justify-center rounded-lg border border-[var(--md-sys-color-outline-variant)]/70 bg-[var(--md-sys-color-surface-container-low)]/75 text-[var(--md-sys-color-on-surface-variant)] transition-colors hover:bg-[var(--md-sys-color-surface-container)] hover:text-[var(--md-sys-color-on-surface)] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--md-sys-color-primary)] disabled:cursor-not-allowed disabled:opacity-35"
-                          >
-                            <ArrowDown aria-hidden className="size-3.5" />
-                          </button>
-                        </div>
-                      </div>
+                      )}
                     </div>
-                  </div>
+                  </details>
                 );
-              };
-
-              return (
-                <div className="space-y-2.5">
-                  <div
-                    role="status"
-                    aria-live="polite"
-                    aria-atomic="true"
-                    className="sr-only"
-                  >
-                    {reorderAnnouncement}
-                  </div>
-                  {sortedStageGroups.map(({ stageId, meta, offers: groupOffers }) => {
-                    if (groupOffers.length === 0 && !draggingOfferId) return null;
-                    const isStageTarget = dragOverStage === stageId && draggingOfferId !== null;
-                    return (
-                      <details
-                        key={stageId}
-                        open
-                        onDragOver={(e) => {
-                          if (!draggingOfferId) return;
-                          e.preventDefault();
-                          e.dataTransfer.dropEffect = "move";
-                          if (dragOverStage !== stageId) setDragOverStage(stageId);
-                        }}
-                        onDrop={(e) => {
-                          e.preventDefault();
-                          const srcId = draggingOfferId || e.dataTransfer.getData("text/plain");
-                          setDraggingOfferId(null);
-                          setDragOverOfferId(null);
-                          setDragOverStage(null);
-                          if (srcId) {
-                            void commitStageReorder(stageId, srcId, null);
-                          }
-                        }}
-                        className={`group/stage rounded-2xl transition-colors ${
-                          isStageTarget
-                            ? "bg-[var(--md-sys-color-primary-container)]/30 p-1.5 ring-1 ring-[var(--md-sys-color-primary)]/40"
-                            : ""
-                        }`}
-                      >
-                        <summary className="flex cursor-pointer list-none items-center justify-between gap-2 px-1.5 py-1.5 text-xs font-medium text-[var(--md-sys-color-on-surface-variant)] hover:text-[var(--md-sys-color-on-surface)]">
-                          <span className="inline-flex items-center gap-1.5">
-                            <ChevronDown
-                              aria-hidden
-                              className="size-3.5 transition-transform group-open/stage:rotate-0 -rotate-90"
-                            />
-                            <span aria-hidden>{meta.emoji}</span>
-                            <span>{meta.label}</span>
-                            <span className="tabular-nums text-[var(--app-color-text-muted)]">({groupOffers.length})</span>
-                          </span>
-                          {groupOffers.length > 1 && (
-                            <span className="text-[10px] text-[var(--app-color-text-muted)]">支持按钮或拖动排序</span>
-                          )}
-                        </summary>
-                        <div className="mt-1.5 space-y-2 lg:space-y-1.5">
-                          {groupOffers.map((offer, idx) =>
-                            renderOfferCard(offer, idx, groupOffers),
-                          )}
-                          {groupOffers.length === 0 && isStageTarget && (
-                            <div className="rounded-xl border border-dashed border-[var(--md-sys-color-primary)]/50 py-3 text-center text-[11px] text-[var(--md-sys-color-primary)]">
-                              拖到这里移入「{meta.label}」
-                            </div>
-                          )}
-                        </div>
-                      </details>
-                    );
-                  })}
-                </div>
-              );
-            })()}
+              })}
+            </div>
           </div>
 
           {selectedOffer && (
@@ -1684,7 +1810,7 @@ export const OfferHuntWorkspace = memo(function OfferHuntWorkspace({
                               </span>
                               <div className="flex flex-wrap items-center gap-2">
                                 {(() => {
-                                  const email = extractOfferEmail(selectedOffer);
+                                  const email = selectedOfferEmail;
                                   return email ? (
                                     <a
                                       href={buildMailtoUrl({
@@ -1766,14 +1892,14 @@ export const OfferHuntWorkspace = memo(function OfferHuntWorkspace({
                         </span>
                         <a
                           href={buildMailtoUrl({
-                            to: extractOfferEmail(selectedOffer) ?? undefined,
+                            to: selectedOfferEmail ?? undefined,
                             subject: selectedOffer.outreach.coldEmailSubject,
                             body: selectedOffer.outreach.coldEmailBody,
                           })}
                           className="inline-flex items-center gap-1 rounded-full bg-zinc-900 px-3 py-1 text-[11px] font-medium text-white transition-opacity hover:opacity-90"
                         >
-                          {extractOfferEmail(selectedOffer)
-                            ? `发给 ${extractOfferEmail(selectedOffer)}`
+                          {selectedOfferEmail
+                            ? `发给 ${selectedOfferEmail}`
                             : "唤起邮件客户端发送"}{" "}
                           <span aria-hidden="true">↗</span>
                         </a>
