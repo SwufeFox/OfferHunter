@@ -84,6 +84,7 @@ export function createMentorTools(state: MentorRunState, firstProfile = false): 
           url: typeof args.url === "string" ? args.url : undefined,
           githubAuthor: typeof args.githubAuthor === "string" ? args.githubAuthor : undefined,
           repoKeyword: typeof args.repoKeyword === "string" ? args.repoKeyword : undefined,
+          signal,
         });
         signal?.throwIfAborted();
         return { text };

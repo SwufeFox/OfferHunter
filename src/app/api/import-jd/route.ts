@@ -192,7 +192,9 @@ export async function POST(req: Request) {
   // Load workspace store and best-effort public JD page concurrently (never bypasses login/CAPTCHA)
   const [db, fetchedUrlText] = await Promise.all([
     readStore(wid),
-    validJdUrl ? inspectPublicWork({ url: validJdUrl }).catch(() => "") : Promise.resolve(""),
+    validJdUrl
+      ? inspectPublicWork({ url: validJdUrl, signal: req.signal }).catch(() => "")
+      : Promise.resolve(""),
   ]);
 
   const textBlock = [
