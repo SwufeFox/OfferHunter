@@ -1,13 +1,17 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { performance } from "node:perf_hooks";
 import { describe, it } from "node:test";
 import { promisify } from "node:util";
+import { POST as postTelemetry } from "@/app/api/telemetry/route";
+import { MemoryRateLimitBackend, setRateLimitBackend } from "@/lib/security/rate-limit";
 import { cfStoreListRange, cfStoreListValues } from "@/lib/storage/cf-store";
 import {
   createTelemetryAggregator,
+  recordTelemetryEvent,
   summarizeTelemetry,
   type TelemetryRecord,
   type TelemetrySummary,
@@ -69,12 +73,16 @@ function createMockD1(entries: Map<string, string>) {
   return { db, queries };
 }
 
-function withCloudflareEnv<T>(env: Record<string, unknown> | undefined, fn: () => Promise<T>): Promise<T> {
+function withCloudflareEnv<T>(
+  env: Record<string, unknown> | undefined,
+  fn: () => Promise<T>,
+  ctx?: { waitUntil?: (promise: Promise<unknown>) => void },
+): Promise<T> {
   const globalObj = globalThis as Record<symbol, unknown>;
   const prevContext = globalObj[CF_CONTEXT_SYMBOL];
   const prevStorageEnv = process.env.OFFERHUNT_STORAGE;
   if (env) {
-    globalObj[CF_CONTEXT_SYMBOL] = { env };
+    globalObj[CF_CONTEXT_SYMBOL] = ctx ? { env, ctx } : { env };
     if (typeof env.OFFERHUNT_STORAGE === "string") {
       process.env.OFFERHUNT_STORAGE = env.OFFERHUNT_STORAGE;
     } else {
@@ -652,5 +660,287 @@ describe("cfStoreListRange, cfStoreListValues & summarizeTelemetry", () => {
       process.chdir(prevCwd);
       await rm(tmpDir, { recursive: true, force: true });
     }
+  });
+});
+
+describe("recordTelemetryEvent background scheduling & non-blocking routes", () => {
+  it("calls ctx.waitUntil in Cloudflare mode and persists the telemetry record", async () => {
+    const entries = new Map<string, string>();
+    const { db, queries } = createMockD1(entries);
+    const waitUntilTasks: Promise<unknown>[] = [];
+
+    await withCloudflareEnv(
+      { OFFERHUNT_STORAGE: "d1", STORE_DB: db },
+      async () => {
+        const task = recordTelemetryEvent({
+          workspaceId: "ws-waituntil-test",
+          event: "app_loaded",
+          meta: { source: "unit-test" },
+        });
+        assert.equal(waitUntilTasks.length, 1);
+        assert.strictEqual(waitUntilTasks[0], task);
+        await task;
+      },
+      {
+        waitUntil(promise: Promise<unknown>) {
+          waitUntilTasks.push(promise);
+        },
+      },
+    );
+
+    assert.equal(queries.length, 1);
+    const key = String(queries[0].bindings[0]);
+    const rawValue = String(queries[0].bindings[1]);
+    assert.ok(key.startsWith("telemetry/"), `Expected telemetry key, got ${key}`);
+    const parsed = JSON.parse(rawValue) as TelemetryRecord;
+    assert.equal(parsed.event, "app_loaded");
+    assert.deepStrictEqual(parsed.meta, { source: "unit-test" });
+    assert.equal(typeof parsed.ts, "number");
+  });
+
+  it("skips ctx.waitUntil and storage writes for disallowed events", async () => {
+    const entries = new Map<string, string>();
+    const { db, queries } = createMockD1(entries);
+    const waitUntilTasks: Promise<unknown>[] = [];
+
+    await withCloudflareEnv(
+      { OFFERHUNT_STORAGE: "d1", STORE_DB: db },
+      async () => {
+        await recordTelemetryEvent({
+          workspaceId: "ws-disallowed-test",
+          event: "not_an_allowed_event",
+        });
+      },
+      {
+        waitUntil(promise: Promise<unknown>) {
+          waitUntilTasks.push(promise);
+        },
+      },
+    );
+
+    assert.equal(waitUntilTasks.length, 0);
+    assert.equal(queries.length, 0);
+  });
+
+  it("resolves cleanly and passes a non-rejecting promise to ctx.waitUntil on storage errors", async () => {
+    const waitUntilTasks: Promise<unknown>[] = [];
+    const failingDb = {
+      prepare() {
+        const stmt = {
+          bind() {
+            return stmt;
+          },
+          async first() {
+            return null;
+          },
+          async all() {
+            return { results: [] };
+          },
+          async run() {
+            throw new Error("Simulated D1 write outage");
+          },
+        };
+        return stmt;
+      },
+    };
+
+    await withCloudflareEnv(
+      { OFFERHUNT_STORAGE: "d1", STORE_DB: failingDb },
+      async () => {
+        const task = recordTelemetryEvent({
+          workspaceId: "ws-error-test",
+          event: "app_loaded",
+        });
+        assert.equal(waitUntilTasks.length, 1);
+        await assert.doesNotReject(() => task);
+        await assert.doesNotReject(() => Promise.all(waitUntilTasks));
+      },
+      {
+        waitUntil(promise: Promise<unknown>) {
+          waitUntilTasks.push(promise);
+        },
+      },
+    );
+  });
+
+  it("captures ts synchronously before async persistence so back-to-back events keep order", async () => {
+    const writtenRecords: TelemetryRecord[] = [];
+    let callIndex = 0;
+    const delayedDb = {
+      prepare() {
+        let bindings: unknown[] = [];
+        const stmt = {
+          bind(...values: unknown[]) {
+            bindings = values;
+            return stmt;
+          },
+          async first() {
+            return null;
+          },
+          async all() {
+            return { results: [] };
+          },
+          async run() {
+            const idx = callIndex++;
+            // First write finishes slower than second write
+            await new Promise((resolve) => setTimeout(resolve, idx === 0 ? 40 : 5));
+            writtenRecords.push(JSON.parse(String(bindings[1])) as TelemetryRecord);
+            return { success: true, meta: { changes: 1 } };
+          },
+        };
+        return stmt;
+      },
+    };
+    const waitUntilTasks: Promise<unknown>[] = [];
+
+    await withCloudflareEnv(
+      { OFFERHUNT_STORAGE: "d1", STORE_DB: delayedDb },
+      async () => {
+        void recordTelemetryEvent({
+          workspaceId: "ws-order-test",
+          event: "website_style_attempted",
+        });
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        void recordTelemetryEvent({
+          workspaceId: "ws-order-test",
+          event: "website_style_succeeded",
+        });
+        await Promise.all(waitUntilTasks);
+      },
+      {
+        waitUntil(promise: Promise<unknown>) {
+          waitUntilTasks.push(promise);
+        },
+      },
+    );
+
+    assert.equal(waitUntilTasks.length, 2);
+    assert.equal(writtenRecords.length, 2);
+    const attempted = writtenRecords.find((r) => r.event === "website_style_attempted");
+    const succeeded = writtenRecords.find((r) => r.event === "website_style_succeeded");
+    assert.ok(attempted && succeeded);
+    assert.ok(attempted.ts <= succeeded.ts, `Expected attempted.ts (${attempted.ts}) <= succeeded.ts (${succeeded.ts})`);
+  });
+
+  it("timing benchmark: POST /api/telemetry returns before delayed D1 write completes", async () => {
+    const delayMs = 200;
+    let writeStarted = false;
+    let writeCompleted = false;
+    let writtenRecord: TelemetryRecord | null = null;
+    const waitUntilTasks: Promise<unknown>[] = [];
+
+    const delayedDb = {
+      prepare(sql: string) {
+        let bindings: unknown[] = [];
+        const stmt = {
+          bind(...values: unknown[]) {
+            bindings = values;
+            return stmt;
+          },
+          async first() {
+            return null;
+          },
+          async all() {
+            return { results: [] };
+          },
+          async run() {
+            const key = String(bindings[0] ?? "");
+            if (sql.includes("INSERT INTO kv_blobs") && key.startsWith("telemetry/")) {
+              writeStarted = true;
+              await new Promise((resolve) => setTimeout(resolve, delayMs));
+              writtenRecord = JSON.parse(String(bindings[1])) as TelemetryRecord;
+              writeCompleted = true;
+            }
+            return { success: true, meta: { changes: 1 } };
+          },
+        };
+        return stmt;
+      },
+    };
+
+    const req = new Request("http://localhost/api/telemetry", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "x-forwarded-for": "198.51.100.42",
+      },
+      body: JSON.stringify({
+        event: "app_loaded",
+        meta: { bench: true },
+      }),
+    });
+
+    const prevAuthSecret = process.env.OFFERHUNT_AUTH_SECRET;
+    process.env.OFFERHUNT_AUTH_SECRET = "test-telemetry-route-signing-secret-32chars!";
+    setRateLimitBackend(new MemoryRateLimitBackend());
+    try {
+      await withCloudflareEnv(
+        { OFFERHUNT_STORAGE: "d1", STORE_DB: delayedDb },
+        async () => {
+          const startedAt = performance.now();
+          const res = await postTelemetry(req);
+          const elapsedMs = performance.now() - startedAt;
+
+          assert.equal(res.status, 200);
+          const payload = (await res.json()) as { ok?: boolean };
+          assert.equal(payload.ok, true);
+          assert.ok(writeStarted, "Expected telemetry D1 write to have started");
+          assert.equal(writeCompleted, false, "Handler must return before delayed telemetry write finishes");
+          assert.ok(
+            elapsedMs < delayMs / 2,
+            `Expected handler to return in < ${delayMs / 2}ms without awaiting D1 write, took ${elapsedMs.toFixed(1)}ms`,
+          );
+          assert.ok(waitUntilTasks.length >= 1, "Expected telemetry write to be registered with ctx.waitUntil");
+
+          await Promise.all(waitUntilTasks);
+          assert.equal(writeCompleted, true, "Expected background telemetry write to finish via waitUntil");
+          assert.ok(writtenRecord);
+          assert.equal((writtenRecord as TelemetryRecord).event, "app_loaded");
+          assert.deepStrictEqual((writtenRecord as TelemetryRecord).meta, { bench: true });
+        },
+        {
+          waitUntil(promise: Promise<unknown>) {
+            waitUntilTasks.push(promise);
+          },
+        },
+      );
+    } finally {
+      setRateLimitBackend(null);
+      if (prevAuthSecret === undefined) {
+        delete process.env.OFFERHUNT_AUTH_SECRET;
+      } else {
+        process.env.OFFERHUNT_AUTH_SECRET = prevAuthSecret;
+      }
+    }
+  });
+
+  it("regression guard: no API route under src/app/api/ awaits recordTelemetryEvent", async () => {
+    const apiDir = path.join(process.cwd(), "src", "app", "api");
+    const routeFiles: string[] = [];
+
+    async function walk(dir: string): Promise<void> {
+      const entries = await readdir(dir, { withFileTypes: true });
+      for (const entry of entries) {
+        const full = path.join(dir, entry.name);
+        if (entry.isDirectory()) {
+          await walk(full);
+        } else if (entry.name === "route.ts") {
+          routeFiles.push(full);
+        }
+      }
+    }
+
+    await walk(apiDir);
+    assert.ok(routeFiles.length > 0, "Expected to find API route files");
+
+    const offenders: string[] = [];
+    for (const file of routeFiles) {
+      const content = await readFile(file, "utf-8");
+      if (/\bawait\s+recordTelemetryEvent\b/.test(content)) {
+        offenders.push(path.relative(process.cwd(), file));
+      }
+    }
+
+    assert.deepStrictEqual(offenders, [], `Found blocking await recordTelemetryEvent in: ${offenders.join(", ")}`);
   });
 });

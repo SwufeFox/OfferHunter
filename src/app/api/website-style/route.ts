@@ -34,7 +34,7 @@ export async function POST(req: Request) {
   if (!store.offers.some((item) => item.id === id)) {
     return Response.json({ error: "该投递记录已移除。" }, { status: 404 });
   }
-  await recordTelemetryEvent({ workspaceId: wid, event: "website_style_attempted" });
+  void recordTelemetryEvent({ workspaceId: wid, event: "website_style_attempted" });
   let dna;
   let customCss: string | null = null;
   try {
@@ -46,7 +46,7 @@ export async function POST(req: Request) {
       error instanceof Error && /^[\u4e00-\u9fa5]/.test(error.message)
         ? error.message
         : "未能读取官网页面，请检查网址或更换公开页面。";
-    await recordTelemetryEvent({
+    void recordTelemetryEvent({
       workspaceId: wid,
       event: "website_style_failed",
       meta: { reason },
@@ -62,7 +62,7 @@ export async function POST(req: Request) {
       : restyleResumeHtml(record.tailoredResume.html, dna);
     record.updatedAt = Date.now();
   });
-  await recordTelemetryEvent({
+  void recordTelemetryEvent({
     workspaceId: wid,
     event: "website_style_succeeded",
     meta: { customCss: Boolean(customCss) },

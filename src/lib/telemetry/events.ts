@@ -6,6 +6,7 @@ import {
   cfStoreListValuesByPrefixes,
   cfStorePut,
   getCloudStorageMode,
+  scheduleCloudBackgroundTask,
 } from "@/lib/storage/cf-store";
 import { usesR2Storage } from "@/lib/storage/db";
 
@@ -97,13 +98,29 @@ export function sanitizeMeta(
   return count > 0 ? out : undefined;
 }
 
-export async function recordTelemetryEvent(input: {
+async function persistTelemetryRecord(record: TelemetryRecord): Promise<void> {
+  try {
+    if (usesR2Storage()) {
+      const rand = Math.random().toString(36).slice(2, 8);
+      const key = `telemetry/${record.date}/${record.ts}-${rand}.json`;
+      await cfStorePut(key, JSON.stringify(record));
+    } else {
+      await mkdir(TELEMETRY_DIR, { recursive: true });
+      const filePath = path.join(TELEMETRY_DIR, `${record.date}.ndjson`);
+      await appendFile(filePath, `${JSON.stringify(record)}\n`, "utf-8");
+    }
+  } catch {
+    // Telemetry must never break user flows.
+  }
+}
+
+export function recordTelemetryEvent(input: {
   workspaceId: string;
   event: string;
   meta?: Record<string, string | number | boolean>;
   feedback?: TelemetryRecord["feedback"];
 }): Promise<void> {
-  if (!ALLOWED_EVENT_NAMES.has(input.event)) return;
+  if (!ALLOWED_EVENT_NAMES.has(input.event)) return Promise.resolve();
   const ts = Date.now();
   const date = formatDateKey(ts);
   const record: TelemetryRecord = {
@@ -115,19 +132,9 @@ export async function recordTelemetryEvent(input: {
     ...(input.feedback ? { feedback: input.feedback } : {}),
   };
 
-  try {
-    if (usesR2Storage()) {
-      const rand = Math.random().toString(36).slice(2, 8);
-      const key = `telemetry/${date}/${ts}-${rand}.json`;
-      await cfStorePut(key, JSON.stringify(record));
-    } else {
-      await mkdir(TELEMETRY_DIR, { recursive: true });
-      const filePath = path.join(TELEMETRY_DIR, `${date}.ndjson`);
-      await appendFile(filePath, `${JSON.stringify(record)}\n`, "utf-8");
-    }
-  } catch {
-    // Telemetry must never break user flows.
-  }
+  const writeTask = persistTelemetryRecord(record);
+  scheduleCloudBackgroundTask(writeTask);
+  return writeTask;
 }
 
 export interface TelemetryErrorEntry {
