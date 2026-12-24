@@ -1,8 +1,8 @@
 import { createHash, randomBytes, scrypt } from "node:crypto";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readFile, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
-import { cfStoreGet, cfStorePut } from "@/lib/storage/cf-store";
+import { cfStoreDelete, cfStoreGet, cfStorePut } from "@/lib/storage/cf-store";
 import { usesR2Storage } from "@/lib/storage/db";
 import {
   buildCookieString,
@@ -202,6 +202,39 @@ async function writeJsonFile(relKey: string, value: unknown): Promise<void> {
   await writeFile(fullPath, raw, "utf-8");
 }
 
+async function createJsonFileIfMissing(relKey: string, value: unknown): Promise<boolean> {
+  const raw = JSON.stringify(value);
+  if (usesR2Storage()) {
+    const etag = await cfStorePut(`accounts/${relKey}`, raw, { onlyIfMissing: true });
+    return etag !== null;
+  }
+  const fullPath = path.join(ACCOUNTS_DIR, relKey);
+  await mkdir(path.dirname(fullPath), { recursive: true });
+  try {
+    await writeFile(fullPath, raw, { encoding: "utf-8", flag: "wx" });
+    return true;
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException)?.code === "EEXIST") {
+      return false;
+    }
+    throw err;
+  }
+}
+
+async function deleteJsonFile(relKey: string): Promise<void> {
+  if (usesR2Storage()) {
+    await cfStoreDelete(`accounts/${relKey}`);
+    return;
+  }
+  try {
+    await unlink(path.join(ACCOUNTS_DIR, relKey));
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException)?.code !== "ENOENT") {
+      throw err;
+    }
+  }
+}
+
 export async function getAccountByEmail(email: string): Promise<AccountRecord | null> {
   return readJsonFile<AccountRecord>(`by-email/${emailKey(email)}.json`);
 }
@@ -295,7 +328,55 @@ export async function registerAccount(input: {
     createdAt: now,
     updatedAt: now,
   };
-  await saveAccount(account);
+  const byIdKey = `by-id/${account.id}.json`;
+  const byEmailKey = `by-email/${emailKey(account.email)}.json`;
+  const useCache = usesR2Storage();
+  const writeGeneration = useCache ? bumpAccountGeneration(account.id) : 0;
+
+  try {
+    await writeJsonFile(byIdKey, account);
+  } catch (err) {
+    if (useCache) {
+      bumpAccountGeneration(account.id);
+      getAccountCache().delete(account.id);
+    }
+    throw err;
+  }
+
+  let claimed: boolean;
+  try {
+    claimed = await createJsonFileIfMissing(byEmailKey, account);
+  } catch (err) {
+    try {
+      await deleteJsonFile(byIdKey);
+    } catch (cleanupErr) {
+      console.error("[accounts/register] failed to clean up orphaned account record:", cleanupErr);
+    }
+    if (useCache) {
+      bumpAccountGeneration(account.id);
+      getAccountCache().delete(account.id);
+    }
+    throw err;
+  }
+
+  if (!claimed) {
+    try {
+      await deleteJsonFile(byIdKey);
+    } catch (cleanupErr) {
+      console.error("[accounts/register] failed to clean up orphaned account record:", cleanupErr);
+    }
+    if (useCache) {
+      bumpAccountGeneration(account.id);
+      getAccountCache().delete(account.id);
+    }
+    return { ok: false, error: "该邮箱已注册，请直接登录。" };
+  }
+
+  if (useCache && getAccountGeneration(account.id) === writeGeneration) {
+    bumpAccountGeneration(account.id);
+    setCachedAccount(account);
+  }
+
   return { ok: true, account };
 }
 

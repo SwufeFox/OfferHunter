@@ -1,3 +1,4 @@
+import { combineAbortSignal } from "@/lib/abort-signal";
 import {
   SafeUrlError,
   safeFetch,
@@ -13,6 +14,7 @@ async function fetchWithTimeout(
   url: string,
   timeoutMs = 6500,
   method: "GET" | "HEAD" = "GET",
+  signal?: AbortSignal,
 ): Promise<SafeFetchResponse> {
   return safeFetch(url, {
     method,
@@ -26,13 +28,18 @@ async function fetchWithTimeout(
     maxRedirects: 3,
     maxBytes: 1_048_576,
     truncateBody: true,
+    signal,
   });
 }
 
 async function fetchTextWithTimeout(
   url: string,
   timeoutMs = 4500,
+  signal?: AbortSignal,
 ): Promise<{ ok: boolean; status: number; text: string }> {
+  if (signal?.aborted) {
+    return { ok: false, status: 0, text: "" };
+  }
   try {
     const res = await safeFetch(url, {
       allowedProtocols: ["https:", "http:"],
@@ -45,6 +52,7 @@ async function fetchTextWithTimeout(
       maxRedirects: 3,
       maxBytes: 1_048_576,
       truncateBody: true,
+      signal,
     });
     const text = await res.text();
     return { ok: res.ok, status: res.status, text };
@@ -57,7 +65,10 @@ async function fetchTextWithTimeout(
  * Verifies whether candidate portfolio / GitHub URLs are publicly reachable
  * (OfferHunter's "作品链接无需登录即可公开查看" rule).
  */
-export async function auditUrlsAccessibility(urls: string[]): Promise<VerifiableLinkAudit[]> {
+export async function auditUrlsAccessibility(
+  urls: string[],
+  signal?: AbortSignal,
+): Promise<VerifiableLinkAudit[]> {
   const unique = [...new Set(urls.map((u) => u.trim()).filter((u) => /^https?:\/\//i.test(u)))].slice(
     0,
     6,
@@ -84,11 +95,28 @@ export async function auditUrlsAccessibility(urls: string[]): Promise<Verifiable
         // ignore
       }
 
+      if (signal?.aborted) {
+        return {
+          url,
+          label,
+          status: "unreachable",
+          note: "请求超时或无法连接，建议确认链接地址与公开网络可访问性。",
+        };
+      }
+
       try {
-        let res = await fetchWithTimeout(url, 4500, "HEAD");
+        let res = await fetchWithTimeout(url, 4500, "HEAD", signal);
         if (res.status === 405 || res.status === 403 || res.status === 501) {
           await res.cancel();
-          res = await fetchWithTimeout(url, 4500, "GET");
+          if (signal?.aborted) {
+            return {
+              url,
+              label,
+              status: "unreachable",
+              note: "请求超时或无法连接，建议确认链接地址与公开网络可访问性。",
+            };
+          }
+          res = await fetchWithTimeout(url, 4500, "GET", signal);
         }
         const status = res.status;
         const ok = res.ok;
@@ -160,6 +188,8 @@ type RoleDomainKey =
   | "mobile"
   | "general";
 
+export type CompiledTermMatcher = RegExp | string;
+
 interface ExpandedSearchPlan {
   originalQuery: string;
   isNonEnglish: boolean;
@@ -167,6 +197,7 @@ interface ExpandedSearchPlan {
   domainKey: RoleDomainKey;
   englishQueries: string[];
   filterTerms: string[];
+  filterMatchers: CompiledTermMatcher[];
 }
 
 interface CuratedCompanySeed {
@@ -665,6 +696,7 @@ function expandSearchQuery(rawQuery: string): ExpandedSearchPlan {
         domainKey: rule.domainKey,
         englishQueries,
         filterTerms,
+        filterMatchers: compileTermMatchers(filterTerms),
       };
     }
   }
@@ -675,19 +707,21 @@ function expandSearchQuery(rawQuery: string): ExpandedSearchPlan {
       : isNonEnglish
         ? "software product operations"
         : originalQuery;
+  const fallbackFilterTerms =
+    asciiTokens.length > 0
+      ? asciiTokens
+      : fallbackEnglish
+          .toLowerCase()
+          .split(/[\s,/]+/)
+          .filter((t) => t.length >= 2);
   return {
     originalQuery,
     isNonEnglish,
     isInternship,
     domainKey: "general",
     englishQueries: [fallbackEnglish],
-    filterTerms:
-      asciiTokens.length > 0
-        ? asciiTokens
-        : fallbackEnglish
-            .toLowerCase()
-            .split(/[\s,/]+/)
-            .filter((t) => t.length >= 2),
+    filterTerms: fallbackFilterTerms,
+    filterMatchers: compileTermMatchers(fallbackFilterTerms),
   };
 }
 
@@ -2163,16 +2197,29 @@ function plainText(html: string, maxLength = 600): string {
   return text.slice(0, maxLength);
 }
 
-function countTermHits(text: string, terms: string[]): number {
-  const hay = text.toLowerCase();
-  let hits = 0;
+export function compileTermMatchers(terms: readonly string[]): CompiledTermMatcher[] {
+  const matchers: CompiledTermMatcher[] = [];
   for (const raw of terms) {
     const term = raw.trim().toLowerCase();
     if (!term) continue;
     if (/^[a-z0-9+#.]+$/.test(term)) {
       const escaped = term.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-      if (new RegExp(`(^|[^a-z0-9])${escaped}($|[^a-z0-9])`).test(hay)) hits++;
-    } else if (hay.includes(term)) {
+      matchers.push(new RegExp(`(^|[^a-z0-9])${escaped}($|[^a-z0-9])`));
+    } else {
+      matchers.push(term);
+    }
+  }
+  return matchers;
+}
+
+export function countTermHits(text: string, matchers: readonly CompiledTermMatcher[]): number {
+  const hay = text.toLowerCase();
+  let hits = 0;
+  for (let i = 0; i < matchers.length; i++) {
+    const matcher = matchers[i]!;
+    if (typeof matcher === "string") {
+      if (hay.includes(matcher)) hits++;
+    } else if (matcher.test(hay)) {
       hits++;
     }
   }
@@ -2181,10 +2228,14 @@ function countTermHits(text: string, terms: string[]): number {
 
 // Require a title hit, or at least two distinct tag/category hits. This removes
 // jobs that only share one generic word with the query.
-function scoreOfferText(title: string, tagText: string, filterTerms: string[]): number {
-  if (filterTerms.length === 0) return 1;
-  const titleHits = countTermHits(title, filterTerms);
-  const tagHits = countTermHits(tagText, filterTerms);
+export function scoreOfferText(
+  title: string,
+  tagText: string,
+  matchers: readonly CompiledTermMatcher[],
+): number {
+  if (matchers.length === 0) return 1;
+  const titleHits = countTermHits(title, matchers);
+  const tagHits = tagText.trim() ? countTermHits(tagText, matchers) : 0;
   if (titleHits === 0 && tagHits < 2) return 0;
   return titleHits * 2 + tagHits;
 }
@@ -2196,12 +2247,14 @@ function asStringList(value: unknown): string[] {
 
 async function fetchRemotiveOffers(
   searchTerm: string,
-  filterTerms: string[],
+  filterMatchers: readonly CompiledTermMatcher[],
   limit: number,
   timeoutMs = 4500,
+  signal?: AbortSignal,
 ): Promise<RawWebOffer[]> {
+  if (signal?.aborted) return [];
   const remotiveUrl = `https://remotive.com/api/remote-jobs?search=${encodeURIComponent(searchTerm)}&limit=${limit}`;
-  const res = await fetchTextWithTimeout(remotiveUrl, timeoutMs);
+  const res = await fetchTextWithTimeout(remotiveUrl, timeoutMs, signal);
   if (!res.ok) return [];
   try {
     const json = JSON.parse(res.text) as {
@@ -2218,7 +2271,7 @@ async function fetchRemotiveOffers(
     const scored = (json.jobs ?? [])
       .map((job) => ({
         job,
-        relevance: scoreOfferText(job.title, (job.tags ?? []).join(" "), filterTerms),
+        relevance: scoreOfferText(job.title, (job.tags ?? []).join(" "), filterMatchers),
       }))
       .filter((entry) => entry.relevance > 0)
       .sort((a, b) => b.relevance - a.relevance);
@@ -2241,11 +2294,13 @@ async function fetchRemotiveOffers(
 }
 
 async function fetchArbeitnowOffers(
-  filterTerms: string[],
+  filterMatchers: readonly CompiledTermMatcher[],
   limit: number,
   timeoutMs = 4500,
+  signal?: AbortSignal,
 ): Promise<RawWebOffer[]> {
-  const res = await fetchTextWithTimeout("https://www.arbeitnow.com/api/job-board-api", timeoutMs);
+  if (signal?.aborted) return [];
+  const res = await fetchTextWithTimeout("https://www.arbeitnow.com/api/job-board-api", timeoutMs, signal);
   if (!res.ok) return [];
   try {
     const json = JSON.parse(res.text) as {
@@ -2261,7 +2316,7 @@ async function fetchArbeitnowOffers(
     const scored = (json.data ?? [])
       .map((item) => ({
         item,
-        relevance: scoreOfferText(item.title, (item.tags ?? []).join(" "), filterTerms),
+        relevance: scoreOfferText(item.title, (item.tags ?? []).join(" "), filterMatchers),
       }))
       .filter((x) => x.relevance > 0)
       .sort((a, b) => b.relevance - a.relevance);
@@ -2283,11 +2338,13 @@ async function fetchArbeitnowOffers(
 }
 
 async function fetchRemoteOkOffers(
-  filterTerms: string[],
+  filterMatchers: readonly CompiledTermMatcher[],
   limit: number,
   timeoutMs = 5000,
+  signal?: AbortSignal,
 ): Promise<RawWebOffer[]> {
-  const res = await fetchTextWithTimeout("https://remoteok.com/api", timeoutMs);
+  if (signal?.aborted) return [];
+  const res = await fetchTextWithTimeout("https://remoteok.com/api", timeoutMs, signal);
   if (!res.ok) return [];
   try {
     const json = JSON.parse(res.text) as Array<{
@@ -2306,7 +2363,7 @@ async function fetchRemoteOkOffers(
       .filter((job) => job?.company && job?.position && (job.url || job.apply_url))
       .map((job) => ({
         job,
-        relevance: scoreOfferText(job.position!, (job.tags ?? []).join(" "), filterTerms),
+        relevance: scoreOfferText(job.position!, (job.tags ?? []).join(" "), filterMatchers),
       }))
       .filter((x) => x.relevance > 0)
       .sort((a, b) => b.relevance - a.relevance || (b.job.epoch ?? 0) - (a.job.epoch ?? 0));
@@ -2335,11 +2392,13 @@ async function fetchRemoteOkOffers(
 }
 
 async function fetchJobicyOffers(
-  filterTerms: string[],
+  filterMatchers: readonly CompiledTermMatcher[],
   limit: number,
   timeoutMs = 5000,
+  signal?: AbortSignal,
 ): Promise<RawWebOffer[]> {
-  const res = await fetchTextWithTimeout("https://jobicy.com/api/v2/remote-jobs?count=50", timeoutMs);
+  if (signal?.aborted) return [];
+  const res = await fetchTextWithTimeout("https://jobicy.com/api/v2/remote-jobs?count=50", timeoutMs, signal);
   if (!res.ok) return [];
   try {
     const json = JSON.parse(res.text) as {
@@ -2361,7 +2420,7 @@ async function fetchJobicyOffers(
         relevance: scoreOfferText(
           job.jobTitle!,
           [...asStringList(job.jobIndustry), ...asStringList(job.jobType)].join(" "),
-          filterTerms,
+          filterMatchers,
         ),
       }))
       .filter((x) => x.relevance > 0)
@@ -2384,11 +2443,13 @@ async function fetchJobicyOffers(
 }
 
 async function fetchHimalayasOffers(
-  filterTerms: string[],
+  filterMatchers: readonly CompiledTermMatcher[],
   limit: number,
   timeoutMs = 5000,
+  signal?: AbortSignal,
 ): Promise<RawWebOffer[]> {
-  const res = await fetchTextWithTimeout("https://himalayas.app/jobs/api?limit=100", timeoutMs);
+  if (signal?.aborted) return [];
+  const res = await fetchTextWithTimeout("https://himalayas.app/jobs/api?limit=100", timeoutMs, signal);
   if (!res.ok) return [];
   try {
     const json = JSON.parse(res.text) as {
@@ -2412,7 +2473,7 @@ async function fetchHimalayasOffers(
         relevance: scoreOfferText(
           job.title!,
           [...(job.categories ?? []), ...(job.parentCategories ?? [])].join(" "),
-          filterTerms,
+          filterMatchers,
         ),
       }))
       .filter((x) => x.relevance > 0)
@@ -2434,49 +2495,72 @@ async function fetchHimalayasOffers(
   }
 }
 
+export type WwrRssTagName =
+  | "title"
+  | "skills"
+  | "category"
+  | "region"
+  | "link"
+  | "guid"
+  | "description";
+
+export const WWR_RSS_TAG_PATTERNS: Readonly<Record<WwrRssTagName, RegExp>> = {
+  title: /<title>([\s\S]*?)<\/title>/,
+  skills: /<skills>([\s\S]*?)<\/skills>/,
+  category: /<category>([\s\S]*?)<\/category>/,
+  region: /<region>([\s\S]*?)<\/region>/,
+  link: /<link>([\s\S]*?)<\/link>/,
+  guid: /<guid>([\s\S]*?)<\/guid>/,
+  description: /<description>([\s\S]*?)<\/description>/,
+};
+
+export function extractWwrRssTag(item: string, name: WwrRssTagName): string {
+  return decodeEntities(item.match(WWR_RSS_TAG_PATTERNS[name])?.[1] ?? "").trim();
+}
+
 async function fetchWwrOffers(
-  filterTerms: string[],
+  filterMatchers: readonly CompiledTermMatcher[],
   limit: number,
   timeoutMs = 5000,
+  signal?: AbortSignal,
 ): Promise<RawWebOffer[]> {
-  const res = await fetchTextWithTimeout("https://weworkremotely.com/remote-jobs.rss", timeoutMs);
+  if (signal?.aborted) return [];
+  const res = await fetchTextWithTimeout("https://weworkremotely.com/remote-jobs.rss", timeoutMs, signal);
   if (!res.ok) return [];
-  const tag = (item: string, name: string) =>
-    decodeEntities(item.match(new RegExp(`<${name}>([\\s\\S]*?)<\\/${name}>`))?.[1] ?? "").trim();
   const scored: Array<{
     item: string;
     relevance: number;
     title: string;
     company: string;
     role: string;
+    skills: string;
+    category: string;
   }> = [];
   for (const match of res.text.matchAll(/<item>([\s\S]*?)<\/item>/gi)) {
     const item = match[1]!;
-    const title = tag(item, "title");
+    const title = extractWwrRssTag(item, "title");
     const splitAt = title.indexOf(":");
     if (splitAt <= 0) continue;
     const company = title.slice(0, splitAt).trim();
     const role = title.slice(splitAt + 1).trim();
     if (!company || !role) continue;
-    const relevance = scoreOfferText(
-      role,
-      `${tag(item, "skills")} ${tag(item, "category")}`,
-      filterTerms,
-    );
-    if (relevance > 0) scored.push({ item, relevance, title, company, role });
+    const skills = extractWwrRssTag(item, "skills");
+    const category = extractWwrRssTag(item, "category");
+    const relevance = scoreOfferText(role, `${skills} ${category}`, filterMatchers);
+    if (relevance > 0) scored.push({ item, relevance, title, company, role, skills, category });
   }
   scored.sort((a, b) => b.relevance - a.relevance);
-  return scored.slice(0, limit).map(({ item, company, role, relevance }) => ({
+  return scored.slice(0, limit).map(({ item, company, role, relevance, skills, category }) => ({
     company,
     role,
-    location: tag(item, "region") || "Remote",
+    location: extractWwrRssTag(item, "region") || "Remote",
     relevance,
     sourceKind: "posting",
     source: "We Work Remotely RSS",
-    sourceUrl: tag(item, "link") || tag(item, "guid"),
+    sourceUrl: extractWwrRssTag(item, "link") || extractWwrRssTag(item, "guid"),
     companyUrl: "",
-    snippet: plainText(tag(item, "description")),
-    tags: [tag(item, "category"), tag(item, "skills")].filter(Boolean).slice(0, 6),
+    snippet: plainText(extractWwrRssTag(item, "description")),
+    tags: [category, skills].filter(Boolean).slice(0, 6),
   }));
 }
 
@@ -2571,13 +2655,14 @@ const GREENHOUSE_BOARDS: Array<{
 ];
 
 async function fetchGreenhouseOffers(
-  filterTerms: string[],
+  filterMatchers: readonly CompiledTermMatcher[],
   limit: number,
   scale: CompanyScale,
   timeoutMs = 4500,
   maxBoards = 4,
+  signal?: AbortSignal,
 ): Promise<RawWebOffer[]> {
-  if (scale === "startup" || filterTerms.length === 0) return [];
+  if (signal?.aborted || scale === "startup" || filterMatchers.length === 0) return [];
   const perBoard = Math.max(2, Math.ceil(limit / 2));
   const offset = Math.floor(Date.now() / (5 * 60 * 1000)) % GREENHOUSE_BOARDS.length;
   const selectedBoards = Array.from(
@@ -2586,9 +2671,11 @@ async function fetchGreenhouseOffers(
   );
   const groups = await Promise.all(
     selectedBoards.map(async (board) => {
+      if (signal?.aborted) return [];
       const res = await fetchTextWithTimeout(
         `https://boards-api.greenhouse.io/v1/boards/${board.token}/jobs`,
         timeoutMs,
+        signal,
       );
       if (!res.ok) return [];
       try {
@@ -2604,7 +2691,7 @@ async function fetchGreenhouseOffers(
           .filter((job) => job?.title && job?.absolute_url)
           .map((job) => ({
             job,
-            relevance: scoreOfferText(job.title!, "", filterTerms),
+            relevance: scoreOfferText(job.title!, "", filterMatchers),
           }))
           .filter((x) => x.relevance > 0)
           .sort((a, b) => b.relevance - a.relevance)
@@ -2632,15 +2719,109 @@ async function fetchGreenhouseOffers(
   return groups.flat().slice(0, Math.max(limit * 2, 12));
 }
 
-// Job feeds omit employer URLs. Only accept links attributed to the hiring
-// organization itself, never the board's own profile or an inferred domain.
-export async function employerSiteFromPosting(postingUrl: string): Promise<string> {
+export interface ResolveCompanyWebsiteUrlOptions {
+  signal?: AbortSignal;
+}
+
+const SUPPORTED_POSTING_HOST_RE = /^(www\.)?(remotive|arbeitnow)\.com$/;
+const POSTING_EXCLUDED_HOST_RE =
+  /(^|\.)(remotive\.com|arbeitnow\.com|linkedin\.com|facebook\.com|instagram\.com|twitter\.com|x\.com)$/i;
+
+const COMPANY_URL_CACHE_MAX_ENTRIES = 500;
+const COMPANY_URL_POSITIVE_TTL_MS = 15 * 60 * 1000;
+const COMPANY_URL_NEGATIVE_TTL_MS = 60 * 1000;
+
+interface CompanyUrlCacheEntry {
+  value: string;
+  expiresAt: number;
+}
+
+interface InFlightCompanyUrlLookup {
+  promise: Promise<string>;
+  controller: AbortController;
+  waiters: number;
+}
+
+const companyWebsiteUrlCache = new Map<string, CompanyUrlCacheEntry>();
+const inFlightCompanyWebsiteLookups = new Map<string, InFlightCompanyUrlLookup>();
+
+export function clearCompanyWebsiteUrlCache(): void {
+  companyWebsiteUrlCache.clear();
+  inFlightCompanyWebsiteLookups.clear();
+}
+
+function extractAbortSignal(options?: ResolveCompanyWebsiteUrlOptions | AbortSignal): AbortSignal | undefined {
+  if (!options) return undefined;
+  return options instanceof AbortSignal ? options : options.signal;
+}
+
+function linkAbortSignal(parent: AbortSignal | undefined, child: AbortController): () => void {
+  if (!parent) return () => {};
+  const onAbort = () => {
+    if (!child.signal.aborted) {
+      child.abort(parent.reason ?? new DOMException("Aborted", "AbortError"));
+    }
+  };
+  if (parent.aborted) {
+    onAbort();
+    return () => {};
+  }
+  parent.addEventListener("abort", onAbort, { once: true });
+  return () => {
+    parent.removeEventListener("abort", onAbort);
+  };
+}
+
+function normalizeSupportedPostingUrl(postingUrl?: string): string {
   if (!postingUrl || !URL.canParse(postingUrl)) return "";
   const posting = new URL(postingUrl);
-  if (posting.protocol !== "https:" || !/^(www\.)?(remotive|arbeitnow)\.com$/.test(posting.hostname))
+  if (posting.protocol !== "https:" || !SUPPORTED_POSTING_HOST_RE.test(posting.hostname)) {
     return "";
+  }
+  return `${posting.origin}${posting.pathname}${posting.search}`;
+}
+
+function getCachedCompanyWebsiteUrl(key: string): string | undefined {
+  const entry = companyWebsiteUrlCache.get(key);
+  if (!entry) return undefined;
+  if (Date.now() >= entry.expiresAt) {
+    companyWebsiteUrlCache.delete(key);
+    return undefined;
+  }
+  // Refresh LRU recency
+  companyWebsiteUrlCache.delete(key);
+  companyWebsiteUrlCache.set(key, entry);
+  return entry.value;
+}
+
+function setCachedCompanyWebsiteUrl(key: string, value: string): void {
+  const ttlMs = value ? COMPANY_URL_POSITIVE_TTL_MS : COMPANY_URL_NEGATIVE_TTL_MS;
+  if (companyWebsiteUrlCache.has(key)) {
+    companyWebsiteUrlCache.delete(key);
+  }
+  companyWebsiteUrlCache.set(key, {
+    value,
+    expiresAt: Date.now() + ttlMs,
+  });
+  while (companyWebsiteUrlCache.size > COMPANY_URL_CACHE_MAX_ENTRIES) {
+    const oldestKey = companyWebsiteUrlCache.keys().next().value;
+    if (oldestKey === undefined) break;
+    companyWebsiteUrlCache.delete(oldestKey);
+  }
+}
+
+// Job feeds omit employer URLs. Only accept links attributed to the hiring
+// organization itself, never the board's own profile or an inferred domain.
+export async function employerSiteFromPosting(
+  postingUrl: string,
+  options?: ResolveCompanyWebsiteUrlOptions | AbortSignal,
+): Promise<string> {
+  const signal = extractAbortSignal(options);
+  if (signal?.aborted) return "";
+  const normalizedPosting = normalizeSupportedPostingUrl(postingUrl);
+  if (!normalizedPosting) return "";
   try {
-    const res = await safeFetch(posting.href, {
+    const res = await safeFetch(normalizedPosting, {
       allowedProtocols: ["https:"],
       allowNonStandardPorts: false,
       timeoutMs: 5500,
@@ -2648,6 +2829,7 @@ export async function employerSiteFromPosting(postingUrl: string): Promise<strin
       maxBytes: 512_000,
       truncateBody: true,
       headers: { "User-Agent": USER_AGENT },
+      signal,
     });
     if (!res.ok) {
       await res.cancel();
@@ -2675,9 +2857,7 @@ export async function employerSiteFromPosting(postingUrl: string): Promise<strin
               site.username ||
               site.password ||
               site.port ||
-              /(^|\.)(remotive\.com|arbeitnow\.com|linkedin\.com|facebook\.com|instagram\.com|twitter\.com|x\.com)$/i.test(
-                site.hostname,
-              )
+              POSTING_EXCLUDED_HOST_RE.test(site.hostname)
             )
               continue;
             return site.href;
@@ -2694,56 +2874,53 @@ export async function employerSiteFromPosting(postingUrl: string): Promise<strin
 const AGGREGATOR_HOST_RE =
   /(^|\.)(remotive\.com|arbeitnow\.com|linkedin\.com|facebook\.com|instagram\.com|twitter\.com|x\.com|glassdoor\.com|indeed\.com|crunchbase\.com|wikipedia\.org|github\.com|greenhouse\.io|lever\.co|ashbyhq\.com|workable\.com|bamboohr\.com|wellfound\.com)$/i;
 
-/**
- * Resolves a company's real official homepage URL when a job feed omits companyUrl.
- * Order: posting JSON-LD -> Clearbit company domain autocomplete -> verified brand .com/.ai/.io probe.
- */
-export async function resolveCompanyWebsiteUrl(
-  companyName: string,
-  postingUrl?: string,
-): Promise<string> {
-  if (postingUrl) {
-    const fromPosting = await employerSiteFromPosting(postingUrl);
-    if (fromPosting) return fromPosting;
-  }
-
-  const cleanName = companyName
-    .replace(/\b(inc|llc|ltd|corp|co|gmbh|sas|bv|plc|technologies|technology|labs|ai)\b\.?/gi, " ")
-    .replace(/[（(][^）)]*[）)]/g, " ")
-    .replace(/\s+/g, " ")
-    .trim();
-  if (!cleanName || cleanName.length < 2) return "";
-
-  // 1. Clearbit company autocomplete (fast, accurate official domain lookup)
+async function resolveFromClearbit(cleanName: string, signal: AbortSignal): Promise<string> {
+  if (signal.aborted) return "";
   try {
     const res = await fetch(
       `https://autocomplete.clearbit.com/v1/companies/suggest?query=${encodeURIComponent(cleanName)}`,
-      { signal: AbortSignal.timeout(3000), headers: { "User-Agent": USER_AGENT } },
+      { signal: combineAbortSignal(3000, signal), headers: { "User-Agent": USER_AGENT } },
     );
-    if (res.ok) {
-      const suggestions = (await res.json()) as Array<{ name?: string; domain?: string }>;
-      const targetNorm = cleanName.toLowerCase().replace(/[^a-z0-9\u4e00-\u9fa5]/g, "");
-      const matched = suggestions.find((s) => {
+    if (!res.ok) return "";
+    const suggestions = (await res.json()) as Array<{ name?: string; domain?: string }>;
+    if (!Array.isArray(suggestions)) return "";
+    const targetNorm = cleanName.toLowerCase().replace(/[^a-z0-9\u4e00-\u9fa5]/g, "");
+    const matched =
+      suggestions.find((s) => {
         if (!s.domain || AGGREGATOR_HOST_RE.test(s.domain)) return false;
         const sNorm = (s.name ?? "").toLowerCase().replace(/[^a-z0-9\u4e00-\u9fa5]/g, "");
         return sNorm === targetNorm || sNorm.startsWith(targetNorm) || targetNorm.startsWith(sNorm);
       }) ?? suggestions.find((s) => s.domain && !AGGREGATOR_HOST_RE.test(s.domain));
 
-      if (matched?.domain) {
-        return `https://${matched.domain.replace(/^https?:\/\//i, "").replace(/\/+$/, "")}/`;
-      }
+    if (matched?.domain) {
+      return `https://${matched.domain.replace(/^https?:\/\//i, "").replace(/\/+$/, "")}/`;
     }
   } catch {
     // continue to fallback
   }
+  return "";
+}
 
-  // 2. Direct verified domain probe for concise ASCII brand names (e.g. Qonto -> https://qonto.com/)
-  const slug = cleanName.toLowerCase().replace(/[^a-z0-9]/g, "");
-  if (slug.length >= 3 && slug.length <= 24) {
-    const tlds = ["com", "ai", "io"] as const;
-    const probeResults = await Promise.allSettled(
-      tlds.map(async (tld): Promise<string> => {
-        const candidate = `https://${slug}.${tld}/`;
+async function resolveFromTldProbes(slug: string, signal: AbortSignal): Promise<string> {
+  if (signal.aborted) return "";
+  const tlds = ["com", "ai", "io"] as const;
+  const controllers = tlds.map(() => new AbortController());
+  const cleanups = controllers.map((c) => linkAbortSignal(signal, c));
+
+  const abortLowerTlds = (fromIndex: number) => {
+    for (let i = fromIndex; i < controllers.length; i++) {
+      if (!controllers[i].signal.aborted) {
+        controllers[i].abort(new DOMException("Superseded by higher-priority TLD", "AbortError"));
+      }
+    }
+  };
+
+  const probePromises = tlds.map((tld, idx): Promise<string> => {
+    const candidate = `https://${slug}.${tld}/`;
+    const probeController = controllers[idx];
+    return (async (): Promise<string> => {
+      if (probeController.signal.aborted) return "";
+      try {
         const probe = await safeFetch(candidate, {
           method: "HEAD",
           allowedProtocols: ["https:"],
@@ -2751,31 +2928,245 @@ export async function resolveCompanyWebsiteUrl(
           timeoutMs: 2500,
           maxRedirects: 3,
           headers: { "User-Agent": USER_AGENT },
+          signal: probeController.signal,
         });
         if (probe.ok || (probe.status >= 300 && probe.status < 400)) {
-          const finalUrl = probe.url && URL.canParse(probe.url) ? new URL(probe.url) : new URL(candidate);
+          const finalUrl =
+            probe.url && URL.canParse(probe.url) ? new URL(probe.url) : new URL(candidate);
           if (finalUrl.protocol === "https:" && !AGGREGATOR_HOST_RE.test(finalUrl.hostname)) {
             return `${finalUrl.origin}/`;
           }
         }
-        return "";
-      }),
-    );
-    for (const result of probeResults) {
-      if (result.status === "fulfilled" && result.value) {
-        return result.value;
+      } catch {
+        // ignore failed or aborted probe
       }
-    }
-  }
+      return "";
+    })().then((url) => {
+      if (url) {
+        abortLowerTlds(idx + 1);
+      }
+      return url;
+    });
+  });
 
-  return "";
+  try {
+    for (const p of probePromises) {
+      const value = await p;
+      if (value) return value;
+    }
+    return "";
+  } finally {
+    for (const cleanup of cleanups) cleanup();
+  }
 }
 
-async function fetchV2exJobOffers(filterTerms: string[], limit: number): Promise<RawWebOffer[]> {
+async function executeParallelCompanyWebsiteResolution(
+  normalizedPostingUrl: string,
+  cleanName: string,
+  slug: string,
+  sharedSignal: AbortSignal,
+): Promise<string> {
+  if (sharedSignal.aborted) return "";
+
+  const stage1Controller = new AbortController();
+  const stage2Controller = new AbortController();
+  const stage3Controller = new AbortController();
+
+  const cleanups = [
+    linkAbortSignal(sharedSignal, stage1Controller),
+    linkAbortSignal(sharedSignal, stage2Controller),
+    linkAbortSignal(sharedSignal, stage3Controller),
+  ];
+
+  const abortControllerSafely = (controller: AbortController, reason: string) => {
+    if (!controller.signal.aborted) {
+      controller.abort(new DOMException(reason, "AbortError"));
+    }
+  };
+
+  const hasPostingStage = Boolean(normalizedPostingUrl);
+  const hasClearbitStage = cleanName.length >= 2;
+  const hasTldStage = hasClearbitStage && slug.length >= 3 && slug.length <= 24;
+
+  // Launch all eligible stages concurrently before awaiting any of them
+  const stage1Promise = hasPostingStage
+    ? employerSiteFromPosting(normalizedPostingUrl, { signal: stage1Controller.signal })
+        .catch(() => "")
+        .then((url) => {
+          if (url) {
+            abortControllerSafely(stage2Controller, "Superseded by posting URL");
+            abortControllerSafely(stage3Controller, "Superseded by posting URL");
+          }
+          return url;
+        })
+    : null;
+
+  const stage2Promise = hasClearbitStage
+    ? resolveFromClearbit(cleanName, stage2Controller.signal)
+        .catch(() => "")
+        .then((url) => {
+          if (url) {
+            abortControllerSafely(stage3Controller, "Superseded by Clearbit URL");
+          }
+          return url;
+        })
+    : null;
+
+  const stage3Promise = hasTldStage
+    ? resolveFromTldProbes(slug, stage3Controller.signal).catch(() => "")
+    : null;
+
+  try {
+    if (stage1Promise) {
+      const fromPosting = await stage1Promise;
+      if (fromPosting) return fromPosting;
+    }
+    if (stage2Promise) {
+      const fromClearbit = await stage2Promise;
+      if (fromClearbit) return fromClearbit;
+    }
+    if (stage3Promise) {
+      const fromProbe = await stage3Promise;
+      if (fromProbe) return fromProbe;
+    }
+    return "";
+  } finally {
+    for (const cleanup of cleanups) cleanup();
+  }
+}
+
+function awaitLookupWithSignal(
+  cacheKey: string,
+  entry: InFlightCompanyUrlLookup,
+  signal?: AbortSignal,
+): Promise<string> {
+  entry.waiters += 1;
+  if (!signal) {
+    return entry.promise;
+  }
+  if (signal.aborted) {
+    entry.waiters -= 1;
+    if (entry.waiters <= 0) {
+      if (inFlightCompanyWebsiteLookups.get(cacheKey) === entry) {
+        inFlightCompanyWebsiteLookups.delete(cacheKey);
+      }
+      if (!entry.controller.signal.aborted) {
+        entry.controller.abort(signal.reason ?? new DOMException("Aborted", "AbortError"));
+      }
+    }
+    return Promise.resolve("");
+  }
+
+  return new Promise<string>((resolve) => {
+    let settled = false;
+    const onAbort = () => {
+      if (settled) return;
+      settled = true;
+      entry.waiters -= 1;
+      if (entry.waiters <= 0) {
+        if (inFlightCompanyWebsiteLookups.get(cacheKey) === entry) {
+          inFlightCompanyWebsiteLookups.delete(cacheKey);
+        }
+        if (!entry.controller.signal.aborted) {
+          entry.controller.abort(signal.reason ?? new DOMException("Aborted", "AbortError"));
+        }
+      }
+      resolve("");
+    };
+
+    signal.addEventListener("abort", onAbort, { once: true });
+
+    entry.promise.then(
+      (result) => {
+        if (settled) return;
+        settled = true;
+        signal.removeEventListener("abort", onAbort);
+        resolve(result);
+      },
+      () => {
+        if (settled) return;
+        settled = true;
+        signal.removeEventListener("abort", onAbort);
+        resolve("");
+      },
+    );
+  });
+}
+
+/**
+ * Resolves a company's real official homepage URL when a job feed omits companyUrl.
+ * Launches eligible stages in parallel with strict precedence:
+ * posting JSON-LD > Clearbit company domain autocomplete > verified brand .com/.ai/.io probe.
+ */
+export async function resolveCompanyWebsiteUrl(
+  companyName: string,
+  postingUrl?: string,
+  options?: ResolveCompanyWebsiteUrlOptions | AbortSignal,
+): Promise<string> {
+  const signal = extractAbortSignal(options);
+  if (signal?.aborted) return "";
+
+  const normalizedPostingUrl = normalizeSupportedPostingUrl(postingUrl);
+  const cleanName = (companyName ?? "")
+    .replace(/\b(inc|llc|ltd|corp|co|gmbh|sas|bv|plc|technologies|technology|labs|ai)\b\.?/gi, " ")
+    .replace(/[（(][^）)]*[）)]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+
+  const hasPostingStage = Boolean(normalizedPostingUrl);
+  const hasClearbitStage = cleanName.length >= 2;
+  if (!hasPostingStage && !hasClearbitStage) return "";
+
+  const cacheKey = `${hasClearbitStage ? cleanName.toLowerCase() : ""}|${normalizedPostingUrl}`;
+  const cached = getCachedCompanyWebsiteUrl(cacheKey);
+  if (cached !== undefined) return cached;
+
+  let inFlight = inFlightCompanyWebsiteLookups.get(cacheKey);
+  if (!inFlight) {
+    const slug = hasClearbitStage ? cleanName.toLowerCase().replace(/[^a-z0-9]/g, "") : "";
+    const controller = new AbortController();
+    const entry: InFlightCompanyUrlLookup = {
+      controller,
+      waiters: 0,
+      promise: Promise.resolve(""),
+    };
+    entry.promise = executeParallelCompanyWebsiteResolution(
+      normalizedPostingUrl,
+      cleanName,
+      slug,
+      controller.signal,
+    )
+      .catch(() => "")
+      .then((result) => {
+        if (!controller.signal.aborted) {
+          setCachedCompanyWebsiteUrl(cacheKey, result);
+        }
+        return result;
+      })
+      .finally(() => {
+        if (inFlightCompanyWebsiteLookups.get(cacheKey) === entry) {
+          inFlightCompanyWebsiteLookups.delete(cacheKey);
+        }
+      });
+    inFlightCompanyWebsiteLookups.set(cacheKey, entry);
+    inFlight = entry;
+  }
+
+  return awaitLookupWithSignal(cacheKey, inFlight, signal);
+}
+
+async function fetchV2exJobOffers(
+  filterTerms: string[],
+  limit: number,
+  signal?: AbortSignal,
+): Promise<RawWebOffer[]> {
+  if (signal?.aborted) return [];
   try {
     const res = await fetchWithTimeout(
       "https://www.v2ex.com/api/topics/show.json?node_name=jobs",
       5500,
+      "GET",
+      signal,
     );
     if (!res.ok) return [];
     const topics = (await res.json()) as Array<{
@@ -2830,11 +3221,18 @@ async function fetchV2exJobOffers(filterTerms: string[], limit: number): Promise
   }
 }
 
-async function fetchEleduckJobOffers(filterTerms: string[], limit: number): Promise<RawWebOffer[]> {
+async function fetchEleduckJobOffers(
+  filterTerms: string[],
+  limit: number,
+  signal?: AbortSignal,
+): Promise<RawWebOffer[]> {
+  if (signal?.aborted) return [];
   try {
     const res = await fetchWithTimeout(
       "https://svc.eleduck.com/api/v1/posts?category=5&page=1",
       5500,
+      "GET",
+      signal,
     );
     if (!res.ok) return [];
     const data = (await res.json()) as {
@@ -2923,13 +3321,18 @@ function inferCompanySizeFromScale(scale?: string): RawWebOffer["companySize"] {
  * Nowcoder (牛客广场) official public internship & campus job search API.
  * Covers hundreds of real Chinese tech/AI/internet companies with full JD, salary, and city.
  */
-async function fetchNowcoderJobOffers(query: string, limit: number): Promise<RawWebOffer[]> {
+async function fetchNowcoderJobOffers(
+  query: string,
+  limit: number,
+  signal?: AbortSignal,
+): Promise<RawWebOffer[]> {
+  if (signal?.aborted) return [];
   const isCampus = /校招|应届|秋招|春招/.test(query) && !/实习/.test(query);
   const keyword = cleanDomesticKeyword(query).slice(0, 24);
   try {
     const res = await fetch("https://www.nowcoder.com/np-api/u/job/square-search", {
       method: "POST",
-      signal: AbortSignal.timeout(5500),
+      signal: combineAbortSignal(5500, signal),
       headers: {
         "User-Agent": USER_AGENT,
         "Content-Type": "application/json",
@@ -3013,14 +3416,19 @@ async function fetchNowcoderJobOffers(query: string, limit: number): Promise<Raw
  * Xiaohongshu (小红书) official campus/intern careers API.
  * Often includes direct team/HR emails inside job qualifications.
  */
-async function fetchXiaohongshuJobOffers(query: string, limit: number): Promise<RawWebOffer[]> {
+async function fetchXiaohongshuJobOffers(
+  query: string,
+  limit: number,
+  signal?: AbortSignal,
+): Promise<RawWebOffer[]> {
+  if (signal?.aborted) return [];
   const keyword = cleanDomesticKeyword(query).slice(0, 20);
   try {
     const res = await fetch(
       "https://job.xiaohongshu.com/websiterecruit/position/pageQueryPosition",
       {
         method: "POST",
-        signal: AbortSignal.timeout(5000),
+        signal: combineAbortSignal(5000, signal),
         headers: {
           "User-Agent": USER_AGENT,
           "Content-Type": "application/json",
@@ -3076,14 +3484,19 @@ async function fetchXiaohongshuJobOffers(query: string, limit: number): Promise<
 /**
  * Kuaishou (快手) official campus/intern careers API.
  */
-async function fetchKuaishouJobOffers(query: string, limit: number): Promise<RawWebOffer[]> {
+async function fetchKuaishouJobOffers(
+  query: string,
+  limit: number,
+  signal?: AbortSignal,
+): Promise<RawWebOffer[]> {
+  if (signal?.aborted) return [];
   const keyword = cleanDomesticKeyword(query).slice(0, 20);
   try {
     const res = await fetch(
       "https://campus.kuaishou.cn/recruit/campus/e/api/v1/open/positions/simple",
       {
         method: "POST",
-        signal: AbortSignal.timeout(5000),
+        signal: combineAbortSignal(5000, signal),
         headers: {
           "User-Agent": USER_AGENT,
           "Content-Type": "application/json",
@@ -3138,12 +3551,19 @@ async function fetchKuaishouJobOffers(query: string, limit: number): Promise<Raw
 /**
  * Tencent (腾讯) official careers API.
  */
-async function fetchTencentJobOffers(query: string, limit: number): Promise<RawWebOffer[]> {
+async function fetchTencentJobOffers(
+  query: string,
+  limit: number,
+  signal?: AbortSignal,
+): Promise<RawWebOffer[]> {
+  if (signal?.aborted) return [];
   const keyword = cleanDomesticKeyword(query).slice(0, 20);
   try {
     const res = await fetchWithTimeout(
       `https://careers.tencent.com/tencentcareer/api/post/Query?keyword=${encodeURIComponent(keyword)}&pageIndex=1&pageSize=${Math.min(4, Math.max(2, limit))}&language=zh-cn&area=cn`,
       5000,
+      "GET",
+      signal,
     );
     if (!res.ok) return [];
     const json = (await res.json()) as {
@@ -3185,7 +3605,9 @@ async function fetchDeepSeekSearchOffers(
   query: string,
   limit: number,
   scale: CompanyScale,
+  signal?: AbortSignal,
 ): Promise<RawWebOffer[]> {
+  if (signal?.aborted) return [];
   const apiKey = process.env.DEEPSEEK_API_KEY?.trim();
   if (!apiKey) return [];
   const baseHost = (process.env.DEEPSEEK_BASE_URL?.trim() || "https://api.deepseek.com")
@@ -3243,6 +3665,7 @@ async function fetchDeepSeekSearchOffers(
   };
 
   async function runOne(ch: { channel: string; q: string; count: number; priority: number }) {
+    if (signal?.aborted) return [] as Array<{ ch: typeof ch; item: DsSearchResult }>;
     try {
       const res = await fetch(endpoint, {
         method: "POST",
@@ -3250,7 +3673,7 @@ async function fetchDeepSeekSearchOffers(
           "Content-Type": "application/json",
           Authorization: `Bearer ${apiKey}`,
         },
-        signal: AbortSignal.timeout(7500),
+        signal: combineAbortSignal(7500, signal),
         body: JSON.stringify({
           query: ch.q,
           count: ch.count,
@@ -3354,14 +3777,19 @@ async function fetchDeepSeekSearchOffers(
     .slice(0, limit);
 }
 
-async function fetchTavilyOffers(query: string, limit: number): Promise<RawWebOffer[]> {
+async function fetchTavilyOffers(
+  query: string,
+  limit: number,
+  signal?: AbortSignal,
+): Promise<RawWebOffer[]> {
+  if (signal?.aborted) return [];
   const apiKey = process.env.TAVILY_API_KEY?.trim();
   if (!apiKey) return [];
   try {
     const res = await fetch("https://api.tavily.com/search", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      signal: AbortSignal.timeout(7000),
+      signal: combineAbortSignal(7000, signal),
       body: JSON.stringify({
         api_key: apiKey,
         query: `${query} hiring OR jobs OR 招聘 (site:zhipin.com OR site:shixiseng.com OR site:nowcoder.com OR site:maimai.cn OR site:linkedin.com/jobs OR site:jobs.ashbyhq.com OR site:boards.greenhouse.io OR site:jobs.lever.co OR site:ycombinator.com/companies)`,
@@ -3412,14 +3840,19 @@ async function fetchTavilyOffers(query: string, limit: number): Promise<RawWebOf
   }
 }
 
-async function fetchSearxngOffers(query: string, limit: number): Promise<RawWebOffer[]> {
+async function fetchSearxngOffers(
+  query: string,
+  limit: number,
+  signal?: AbortSignal,
+): Promise<RawWebOffer[]> {
+  if (signal?.aborted) return [];
   const base = process.env.SEARXNG_URL?.trim().replace(/\/+$/, "");
   if (!base) return [];
   try {
     const searchUrl = `${base}/search?q=${encodeURIComponent(
       `${query} jobs OR careers OR 招聘`,
     )}&format=json&language=auto`;
-    const res = await fetchWithTimeout(searchUrl, 6500);
+    const res = await fetchWithTimeout(searchUrl, 6500, "GET", signal);
     if (!res.ok) return [];
     const data = (await res.json()) as {
       results?: Array<{ title?: string; url?: string; content?: string }>;
@@ -3460,7 +3893,11 @@ async function fetchSearxngOffers(query: string, limit: number): Promise<RawWebO
   }
 }
 
-async function enrichShortPostingSnippets(offers: RawWebOffer[]): Promise<RawWebOffer[]> {
+async function enrichShortPostingSnippets(
+  offers: RawWebOffer[],
+  signal?: AbortSignal,
+): Promise<RawWebOffer[]> {
+  if (signal?.aborted) return offers;
   const toEnrich = offers
     .filter(
       (o) =>
@@ -3473,12 +3910,14 @@ async function enrichShortPostingSnippets(offers: RawWebOffer[]): Promise<RawWeb
 
   await Promise.allSettled(
     toEnrich.map(async (offer) => {
+      if (signal?.aborted) return;
       try {
         const validated = await validateSafeUrl(offer.sourceUrl, {
           allowedProtocols: ["https:"],
           allowNonStandardPorts: false,
         });
-        const res = await fetchWithTimeout(`https://r.jina.ai/${validated.url.href}`, 4500);
+        if (signal?.aborted) return;
+        const res = await fetchWithTimeout(`https://r.jina.ai/${validated.url.href}`, 4500, "GET", signal);
         if (!res.ok) {
           await res.cancel();
           return;
@@ -3506,7 +3945,7 @@ interface CachedLiveFeed {
   offers: RawWebOffer[];
 }
 
-function getLiveFeedCache(): Map<string, CachedLiveFeed> {
+export function getLiveFeedCache(): Map<string, CachedLiveFeed> {
   const g = globalThis as unknown as { __offerhuntLiveFeedCache?: Map<string, CachedLiveFeed> };
   if (!g.__offerhuntLiveFeedCache) g.__offerhuntLiveFeedCache = new Map();
   return g.__offerhuntLiveFeedCache;
@@ -3519,12 +3958,14 @@ export async function searchInternetOffers(params: {
   salt?: string;
   excludeCompanies?: string[];
   limit?: number;
+  signal?: AbortSignal;
 }): Promise<{
   offers: RawWebOffer[];
   liveFetchedCount: number;
   sourcesTried: string[];
   expandedQueries: string[];
 }> {
+  const signal = params.signal;
   const limit = Math.min(Math.max(params.limit ?? 8, 1), 16);
   const scale: CompanyScale = params.companyScale ?? "all";
   const salt = params.salt || `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
@@ -3596,6 +4037,8 @@ export async function searchInternetOffers(params: {
   if (cachedFeed && cachedFeed.expiresAt > Date.now()) {
     liveOffers = cachedFeed.offers;
     sourcesTried.push("edge-cache-hit");
+  } else if (signal?.aborted) {
+    liveOffers = [];
   } else {
     const isChineseQuery = /[\u4e00-\u9fa5]/.test(plan.originalQuery);
     const hasDeepSeek = Boolean(process.env.DEEPSEEK_API_KEY?.trim());
@@ -3621,49 +4064,49 @@ export async function searchInternetOffers(params: {
       tavily,
       searxng,
     ] = await Promise.all([
-      isChineseQuery ? fetchNowcoderJobOffers(plan.originalQuery, fetchLimit) : Promise.resolve([]),
+      isChineseQuery ? fetchNowcoderJobOffers(plan.originalQuery, fetchLimit, signal) : Promise.resolve([]),
       isChineseQuery && !hasDeepSeek && scale !== "startup"
-        ? fetchXiaohongshuJobOffers(plan.originalQuery, fetchLimit)
+        ? fetchXiaohongshuJobOffers(plan.originalQuery, fetchLimit, signal)
         : Promise.resolve([]),
       isChineseQuery && !hasDeepSeek && scale !== "startup"
-        ? fetchKuaishouJobOffers(plan.originalQuery, fetchLimit)
+        ? fetchKuaishouJobOffers(plan.originalQuery, fetchLimit, signal)
         : Promise.resolve([]),
       isChineseQuery && scale !== "startup"
-        ? fetchTencentJobOffers(plan.originalQuery, fetchLimit)
+        ? fetchTencentJobOffers(plan.originalQuery, fetchLimit, signal)
         : Promise.resolve([]),
-      isChineseQuery ? fetchV2exJobOffers(plan.filterTerms, fetchLimit) : Promise.resolve([]),
+      isChineseQuery ? fetchV2exJobOffers(plan.filterTerms, fetchLimit, signal) : Promise.resolve([]),
       isChineseQuery && !hasDeepSeek
-        ? fetchEleduckJobOffers(plan.filterTerms, fetchLimit)
+        ? fetchEleduckJobOffers(plan.filterTerms, fetchLimit, signal)
         : Promise.resolve([]),
       runGlobalBoards
-        ? fetchRemotiveOffers(plan.englishQueries[0] ?? plan.originalQuery, plan.filterTerms, fetchLimit)
+        ? fetchRemotiveOffers(plan.englishQueries[0] ?? plan.originalQuery, plan.filterMatchers, fetchLimit, 4500, signal)
         : Promise.resolve([]),
       runGlobalBoards && !hasDeepSeek
-        ? fetchArbeitnowOffers(plan.filterTerms, fetchLimit)
+        ? fetchArbeitnowOffers(plan.filterMatchers, fetchLimit, 4500, signal)
         : Promise.resolve([]),
       runGlobalBoards && !hasDeepSeek
-        ? fetchRemoteOkOffers(plan.filterTerms, fetchLimit)
+        ? fetchRemoteOkOffers(plan.filterMatchers, fetchLimit, 5000, signal)
         : Promise.resolve([]),
       runGlobalBoards && !hasDeepSeek && !isChineseQuery
-        ? fetchJobicyOffers(plan.filterTerms, fetchLimit)
+        ? fetchJobicyOffers(plan.filterMatchers, fetchLimit, 5000, signal)
         : Promise.resolve([]),
       runGlobalBoards && !hasDeepSeek
-        ? fetchHimalayasOffers(plan.filterTerms, fetchLimit)
+        ? fetchHimalayasOffers(plan.filterMatchers, fetchLimit, 5000, signal)
         : Promise.resolve([]),
       runGlobalBoards && !hasDeepSeek && !isChineseQuery
-        ? fetchWwrOffers(plan.filterTerms, fetchLimit)
+        ? fetchWwrOffers(plan.filterMatchers, fetchLimit, 5000, signal)
         : Promise.resolve([]),
       greenhouseLimit > 0
-        ? fetchGreenhouseOffers(plan.filterTerms, fetchLimit, scale, 4500, greenhouseLimit)
+        ? fetchGreenhouseOffers(plan.filterMatchers, fetchLimit, scale, 4500, greenhouseLimit, signal)
         : Promise.resolve([]),
-      fetchDeepSeekSearchOffers(plan.originalQuery, fetchLimit, scale),
-      fetchTavilyOffers(plan.originalQuery, fetchLimit),
-      fetchSearxngOffers(plan.originalQuery, fetchLimit),
+      fetchDeepSeekSearchOffers(plan.originalQuery, fetchLimit, scale, signal),
+      fetchTavilyOffers(plan.originalQuery, fetchLimit, signal),
+      fetchSearxngOffers(plan.originalQuery, fetchLimit, signal),
     ]);
     const remotive =
-      !runGlobalBoards || primaryRemotive.length > 0 || !plan.englishQueries[1]
+      signal?.aborted || !runGlobalBoards || primaryRemotive.length > 0 || !plan.englishQueries[1]
         ? primaryRemotive
-        : await fetchRemotiveOffers(plan.englishQueries[1], plan.filterTerms, fetchLimit, 3500);
+        : await fetchRemotiveOffers(plan.englishQueries[1], plan.filterMatchers, fetchLimit, 3500, signal);
 
     const domesticLive = [
       ...deepseekSearch.filter((o) => /BOSS直聘|字节|腾讯|小红书|nowcoder|shixiseng/i.test(`${o.source} ${o.company} ${o.sourceUrl}`)),
@@ -3690,7 +4133,7 @@ export async function searchInternetOffers(params: {
       .map(withKnownCompanySize)
       .filter((offer) => !allowedSizes || !offer.companySize || allowedSizes.includes(offer.companySize));
 
-    if (liveOffers.length > 0) {
+    if (!signal?.aborted && liveOffers.length > 0) {
       if (feedCache.size >= LIVE_FEED_CACHE_MAX) {
         const oldestKey = feedCache.keys().next().value;
         if (oldestKey) feedCache.delete(oldestKey);
@@ -3722,6 +4165,7 @@ export async function searchInternetOffers(params: {
       excludeCompanies,
       salt,
     }),
+    signal,
   );
 
   return {

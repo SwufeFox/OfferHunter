@@ -1,14 +1,14 @@
 "use client";
 
 import { memo, type RefObject, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
-import { MaterialVaultPanel } from "@/components/app/MaterialVaultPanel";
+import dynamic from "next/dynamic";
 import { useMaterialElements } from "@/components/material/MaterialProvider";
 import { AccessibleTextarea } from "@/components/ui/AccessibleControls";
 import { ElapsedTimer } from "@/components/ui/ElapsedTimer";
 import { useAnnounce } from "@/components/ui/LiveAnnouncer";
 import { StepStatusIndicator } from "@/components/ui/StepStatusIndicator";
 import { Tab, TabList, TabPanel, Tabs } from "@/components/ui/Tabs";
-import { TactileStepSlider, type StepSliderOption } from "@/components/ui/TactileStepSlider";
+import type { StepSliderOption, TactileStepSliderProps } from "@/components/ui/TactileStepSlider";
 import {
   ChevronDown,
   CornerDownLeft,
@@ -32,6 +32,44 @@ import { trackEvent } from "@/lib/telemetry/client";
 import type { ProgressStepEvent, RunSummary } from "@/lib/types";
 
 type MentorTone = "mild" | "sharp" | "roast";
+
+const MaterialVaultPanel = dynamic(
+  () =>
+    Promise.all([
+      import("@/components/app/MaterialVaultPanel"),
+      import("@/components/app/MaterialVaultPanel.css"),
+    ]).then(([m]) => m.MaterialVaultPanel),
+  {
+    loading: () => (
+      <div
+        role="status"
+        aria-live="polite"
+        className="flex min-h-[12rem] items-center justify-center py-8 text-xs text-[var(--md-sys-color-on-surface-variant)]"
+      >
+        正在加载素材库…
+      </div>
+    ),
+  },
+);
+
+const TactileStepSlider = dynamic<TactileStepSliderProps<MentorTone>>(
+  () =>
+    Promise.all([
+      import("@/components/ui/TactileStepSlider"),
+      import("@/components/ui/TactileStepSlider.css"),
+    ]).then(([m]) => m.TactileStepSlider),
+  {
+    loading: () => (
+      <div
+        role="status"
+        aria-live="polite"
+        className="py-3 text-center text-xs text-[var(--md-sys-color-on-surface-variant)]"
+      >
+        正在加载风格滑块…
+      </div>
+    ),
+  },
+);
 
 const MENTOR_TONES: readonly StepSliderOption<MentorTone>[] = [
   { id: "mild", label: "温和引导", emoji: "🍵", hint: "耐心鼓励，手把手拆解经历" },
@@ -498,6 +536,7 @@ const MentorChatComposer = memo(function MentorChatComposer({
               {tonePopoverOpen && (
                 <div
                   id={tonePopoverId}
+                  data-css-scope="tone-slider"
                   className="absolute bottom-full right-0 z-30 mb-2.5 w-[min(17.5rem,calc(100vw-2rem))] rounded-2xl border border-[var(--md-sys-color-outline-variant)]/80 bg-white p-4 shadow-xl sm:w-64 sm:p-3.5"
                 >
                   <TactileStepSlider
@@ -969,11 +1008,15 @@ export const ProfileMentorView = memo(function ProfileMentorView({
                 </TabList>
                 <div key={leftTab} className="short-vh-flow flex-1 overflow-y-auto px-5 py-5 sm:px-7">
                   <TabPanel value="materials">
-                    <MaterialVaultPanel
-                      materials={materials}
-                      avatarUrl={profile.avatarUrl}
-                      onStoreUpdated={onStoreUpdated}
-                    />
+                    {leftTab === "materials" && (
+                      <div data-css-scope="material-vault">
+                        <MaterialVaultPanel
+                          materials={materials}
+                          avatarUrl={profile.avatarUrl}
+                          onStoreUpdated={onStoreUpdated}
+                        />
+                      </div>
+                    )}
                   </TabPanel>
                   <TabPanel value="profile">
                     <div className="space-y-6 text-[13px] leading-relaxed">

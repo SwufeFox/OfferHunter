@@ -254,7 +254,9 @@ export async function POST(req: Request) {
               excludeCompanies: existingCompanies,
               targetCompanies,
               limit: 12,
+              signal: routeAbort.signal,
             });
+            if (routeAbort.signal.aborted) return;
 
             send("trace", {
               id: "scout-1",

@@ -19,8 +19,9 @@ import {
   projectClientOffer,
   projectClientProfile,
   projectClientResume,
+  readStoreKeys,
   resolveWorkspaceBlob,
-  updateStore,
+  updateStoreScoped,
   writeStore,
   type GeneratedResumeRecord,
   type OfferStage,
@@ -249,7 +250,7 @@ export async function POST(req: Request) {
   if (body.action === "load_sample") {
     const sample = createSampleDatabase();
     await writeStore(wid, sample);
-    await recordTelemetryEvent({ workspaceId: wid, event: "sample_loaded" });
+    void recordTelemetryEvent({ workspaceId: wid, event: "sample_loaded" });
     return await storeResponse({
       workspaceId: wid,
       session: guard.session,
@@ -259,7 +260,7 @@ export async function POST(req: Request) {
 
   if (body.action === "reset_all") {
     const empty = await deleteStore(wid);
-    await recordTelemetryEvent({ workspaceId: wid, event: "data_cleared" });
+    void recordTelemetryEvent({ workspaceId: wid, event: "data_cleared" });
     return await storeResponse({
       workspaceId: wid,
       session: guard.session,
@@ -328,10 +329,14 @@ export async function POST(req: Request) {
 
     const validatedMaterialRefs = new Set<string>();
     try {
+      const targetMaterialId = typeof body.materialId === "string" ? body.materialId : "";
       if (hasMaterialId) {
-        const snapshot = await getStoreSnapshot(wid);
-        const mat = snapshot.db.materials.find((m) => m.id === body.materialId);
-        const rawRef = resolveMaterialImageUrl(mat?.dataUrl, snapshot.db.profile.avatarUrl);
+        const loaded = await readStoreKeys(wid, {
+          branches: ["profile"],
+          materialIds: [targetMaterialId],
+        });
+        const mat = loaded.materials.get(targetMaterialId);
+        const rawRef = resolveMaterialImageUrl(mat?.dataUrl, loaded.profile?.avatarUrl);
         if (rawRef) {
           await validateMaterialAvatarRef(rawRef);
           validatedMaterialRefs.add(rawRef);
@@ -340,58 +345,65 @@ export async function POST(req: Request) {
 
       let matchedMaterialId: string | undefined;
       let cleared = true;
-      let db: Awaited<ReturnType<typeof updateStore>> | undefined;
+      let res: Awaited<ReturnType<typeof updateStoreScoped>> | undefined;
 
       for (let resolveAttempt = 0; resolveAttempt < 3; resolveAttempt++) {
         try {
-          db = await updateStore(wid, (draft) => {
-            matchedMaterialId = undefined;
-            cleared = true;
-            const prevAvatar = draft.profile.avatarUrl;
-            let nextAvatar: string | undefined;
+          res = await updateStoreScoped(
+            wid,
+            { branches: ["profile"], allMaterials: true },
+            (draft) => {
+              matchedMaterialId = undefined;
+              cleared = true;
+              const profile = draft.profile!;
+              const prevAvatar = profile.avatarUrl;
+              let nextAvatar: string | undefined;
 
-            if (hasMaterialId) {
-              const mat = draft.materials.find((m) => m.id === body.materialId);
-              const resolved = resolveMaterialImageUrl(mat?.dataUrl, prevAvatar);
-              if (resolved) {
-                if (!validatedMaterialRefs.has(resolved)) {
-                  if (isBlobRef(resolved)) {
-                    throw new AvatarRefNeedsValidationError(resolved);
+              if (hasMaterialId) {
+                const mat = draft.materials.get(targetMaterialId);
+                const resolved = resolveMaterialImageUrl(mat?.dataUrl, prevAvatar);
+                if (resolved) {
+                  if (!validatedMaterialRefs.has(resolved)) {
+                    if (isBlobRef(resolved)) {
+                      throw new AvatarRefNeedsValidationError(resolved);
+                    }
+                    const validation = validateRasterAvatarDataUrl(resolved);
+                    if (!validation.ok) {
+                      throw new AvatarValidationError(
+                        validation.reason === "too_large" ? 413 : 400,
+                        validation.reason === "too_large"
+                          ? "头像图片过大，请使用不超过 5 MB 的 PNG、JPEG、WebP 或 GIF 图片。"
+                          : "头像仅支持 PNG、JPEG、WebP 或 GIF 格式的 Base64 图片。",
+                      );
+                    }
                   }
-                  const validation = validateRasterAvatarDataUrl(resolved);
-                  if (!validation.ok) {
-                    throw new AvatarValidationError(
-                      validation.reason === "too_large" ? 413 : 400,
-                      validation.reason === "too_large"
-                        ? "头像图片过大，请使用不超过 5 MB 的 PNG、JPEG、WebP 或 GIF 图片。"
-                        : "头像仅支持 PNG、JPEG、WebP 或 GIF 格式的 Base64 图片。",
-                    );
+                  nextAvatar = resolved;
+                  matchedMaterialId = mat?.id;
+                }
+              } else if (typeof body.avatarUrl === "string" && body.avatarUrl.length > 0) {
+                nextAvatar = body.avatarUrl;
+                for (const m of draft.materials.values()) {
+                  if (areMediaValuesEqual(resolveMaterialImageUrl(m.dataUrl, prevAvatar), nextAvatar)) {
+                    matchedMaterialId = m.id;
+                    break;
                   }
                 }
-                nextAvatar = resolved;
-                matchedMaterialId = mat?.id;
               }
-            } else if (typeof body.avatarUrl === "string" && body.avatarUrl.length > 0) {
-              nextAvatar = body.avatarUrl;
-              const matched = draft.materials.find((m) =>
-                areMediaValuesEqual(resolveMaterialImageUrl(m.dataUrl, prevAvatar), nextAvatar),
-              );
-              if (matched) matchedMaterialId = matched.id;
-            }
 
-            // Restore any material previously deduplicated against the old profile avatar
-            // before switching or clearing profile.avatarUrl.
-            if (prevAvatar) {
-              for (const m of draft.materials) {
-                if (m.dataUrl === AVATAR_PLACEHOLDER) {
-                  m.dataUrl = prevAvatar;
+              // Restore any material previously deduplicated against the old profile avatar
+              // before switching or clearing profile.avatarUrl.
+              if (prevAvatar) {
+                for (const m of draft.materials.values()) {
+                  if (m.dataUrl === AVATAR_PLACEHOLDER) {
+                    m.dataUrl = prevAvatar;
+                  }
                 }
               }
-            }
 
-            draft.profile.avatarUrl = nextAvatar;
-            cleared = !nextAvatar;
-          });
+              profile.avatarUrl = nextAvatar;
+              cleared = !nextAvatar;
+            },
+          );
           break;
         } catch (err) {
           if (err instanceof AvatarRefNeedsValidationError && resolveAttempt < 2) {
@@ -403,10 +415,10 @@ export async function POST(req: Request) {
         }
       }
 
-      if (!db) {
+      if (!res) {
         return NextResponse.json({ error: "头像更新冲突，请重试。" }, { status: 409 });
       }
-      const clientAvatarUrl = buildAvatarMediaUrl(db.profile.avatarUrl);
+      const clientAvatarUrl = buildAvatarMediaUrl(res.profile?.avatarUrl);
       return patchResponse(
         {
           action: "set_avatar",
@@ -414,7 +426,7 @@ export async function POST(req: Request) {
           ...(matchedMaterialId ? { materialId: matchedMaterialId } : {}),
           ...(clientAvatarUrl ? { avatarUrl: clientAvatarUrl } : {}),
         },
-        db.profile.updatedAt,
+        res.profileUpdatedAt,
         guard.workspaceCookie,
       );
     } catch (err) {
@@ -453,12 +465,14 @@ export async function POST(req: Request) {
       validatedTargetRoles = roles;
     }
 
-    const db = await updateStore(wid, (draft) => {
-      if (validatedTargetRoles !== undefined) draft.profile.targetRoles = validatedTargetRoles;
+    const res = await updateStoreScoped(wid, { branches: ["profile"] }, (draft) => {
+      if (validatedTargetRoles !== undefined && draft.profile) {
+        draft.profile.targetRoles = validatedTargetRoles;
+      }
     });
     return patchResponse(
-      { action: "profile", profile: projectClientProfile(db.profile) },
-      db.profile.updatedAt,
+      { action: "profile", profile: projectClientProfile(res.profile!) },
+      res.profileUpdatedAt,
       guard.workspaceCookie,
     );
   }
@@ -486,14 +500,19 @@ export async function POST(req: Request) {
       validatedNotes = body.notes;
     }
 
-    const db = await updateStore(wid, (draft) => {
-      const target = draft.offers.find((o) => o.id === body.id);
-      if (target) {
-        if (validatedStage !== undefined) target.stage = validatedStage;
-        if (validatedNotes !== undefined) target.notes = validatedNotes;
-        target.updatedAt = now;
-      }
-    });
+    const offerId = typeof body.id === "string" ? body.id : "";
+    const res = await updateStoreScoped(
+      wid,
+      offerId ? { offerIds: [offerId] } : {},
+      (draft) => {
+        const target = draft.offers.get(offerId);
+        if (target) {
+          if (validatedStage !== undefined) target.stage = validatedStage;
+          if (validatedNotes !== undefined) target.notes = validatedNotes;
+          target.updatedAt = now;
+        }
+      },
+    );
     return patchResponse(
       {
         action: "update_offer",
@@ -502,7 +521,7 @@ export async function POST(req: Request) {
         ...(validatedNotes !== undefined ? { notes: validatedNotes } : {}),
         updatedAt: now,
       },
-      db.profile.updatedAt,
+      res.profileUpdatedAt,
       guard.workspaceCookie,
     );
   }
@@ -519,17 +538,18 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: "排序列表格式无效，必须为字符串数组。" }, { status: 400 });
     }
     const orderedIds = Array.isArray(body.orderedIds) ? (body.orderedIds as string[]) : [];
-    const db = await updateStore(wid, (draft) => {
+    const targetOfferIds = body.movedOfferId ? [...orderedIds, body.movedOfferId] : orderedIds;
+    const res = await updateStoreScoped(wid, { offerIds: targetOfferIds }, (draft) => {
       if (body.movedOfferId) {
-        const moved = draft.offers.find((o) => o.id === body.movedOfferId);
+        const moved = draft.offers.get(body.movedOfferId);
         if (moved) {
           moved.stage = validatedStage;
           moved.updatedAt = now;
         }
       }
       const rankMap = new Map(orderedIds.map((id, idx) => [id, idx]));
-      for (const offer of draft.offers) {
-        const rank = rankMap.get(offer.id);
+      for (const [id, offer] of draft.offers) {
+        const rank = rankMap.get(id);
         if (rank !== undefined) {
           offer.sortOrder = rank;
         }
@@ -542,75 +562,84 @@ export async function POST(req: Request) {
         orderedIds,
         ...(body.movedOfferId ? { movedOfferId: body.movedOfferId, movedUpdatedAt: now } : {}),
       },
-      db.profile.updatedAt,
+      res.profileUpdatedAt,
       guard.workspaceCookie,
     );
   }
 
   if (body.action === "delete_offer") {
-    const db = await updateStore(wid, (draft) => {
-      draft.offers = draft.offers.filter((o) => o.id !== body.id);
+    const res = await updateStoreScoped(wid, {}, (draft) => {
+      draft.offerOrder = draft.offerOrder.filter((id) => id !== body.id);
+      if (body.id) draft.offers.delete(body.id);
     });
     return patchResponse(
       { action: "delete_offer", id: body.id },
-      db.profile.updatedAt,
+      res.profileUpdatedAt,
       guard.workspaceCookie,
     );
   }
 
   if (body.action === "delete_generated_resume") {
-    const db = await updateStore(wid, (draft) => {
-      draft.generatedResumes = draft.generatedResumes.filter((r) => r.id !== body.id);
+    const res = await updateStoreScoped(wid, {}, (draft) => {
+      draft.resumeOrder = draft.resumeOrder.filter((id) => id !== body.id);
+      if (body.id) draft.generatedResumes.delete(body.id);
     });
     return patchResponse(
       { action: "delete_generated_resume", id: body.id },
-      db.profile.updatedAt,
+      res.profileUpdatedAt,
       guard.workspaceCookie,
     );
   }
 
   if (body.action === "import_offer_to_resume") {
+    const targetOfferId = typeof body.offerId === "string" ? body.offerId : "";
     let importedId = "";
-    const db = await updateStore(wid, (draft) => {
-      const offer = draft.offers.find((o) => o.id === body.offerId);
-      if (!offer || !offer.tailoredResume.markdown) return;
-      const targetRole = `${offer.company} · ${offer.role}`;
-      const existingIdx = draft.generatedResumes.findIndex((r) => r.id === `from-offer-${offer.id}`);
-      const resumeId = `from-offer-${offer.id}`;
-      importedId = resumeId;
-      const record: GeneratedResumeRecord = {
-        id: resumeId,
-        sourceOfferId: offer.id,
-        syncedProfileAt: offer.syncedProfileAt ?? draft.profile.updatedAt,
-        targetRole,
-        targetJd: offer.jdHighlights.join("\n"),
-        style: "offerhunter",
-        visualBrief: offer.aestheticDna.liveInspected
-          ? `${offer.company} 官网风格（${offer.aestheticDna.vibe}）`
-          : undefined,
-        designNote: offer.aestheticDna.liveInspected
-          ? `与「${offer.company}」双向同步：此处修改将自动回写到投递页`
-          : `已与「${offer.company}」双向关联：修改将自动同步到投递页`,
-        highlight: offer.tailoredResume.highlight || offer.role,
-        html:
-          offer.tailoredResume.html ||
-          buildResumeDocumentHtml(offer.tailoredResume.markdown, {
-            title: `${targetRole} - 定制简历`,
-            avatarUrl: draft.profile.avatarUrl,
-          }),
-        markdown: offer.tailoredResume.markdown,
-        latex: "",
-        evidence: offer.evidence,
-        createdAt: now,
-      };
-      if (existingIdx >= 0) {
-        draft.generatedResumes[existingIdx] = record;
-      } else {
-        draft.generatedResumes.unshift(record);
-      }
-      draft.generatedResumes = draft.generatedResumes.slice(0, 12);
-    });
-    const importedRecord = db.generatedResumes.find((r) => r.id === importedId);
+    const res = await updateStoreScoped(
+      wid,
+      {
+        branches: ["profile"],
+        ...(targetOfferId ? { offerIds: [targetOfferId] } : {}),
+      },
+      (draft) => {
+        const offer = draft.offers.get(targetOfferId);
+        if (!offer || !offer.tailoredResume.markdown) return;
+        const targetRole = `${offer.company} · ${offer.role}`;
+        const resumeId = `from-offer-${offer.id}`;
+        const existingIdx = draft.resumeOrder.indexOf(resumeId);
+        importedId = resumeId;
+        const record: GeneratedResumeRecord = {
+          id: resumeId,
+          sourceOfferId: offer.id,
+          syncedProfileAt: offer.syncedProfileAt ?? draft.profile!.updatedAt,
+          targetRole,
+          targetJd: offer.jdHighlights.join("\n"),
+          style: "offerhunter",
+          visualBrief: offer.aestheticDna.liveInspected
+            ? `${offer.company} 官网风格（${offer.aestheticDna.vibe}）`
+            : undefined,
+          designNote: offer.aestheticDna.liveInspected
+            ? `与「${offer.company}」双向同步：此处修改将自动回写到投递页`
+            : `已与「${offer.company}」双向关联：修改将自动同步到投递页`,
+          highlight: offer.tailoredResume.highlight || offer.role,
+          html:
+            offer.tailoredResume.html ||
+            buildResumeDocumentHtml(offer.tailoredResume.markdown, {
+              title: `${targetRole} - 定制简历`,
+              avatarUrl: draft.profile?.avatarUrl,
+            }),
+          markdown: offer.tailoredResume.markdown,
+          latex: "",
+          evidence: offer.evidence,
+          createdAt: now,
+        };
+        draft.generatedResumes.set(resumeId, record);
+        if (existingIdx < 0) {
+          draft.resumeOrder.unshift(resumeId);
+        }
+        draft.resumeOrder = draft.resumeOrder.slice(0, 12);
+      },
+    );
+    const importedRecord = importedId ? res.generatedResumes.get(importedId) : undefined;
     if (!importedId || !importedRecord) {
       return NextResponse.json({ error: "该岗位尚未生成定制简历。" }, { status: 400 });
     }
@@ -620,7 +649,7 @@ export async function POST(req: Request) {
         resume: projectClientResume(importedRecord),
         maxResumes: 12,
       },
-      db.profile.updatedAt,
+      res.profileUpdatedAt,
       guard.workspaceCookie,
       { resumeId: importedId },
     );
@@ -640,26 +669,40 @@ export async function POST(req: Request) {
         { status: 400 },
       );
     }
-    const db = await updateStore(wid, (draft) => {
-      const rec = draft.generatedResumes.find((r) => r.id === body.id);
-      if (!rec) return;
-      rec.markdown = nextMd;
-      rec.html = buildResumeDocumentHtml(nextMd, {
-        title: `${rec.targetRole} - 定制简历`,
-        avatarUrl: draft.profile.avatarUrl,
-        customCss: rec.customCss,
-      });
-      // Bidirectional live sync back to linked offer in 投递
-      if (rec.sourceOfferId) {
-        const linkedOffer = draft.offers.find((o) => o.id === rec.sourceOfferId);
-        if (linkedOffer) {
-          linkedOffer.tailoredResume.markdown = nextMd;
-          linkedOffer.tailoredResume.html = rec.html;
-          linkedOffer.updatedAt = now;
+    const resumeId = typeof body.id === "string" ? body.id : "";
+    const res = await updateStoreScoped(
+      wid,
+      {
+        branches: ["profile"],
+        ...(resumeId ? { resumeIds: [resumeId] } : {}),
+      },
+      (draft) => {
+        const rec = draft.generatedResumes.get(resumeId);
+        if (!rec) return;
+        rec.markdown = nextMd;
+        rec.html = buildResumeDocumentHtml(nextMd, {
+          title: `${rec.targetRole} - 定制简历`,
+          avatarUrl: draft.profile?.avatarUrl,
+          customCss: rec.customCss,
+        });
+        // Bidirectional live sync back to linked offer in 投递
+        if (rec.sourceOfferId) {
+          const linkedOffer = draft.offers.get(rec.sourceOfferId);
+          if (linkedOffer) {
+            linkedOffer.tailoredResume.markdown = nextMd;
+            linkedOffer.tailoredResume.html = rec.html;
+            linkedOffer.updatedAt = now;
+          }
         }
-      }
-    });
-    const saved = db.generatedResumes.find((r) => r.id === body.id);
+      },
+      {
+        resolveExtraScope: (loaded) => {
+          const sourceOfferId = loaded.generatedResumes.get(resumeId)?.sourceOfferId;
+          return sourceOfferId ? { offerIds: [sourceOfferId] } : null;
+        },
+      },
+    );
+    const saved = res.generatedResumes.get(resumeId);
     return patchResponse(
       {
         action: "save_resume_markdown",
@@ -668,7 +711,7 @@ export async function POST(req: Request) {
         html: saved?.html ?? "",
         ...(saved?.sourceOfferId ? { sourceOfferId: saved.sourceOfferId, offerUpdatedAt: now } : {}),
       },
-      db.profile.updatedAt,
+      res.profileUpdatedAt,
       guard.workspaceCookie,
     );
   }
@@ -678,36 +721,36 @@ export async function POST(req: Request) {
     if (!pref) {
       return NextResponse.json({ error: "偏好内容不能为空。" }, { status: 400 });
     }
-    const db = await updateStore(wid, (draft) => {
-      const prev = (draft.profile.preferences ?? []).filter((p) => p !== pref);
-      draft.profile.preferences = [...prev, pref].slice(-12);
+    const res = await updateStoreScoped(wid, { branches: ["profile"] }, (draft) => {
+      const prev = (draft.profile!.preferences ?? []).filter((p) => p !== pref);
+      draft.profile!.preferences = [...prev, pref].slice(-12);
     });
     return patchResponse(
-      { action: "set_preferences", preferences: db.profile.preferences ?? [] },
-      db.profile.updatedAt,
+      { action: "set_preferences", preferences: res.profile?.preferences ?? [] },
+      res.profileUpdatedAt,
       guard.workspaceCookie,
     );
   }
 
   if (body.action === "remove_preference") {
     const pref = String(body.preference ?? "").trim();
-    const db = await updateStore(wid, (draft) => {
-      draft.profile.preferences = (draft.profile.preferences ?? []).filter((p) => p !== pref);
+    const res = await updateStoreScoped(wid, { branches: ["profile"] }, (draft) => {
+      draft.profile!.preferences = (draft.profile!.preferences ?? []).filter((p) => p !== pref);
     });
     return patchResponse(
-      { action: "set_preferences", preferences: db.profile.preferences ?? [] },
-      db.profile.updatedAt,
+      { action: "set_preferences", preferences: res.profile?.preferences ?? [] },
+      res.profileUpdatedAt,
       guard.workspaceCookie,
     );
   }
 
   if (body.action === "clear_dialog") {
-    const db = await updateStore(wid, (draft) => {
+    const res = await updateStoreScoped(wid, { branches: ["dialog"] }, (draft) => {
       draft.dialog = [];
     });
     return patchResponse(
       { action: "clear_dialog" },
-      db.profile.updatedAt,
+      res.profileUpdatedAt,
       guard.workspaceCookie,
     );
   }

@@ -19,8 +19,11 @@ import {
 } from "@/lib/storage/cow-draft";
 import {
   deleteStore,
+  getScopedStorePayload,
   getStoreSnapshot,
   getStoreSnapshotForDb,
+  projectOffersStore,
+  projectResumesStore,
   readStore,
   updateStore,
   writeStore,
@@ -1004,23 +1007,31 @@ describe("CoW draft & storage optimizations", () => {
       assert.equal(mockD1.batchCount, 1, "Expected 1 atomic D1 batch commit");
       assert.deepEqual(mockD1.writtenKeys, [
         `workspaces/${wid}/offers/off-1.json`,
+        `workspaces/${wid}/offers-index.json`,
         `workspaces/${wid}/manifest.json`,
       ]);
       assert.deepEqual(mockD1.deletedKeys, []);
-      assert.equal(stringifiedTargets.length, 2, "Only modified offer and manifest should be stringified");
+      assert.equal(
+        stringifiedTargets.length,
+        3,
+        "Only modified offer, offers-index, and manifest should be stringified",
+      );
       assert.equal(updated.offers[0]!.stage, "interview");
       assert.equal(
         updated.offers[0]!.aestheticDna.website?.thumbnail,
         "data:image/jpeg;base64,/9j/4AAQSkZJRgABAQAAAQABAAD",
       );
 
-      // Deleting an offer deletes ONLY offers/off-2.json and updates manifest.json
+      // Deleting an offer deletes ONLY offers/off-2.json and updates offers-index.json + manifest.json
       mockD1.resetTracking();
       await updateStore(wid, (draft) => {
         draft.offers = draft.offers.filter((o) => o.id !== "off-2");
       });
       assert.equal(mockD1.batchCount, 1);
-      assert.deepEqual(mockD1.writtenKeys, [`workspaces/${wid}/manifest.json`]);
+      assert.deepEqual(mockD1.writtenKeys, [
+        `workspaces/${wid}/offers-index.json`,
+        `workspaces/${wid}/manifest.json`,
+      ]);
       assert.deepEqual(mockD1.deletedKeys, [`workspaces/${wid}/offers/off-2.json`]);
       assert.equal(mockD1.rows.has(`workspaces/${wid}/offers/off-2.json`), false);
 
@@ -1177,7 +1188,7 @@ describe("CoW draft & storage optimizations", () => {
       assert.strictEqual(snap2.db.generatedResumes, snap1.db.generatedResumes);
       assert.strictEqual(snap2.db.offers[0], snap1.db.offers[0]);
 
-      // Subsequent updateStore on off-1 must stringify ONLY off-1 and manifest (2 calls)
+      // Subsequent updateStore on off-1 must stringify ONLY off-1, offers-index, and manifest (3 calls)
       mockD1.resetTracking();
       stringifyCount = 0;
       JSON.stringify = ((...args: Parameters<typeof JSON.stringify>) => {
@@ -1191,9 +1202,14 @@ describe("CoW draft & storage optimizations", () => {
       } finally {
         JSON.stringify = origStringify;
       }
-      assert.equal(stringifyCount, 2, "Post-revalidation updateStore must only stringify changed offer + manifest");
+      assert.equal(
+        stringifyCount,
+        3,
+        "Post-revalidation updateStore must only stringify changed offer + offers-index + manifest",
+      );
       assert.deepEqual(mockD1.writtenKeys, [
         `workspaces/${wid}/offers/off-1.json`,
+        `workspaces/${wid}/offers-index.json`,
         `workspaces/${wid}/manifest.json`,
       ]);
     } finally {
@@ -1678,6 +1694,370 @@ describe("Cloud lock bypass & monotonic cache publishing", () => {
       if (origDescriptor) {
         Object.defineProperty(globalThis, CF_CONTEXT_SYMBOL, origDescriptor);
       }
+    }
+  });
+});
+
+function makeLargeIndexedDb(count: number, now = 1_700_000_000_000): OfferHuntDatabase {
+  const base = makeSampleDb(now);
+  const largeHtml = `<html><body><h1>Resume</h1><p>${"Detailed experience content ".repeat(120)}</p></body></html>`;
+  const largeMarkdown = `# Resume\n${"- Delivered measurable system improvements\n".repeat(80)}`;
+  base.generatedResumes = Array.from({ length: count }, (_, idx) => ({
+    id: `res-${idx + 1}`,
+    sourceOfferId: `off-${idx + 1}`,
+    targetRole: `Staff Engineer ${idx + 1}`,
+    style: "offerhunter" as const,
+    highlight: `Highlight ${idx + 1}`,
+    customCss: `.page { --i: ${idx + 1}; }`,
+    html: largeHtml,
+    markdown: largeMarkdown,
+    latex: `\\section{Resume ${idx + 1}}`,
+    createdAt: now + idx,
+  }));
+  base.offers = Array.from({ length: count }, (_, idx) => ({
+    ...base.offers[0]!,
+    id: `off-${idx + 1}`,
+    company: `Company ${idx + 1}`,
+    role: `Senior Engineer ${idx + 1}`,
+    matchScore: 70 + (idx % 30),
+    aestheticDna: {
+      ...base.offers[0]!.aestheticDna,
+      website:
+        idx % 2 === 0
+          ? {
+              capturedAt: now + idx,
+              headingColor: "#111111",
+              thumbnail: `data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAAB${idx}`,
+              alignment: "left" as const,
+              density: "regular" as const,
+              structure: "columns" as const,
+              radius: 8,
+              headingWeight: 600,
+              titleScale: 1.2,
+              divider: "hairline" as const,
+            }
+          : undefined,
+    },
+    tailoredResume: {
+      ...base.offers[0]!.tailoredResume,
+      highlight: `Tailored ${idx + 1}`,
+      markdown: idx % 5 === 0 ? "" : largeMarkdown,
+      html: idx % 5 === 0 ? "" : largeHtml,
+    },
+    notes: `Note ${idx + 1}`,
+    savedAt: now + idx,
+    updatedAt: now + idx,
+    sortOrder: idx,
+  }));
+  base.latestPlaybook = {
+    strategySummary: "Focus on top-tier roles",
+    dailyCadence: [
+      { phase: "Morning", timeWindow: "9-11", action: "Apply", targetVolume: "5" },
+    ],
+    channelTactics: [
+      { channel: "Direct", whenToUse: "S-tier", automationTip: "Template", antiSpamRule: "1/day" },
+    ],
+    followUpRules: ["Follow up after 3 days"],
+    csvHeaders: ["Company", "Role"],
+    csvRows: [["Company 1", "Senior Engineer 1"]],
+  };
+  return base;
+}
+
+function clearGlobalStoreCache(): void {
+  const holder = globalThis as unknown as Record<string, unknown>;
+  delete holder.__offerhuntStoreCache;
+}
+
+describe("Materialized resume & offer index keys", () => {
+  it("fetches at most 2 keys for scope=resumes and 3 keys for scope=offers (excl. manifest) on 50-item workspaces and matches projected payloads byte-for-byte", async () => {
+    const mockD1 = createMockD1();
+    const readKeys: string[] = [];
+    const origPrepare = mockD1.prepare.bind(mockD1);
+    mockD1.prepare = (sql: string) => {
+      const stmt = origPrepare(sql);
+      let boundArgs: unknown[] = [];
+      const origBind = stmt.bind.bind(stmt);
+      stmt.bind = (...args: unknown[]) => {
+        boundArgs = args;
+        return origBind(...args);
+      };
+      const origFirst = stmt.first.bind(stmt);
+      stmt.first = async <T>() => {
+        if (boundArgs.length > 0) readKeys.push(String(boundArgs[boundArgs.length - 1]));
+        return origFirst<T>();
+      };
+      const origAll = stmt.all.bind(stmt);
+      stmt.all = async <T>() => {
+        if (sql.includes("WHERE key IN")) {
+          for (const k of boundArgs) readKeys.push(String(k));
+        }
+        return origAll<T>();
+      };
+      return stmt;
+    };
+
+    const wid = "testindex50items00000001";
+    const sample50 = makeLargeIndexedDb(50);
+    setCfContext({ STORE_DB: mockD1, OFFERHUNT_STORAGE: "d1" });
+
+    try {
+      await writeStore(wid, sample50);
+      assert.equal(mockD1.rows.has(`workspaces/${wid}/resumes-index.json`), true);
+      assert.equal(mockD1.rows.has(`workspaces/${wid}/offers-index.json`), true);
+
+      // Verify resumes scope across valid, missing, and invalid selectedId
+      for (const selectedId of [undefined, "res-25", "non-existent-resume"]) {
+        clearGlobalStoreCache();
+        readKeys.length = 0;
+        const result = await getScopedStorePayload(wid, "resumes", { selectedId });
+        assert.equal(result.notModified, false);
+
+        const nonManifestKeys = readKeys.filter((k) => k !== `workspaces/${wid}/manifest.json`);
+        assert.ok(
+          nonManifestKeys.length <= 2,
+          `scope=resumes must read <= 2 non-manifest keys, read ${nonManifestKeys.length}: ${nonManifestKeys.join(", ")}`,
+        );
+        const expectedActiveId =
+          selectedId && sample50.generatedResumes.some((r) => r.id === selectedId)
+            ? selectedId
+            : "res-1";
+        assert.deepEqual(nonManifestKeys.sort(), [
+          `workspaces/${wid}/resumes-index.json`,
+          `workspaces/${wid}/resumes/${expectedActiveId}.json`,
+        ]);
+        // Regression guard: no unselected resume entity key may be fetched
+        const fetchedUnselected = nonManifestKeys.filter(
+          (k) => k.includes("/resumes/") && k !== `workspaces/${wid}/resumes/${expectedActiveId}.json`,
+        );
+        assert.deepEqual(fetchedUnselected, []);
+
+        const expectedBody = Buffer.from(
+          JSON.stringify(projectResumesStore(sample50, selectedId)),
+          "utf-8",
+        );
+        assert.deepEqual(result.body, expectedBody);
+      }
+
+      // Verify offers scope across valid, missing, and invalid selectedId
+      for (const selectedId of [undefined, "off-30", "off-1", "non-existent-offer"]) {
+        clearGlobalStoreCache();
+        readKeys.length = 0;
+        const result = await getScopedStorePayload(wid, "offers", { selectedId });
+        assert.equal(result.notModified, false);
+
+        const nonManifestKeys = readKeys.filter((k) => k !== `workspaces/${wid}/manifest.json`);
+        assert.ok(
+          nonManifestKeys.length <= 3,
+          `scope=offers must read <= 3 non-manifest keys, read ${nonManifestKeys.length}: ${nonManifestKeys.join(", ")}`,
+        );
+        const expectedActiveId =
+          selectedId && sample50.offers.some((o) => o.id === selectedId) ? selectedId : "off-1";
+        assert.deepEqual(nonManifestKeys.sort(), [
+          `workspaces/${wid}/latestPlaybook.json`,
+          `workspaces/${wid}/offers-index.json`,
+          `workspaces/${wid}/offers/${expectedActiveId}.json`,
+        ]);
+        // Regression guard: no unselected offer entity key may be fetched
+        const fetchedUnselected = nonManifestKeys.filter(
+          (k) => k.includes("/offers/") && k !== `workspaces/${wid}/offers/${expectedActiveId}.json`,
+        );
+        assert.deepEqual(fetchedUnselected, []);
+
+        const expectedBody = Buffer.from(
+          JSON.stringify(projectOffersStore(sample50, selectedId)),
+          "utf-8",
+        );
+        assert.deepEqual(result.body, expectedBody);
+      }
+    } finally {
+      clearGlobalStoreCache();
+      setCfContext(undefined);
+    }
+  });
+
+  it("falls back transparently when index keys are absent, corrupt, or out of sync, and populates them on next write", async () => {
+    const mockD1 = createMockD1();
+    const wid = "testindexfallback0000001";
+    const sample = makeLargeIndexedDb(5);
+    setCfContext({ STORE_DB: mockD1, OFFERHUNT_STORAGE: "d1" });
+
+    try {
+      await writeStore(wid, sample);
+      const manifestKey = `workspaces/${wid}/manifest.json`;
+      const resumesIdxKey = `workspaces/${wid}/resumes-index.json`;
+      const offersIdxKey = `workspaces/${wid}/offers-index.json`;
+
+      // 1. Legacy v2 manifest without resumesIndex / offersIndex + missing index keys
+      const manifestObj = JSON.parse(mockD1.rows.get(manifestKey)!.value) as Record<string, unknown>;
+      delete manifestObj.resumesIndex;
+      delete manifestObj.offersIndex;
+      mockD1.rows.set(manifestKey, {
+        value: JSON.stringify(manifestObj),
+        etag: createRevisionToken(),
+        updated_at: Date.now(),
+      });
+      mockD1.rows.delete(resumesIdxKey);
+      mockD1.rows.delete(offersIdxKey);
+
+      clearGlobalStoreCache();
+      const legacyResumes = await getScopedStorePayload(wid, "resumes", { selectedId: "res-3" });
+      assert.equal(legacyResumes.notModified, false);
+      assert.deepEqual(
+        legacyResumes.body,
+        Buffer.from(JSON.stringify(projectResumesStore(sample, "res-3")), "utf-8"),
+      );
+
+      clearGlobalStoreCache();
+      const legacyOffers = await getScopedStorePayload(wid, "offers", { selectedId: "off-4" });
+      assert.equal(legacyOffers.notModified, false);
+      assert.deepEqual(
+        legacyOffers.body,
+        Buffer.from(JSON.stringify(projectOffersStore(sample, "off-4")), "utf-8"),
+      );
+
+      // Next unrelated updateStore (profile only) must backfill both missing index keys
+      clearGlobalStoreCache();
+      mockD1.resetTracking();
+      await updateStore(wid, (draft) => {
+        draft.profile.name = "Backfilled User";
+      });
+      assert.equal(mockD1.rows.has(resumesIdxKey), true);
+      assert.equal(mockD1.rows.has(offersIdxKey), true);
+      assert.equal(mockD1.writtenKeys.includes(resumesIdxKey), true);
+      assert.equal(mockD1.writtenKeys.includes(offersIdxKey), true);
+
+      // Subsequent unrelated updateStore must NOT rewrite unchanged index keys
+      mockD1.resetTracking();
+      await updateStore(wid, (draft) => {
+        draft.profile.name = "Unrelated Update 2";
+      });
+      assert.equal(mockD1.writtenKeys.includes(resumesIdxKey), false);
+      assert.equal(mockD1.writtenKeys.includes(offersIdxKey), false);
+
+      // 2. Corrupt JSON in index keys triggers transparent fallback
+      mockD1.rows.set(resumesIdxKey, {
+        value: "{not-valid-json",
+        etag: createRevisionToken(),
+        updated_at: Date.now(),
+      });
+      mockD1.rows.set(offersIdxKey, {
+        value: "[]", // out-of-sync length
+        etag: createRevisionToken(),
+        updated_at: Date.now(),
+      });
+
+      clearGlobalStoreCache();
+      const corruptResumes = await getScopedStorePayload(wid, "resumes", { selectedId: "res-2" });
+      assert.equal(corruptResumes.notModified, false);
+      assert.deepEqual(
+        corruptResumes.body,
+        Buffer.from(JSON.stringify(projectResumesStore(sample, "res-2")), "utf-8"),
+      );
+
+      clearGlobalStoreCache();
+      const outOfSyncOffers = await getScopedStorePayload(wid, "offers", { selectedId: "off-2" });
+      assert.equal(outOfSyncOffers.notModified, false);
+      assert.deepEqual(
+        outOfSyncOffers.body,
+        Buffer.from(JSON.stringify(projectOffersStore(sample, "off-2")), "utf-8"),
+      );
+    } finally {
+      clearGlobalStoreCache();
+      setCfContext(undefined);
+    }
+  });
+
+  it("updates index keys atomically on delete and reorder, and removes them on deleteStore across D1, R2, and local disk", async () => {
+    const sample = makeLargeIndexedDb(4);
+
+    // 1. D1: reorder + delete + deleteStore
+    const mockD1 = createMockD1();
+    const d1Wid = "testindexmutd10000000001";
+    setCfContext({ STORE_DB: mockD1, OFFERHUNT_STORAGE: "d1" });
+    try {
+      await writeStore(d1Wid, sample);
+      mockD1.resetTracking();
+      const afterReorder = await updateStore(d1Wid, (draft) => {
+        draft.offers = [draft.offers[2]!, draft.offers[0]!];
+        draft.generatedResumes = [draft.generatedResumes[3]!, draft.generatedResumes[1]!];
+      });
+      assert.equal(mockD1.batchCount, 1);
+      assert.equal(mockD1.writtenKeys.includes(`workspaces/${d1Wid}/offers-index.json`), true);
+      assert.equal(mockD1.writtenKeys.includes(`workspaces/${d1Wid}/resumes-index.json`), true);
+
+      clearGlobalStoreCache();
+      const scopedRes = await getScopedStorePayload(d1Wid, "resumes");
+      assert.equal(scopedRes.notModified, false);
+      assert.deepEqual(
+        scopedRes.body,
+        Buffer.from(JSON.stringify(projectResumesStore(afterReorder)), "utf-8"),
+      );
+
+      clearGlobalStoreCache();
+      const scopedOff = await getScopedStorePayload(d1Wid, "offers", { selectedId: "off-1" });
+      assert.equal(scopedOff.notModified, false);
+      assert.deepEqual(
+        scopedOff.body,
+        Buffer.from(JSON.stringify(projectOffersStore(afterReorder, "off-1")), "utf-8"),
+      );
+
+      await deleteStore(d1Wid);
+      assert.equal(mockD1.rows.has(`workspaces/${d1Wid}/resumes-index.json`), false);
+      assert.equal(mockD1.rows.has(`workspaces/${d1Wid}/offers-index.json`), false);
+    } finally {
+      clearGlobalStoreCache();
+      setCfContext(undefined);
+    }
+
+    // 2. R2: parity + deleteStore cleanup
+    const mockR2 = createMockR2();
+    const r2Wid = "testindexmutr20000000001";
+    setCfContext({ STORE_BUCKET: mockR2, OFFERHUNT_STORAGE: "r2" });
+    try {
+      await writeStore(r2Wid, sample);
+      assert.equal(mockR2.objects.has(`workspaces/${r2Wid}/resumes-index.json`), true);
+      assert.equal(mockR2.objects.has(`workspaces/${r2Wid}/offers-index.json`), true);
+
+      clearGlobalStoreCache();
+      const r2Res = await getScopedStorePayload(r2Wid, "resumes", { selectedId: "res-2" });
+      assert.equal(r2Res.notModified, false);
+      assert.deepEqual(
+        r2Res.body,
+        Buffer.from(JSON.stringify(projectResumesStore(sample, "res-2")), "utf-8"),
+      );
+
+      await deleteStore(r2Wid);
+      assert.equal(mockR2.objects.has(`workspaces/${r2Wid}/resumes-index.json`), false);
+      assert.equal(mockR2.objects.has(`workspaces/${r2Wid}/offers-index.json`), false);
+    } finally {
+      clearGlobalStoreCache();
+      setCfContext(undefined);
+    }
+
+    // 3. Local disk: parity + deleteStore cleanup
+    const localWid = "testindexmutloc000000001";
+    const localDir = path.join(process.cwd(), ".offerhunt-data", "workspaces", localWid);
+    setCfContext(undefined);
+    try {
+      const { stat } = await import("node:fs/promises");
+      await writeStore(localWid, sample);
+      await stat(path.join(localDir, "resumes-index.json"));
+      await stat(path.join(localDir, "offers-index.json"));
+
+      clearGlobalStoreCache();
+      const localOff = await getScopedStorePayload(localWid, "offers", { selectedId: "off-3" });
+      assert.equal(localOff.notModified, false);
+      assert.deepEqual(
+        localOff.body,
+        Buffer.from(JSON.stringify(projectOffersStore(sample, "off-3")), "utf-8"),
+      );
+
+      await deleteStore(localWid);
+      await assert.rejects(() => stat(localDir), { code: "ENOENT" });
+    } finally {
+      clearGlobalStoreCache();
+      await rm(localDir, { recursive: true, force: true });
     }
   });
 });

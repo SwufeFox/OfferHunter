@@ -63,6 +63,8 @@ export interface SafeFetchOptions extends SafeUrlOptions {
   maxBytes?: number;
   truncateBody?: boolean;
   signal?: AbortSignal;
+  /** Optional already-validated URL for hop 0 to avoid duplicate DNS lookups. Redirect hops always re-validate. */
+  prevalidatedUrl?: ValidatedSafeUrl;
   /** @internal Test hook to exercise the Cloudflare Workers fetch path in Node.js. */
   _forceWorkersFetch?: boolean;
   /** @internal Test hook to intercept Node http/https request creation. */
@@ -524,6 +526,48 @@ function performNodePinnedRequest(
   });
 }
 
+function canReusePrevalidatedUrl(
+  currentUrl: string,
+  prevalidated: ValidatedSafeUrl,
+  options: SafeFetchOptions,
+  useWorkersPath: boolean,
+): boolean {
+  let parsedCurrent: URL;
+  try {
+    parsedCurrent = new URL(currentUrl.trim());
+  } catch {
+    return false;
+  }
+  if (parsedCurrent.href !== prevalidated.url.href) return false;
+
+  const allowedProtocols = options.allowedProtocols ?? DEFAULT_ALLOWED_PROTOCOLS;
+  if (!allowedProtocols.includes(prevalidated.url.protocol as "https:" | "http:")) {
+    return false;
+  }
+  if (prevalidated.url.username || prevalidated.url.password) {
+    return false;
+  }
+  if (!options.allowNonStandardPorts && prevalidated.url.port) {
+    return false;
+  }
+  const host = stripIpv6Brackets(prevalidated.hostname).toLowerCase();
+  if (isBlockedHostname(host)) {
+    return false;
+  }
+  if (ipaddr.isValid(host) && !isUnicastIp(host)) {
+    return false;
+  }
+  if (!useWorkersPath && !options.skipDnsLookup && prevalidated.addresses.length === 0) {
+    return false;
+  }
+  for (const entry of prevalidated.addresses) {
+    if (!isUnicastIp(entry.address)) {
+      return false;
+    }
+  }
+  return true;
+}
+
 export async function safeFetch(
   rawUrl: string,
   options: SafeFetchOptions = {},
@@ -543,7 +587,19 @@ export async function safeFetch(
 
   try {
     for (let hop = 0; ; hop++) {
-      const validated = await validateSafeUrl(currentUrl, options);
+      if (signal.aborted) {
+        const reason = signal.reason;
+        throw reason instanceof SafeUrlError
+          ? reason
+          : new SafeUrlError("TIMEOUT", "请求已取消。");
+      }
+
+      const validated =
+        hop === 0 &&
+        options.prevalidatedUrl &&
+        canReusePrevalidatedUrl(currentUrl, options.prevalidatedUrl, options, useWorkersPath)
+          ? options.prevalidatedUrl
+          : await validateSafeUrl(currentUrl, options);
 
       if (useWorkersPath) {
         let res: Response;

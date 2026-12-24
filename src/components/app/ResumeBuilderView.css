@@ -9,6 +9,8 @@
 @source "./ResumePreviewFrame.tsx";
 @source "./DeferredMotionConfig.tsx";
 @source "../ui/AccessibleControls.tsx";
+@source "../ui/AccessibleDialog.tsx";
+@source "../ui/ConfirmDialog.tsx";
 @source "../ui/ElapsedTimer.tsx";
 @source "../ui/FormField.tsx";
 @source "../ui/TactileStepSlider.tsx";

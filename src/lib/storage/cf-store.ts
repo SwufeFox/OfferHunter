@@ -419,14 +419,26 @@ export async function cfStoreGetMany(
   if (mode === "d1") {
     if (!env.STORE_DB) throw new Error("STORE_DB D1 绑定缺失");
     const db = env.STORE_DB;
+    const statements: D1PreparedStatement[] = [];
     for (let i = 0; i < uniqueKeys.length; i += D1_IN_CHUNK_SIZE) {
       const chunk = uniqueKeys.slice(i, i + D1_IN_CHUNK_SIZE);
       const placeholders = chunk.map(() => "?").join(", ");
-      const res = await db
-        .prepare(`SELECT key, value, etag FROM kv_blobs WHERE key IN (${placeholders})`)
-        .bind(...chunk)
-        .all<{ key: string; value: string; etag: string }>();
-      for (const row of res.results ?? []) {
+      statements.push(
+        db
+          .prepare(`SELECT key, value, etag FROM kv_blobs WHERE key IN (${placeholders})`)
+          .bind(...chunk),
+      );
+    }
+    const queryResults =
+      statements.length === 1
+        ? [await statements[0]!.all<{ key: string; value: string; etag: string }>()]
+        : typeof db.batch === "function"
+          ? await db.batch<{ key: string; value: string; etag: string }>(statements)
+          : await Promise.all(
+              statements.map((stmt) => stmt.all<{ key: string; value: string; etag: string }>()),
+            );
+    for (const res of queryResults) {
+      for (const row of res?.results ?? []) {
         result.set(row.key, { text: row.value, etag: row.etag });
       }
     }
@@ -806,11 +818,25 @@ export async function cfStoreListValuesByPrefixes(
   }
 
   if (mode === "d1") {
+    if (!env.STORE_DB) throw new Error("STORE_DB D1 绑定缺失");
+    const db = env.STORE_DB;
+    const statements = prefixes.map((prefix) =>
+      db
+        .prepare("SELECT key, value FROM kv_blobs WHERE key >= ? AND key < ? ORDER BY key ASC LIMIT ?")
+        .bind(prefix, `${prefix}\uffff`, limitPerPrefix),
+    );
+    const queryResults =
+      statements.length === 1
+        ? [await statements[0]!.all<{ key: string; value: string }>()]
+        : typeof db.batch === "function"
+          ? await db.batch<{ key: string; value: string }>(statements)
+          : await Promise.all(
+              statements.map((stmt) => stmt.all<{ key: string; value: string }>()),
+            );
     const results: Array<{ key: string; text: string }> = [];
-    for (const prefix of prefixes) {
-      const items = await cfStoreListValues(prefix, limitPerPrefix);
-      for (const item of items) {
-        results.push(item);
+    for (const res of queryResults) {
+      for (const r of res?.results ?? []) {
+        results.push({ key: r.key, text: r.value });
       }
     }
     return results;

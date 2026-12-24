@@ -1,11 +1,12 @@
 import { NextResponse } from "next/server";
+import { combineAbortSignal, isAbortError } from "@/lib/abort-signal";
 import { buildLlmHeaders } from "@/lib/llm-session";
 import { guardApiRequest } from "@/lib/security/access";
 import {
   buildAvatarMediaUrl,
   projectClientMaterial,
-  readStore,
-  updateStore,
+  readStoreManifest,
+  updateStoreScoped,
   type MaterialFormat,
   type MaterialItem,
 } from "@/lib/storage/db";
@@ -145,7 +146,9 @@ function stripRtf(rtf: string): string {
 async function extractTextFromImage(
   file: File,
   dataUrl: string,
+  signal?: AbortSignal,
 ): Promise<{ text: string; isPortrait: boolean }> {
+  signal?.throwIfAborted();
   const apiKey = process.env.OPENAI_API_KEY?.trim();
   if (!apiKey) {
     throw new Error("服务端未配置模型密钥，暂无法识别图片内容");
@@ -159,7 +162,7 @@ async function extractTextFromImage(
   const response = await fetch(`${endpoint}/chat/completions`, {
     method: "POST",
     headers: buildLlmHeaders(apiKey, "offerhunt-ocr"),
-    signal: AbortSignal.timeout(45_000),
+    signal: combineAbortSignal(45_000, signal),
     body: JSON.stringify({
       model,
       temperature: 0.1,
@@ -197,10 +200,13 @@ async function extractTextFromImage(
 async function parseFileContent(
   file: File,
   format: MaterialFormat,
+  signal?: AbortSignal,
 ): Promise<{ text: string; dataUrl?: string; isPortrait?: boolean }> {
+  signal?.throwIfAborted();
   const buf = await file.arrayBuffer();
 
   if (format === "image") {
+    signal?.throwIfAborted();
     const sniffedMime = sniffRasterImageMime(buf);
     if (!sniffedMime || !ALLOWED_IMAGE_MIMES.has(sniffedMime)) {
       throw new Error("图片文件内容无效或格式不受支持，仅支持有效的 PNG / JPG / WebP / GIF 图片");
@@ -208,9 +214,12 @@ async function parseFileContent(
     const dataUrl = `data:${sniffedMime};base64,${Buffer.from(buf).toString("base64")}`;
     const storedDataUrl = file.size <= 450 * 1024 ? dataUrl : undefined;
     try {
-      const { text, isPortrait } = await extractTextFromImage(file, dataUrl);
+      const { text, isPortrait } = await extractTextFromImage(file, dataUrl, signal);
       return { text: text || (storedDataUrl ? "[图片素材]" : ""), dataUrl: storedDataUrl, isPortrait };
     } catch (err) {
+      if (signal?.aborted || isAbortError(err)) {
+        throw err;
+      }
       if (storedDataUrl) {
         return { text: "[图片素材（可直接设为简历头像）]", dataUrl: storedDataUrl, isPortrait: false };
       }
@@ -254,15 +263,17 @@ async function mapWithConcurrency<T, R>(
   items: readonly T[],
   concurrency: number,
   worker: (item: T, index: number) => Promise<R>,
-): Promise<R[]> {
+  signal?: AbortSignal,
+): Promise<Array<R | undefined>> {
   if (items.length === 0) return [];
-  const results = new Array<R>(items.length);
+  const results = new Array<R | undefined>(items.length);
   let nextIndex = 0;
   const workerCount = Math.min(Math.max(1, Math.floor(concurrency)), items.length);
 
   await Promise.all(
     Array.from({ length: workerCount }, async () => {
       while (nextIndex < items.length) {
+        if (signal?.aborted) break;
         const currentIndex = nextIndex;
         nextIndex += 1;
         results[currentIndex] = await worker(items[currentIndex], currentIndex);
@@ -294,28 +305,31 @@ export async function POST(req: Request) {
     };
 
     if (body.action === "toggle" && body.id) {
+      const targetId = body.id;
       let nextEnabled = Boolean(body.enabled);
-      const db = await updateStore(wid, (draft) => {
-        const item = draft.materials.find((m) => m.id === body.id);
+      const res = await updateStoreScoped(wid, { materialIds: [targetId] }, (draft) => {
+        const item = draft.materials.get(targetId);
         if (item) {
           item.enabled = body.enabled ?? !item.enabled;
           nextEnabled = item.enabled;
         }
       });
       return patchResponse(
-        { action: "toggle_material", id: body.id, enabled: nextEnabled },
-        db.profile.updatedAt,
+        { action: "toggle_material", id: targetId, enabled: nextEnabled },
+        res.profileUpdatedAt,
         guard.workspaceCookie,
       );
     }
 
     if (body.action === "delete" && body.id) {
-      const db = await updateStore(wid, (draft) => {
-        draft.materials = draft.materials.filter((m) => m.id !== body.id);
+      const targetId = body.id;
+      const res = await updateStoreScoped(wid, {}, (draft) => {
+        draft.materialOrder = draft.materialOrder.filter((id) => id !== targetId);
+        draft.materials.delete(targetId);
       });
       return patchResponse(
-        { action: "delete_material", id: body.id },
-        db.profile.updatedAt,
+        { action: "delete_material", id: targetId },
+        res.profileUpdatedAt,
         guard.workspaceCookie,
       );
     }
@@ -331,8 +345,8 @@ export async function POST(req: Request) {
       );
     }
 
-    const current = await readStore(wid);
-    if (current.materials.length >= maxMaterials) {
+    const currentManifest = await readStoreManifest(wid);
+    if (currentManifest.materialOrder.length >= maxMaterials) {
       return NextResponse.json(
         { error: `当前 ${guard.tierConfig.name} 档位素材库上限 ${maxMaterials} 份，请先删除旧素材或升级档位。` },
         { status: 400 },
@@ -352,18 +366,19 @@ export async function POST(req: Request) {
       addedAt: now,
     };
 
-    const db = await updateStore(wid, (draft) => {
-      draft.materials.unshift(item);
+    const res = await updateStoreScoped(wid, {}, (draft) => {
+      draft.materials.set(item.id, item);
+      draft.materialOrder.unshift(item.id);
     });
-    await recordTelemetryEvent({
+    void recordTelemetryEvent({
       workspaceId: wid,
       event: "material_note_added",
       meta: { length: text.length },
     });
-    const saved = db.materials.find((m) => m.id === item.id) ?? item;
+    const saved = res.materials.get(item.id) ?? item;
     return patchResponse(
       { action: "add_materials", items: [projectClientMaterial(saved)] },
-      db.profile.updatedAt,
+      res.profileUpdatedAt,
       guard.workspaceCookie,
     );
   }
@@ -393,8 +408,8 @@ export async function POST(req: Request) {
     );
   }
 
-  const current = await readStore(wid);
-  const availableSlots = maxMaterials - current.materials.length;
+  const currentManifest = await readStoreManifest(wid);
+  const availableSlots = maxMaterials - currentManifest.materialOrder.length;
   if (availableSlots <= 0) {
     return NextResponse.json(
       { error: `当前 ${guard.tierConfig.name} 档位素材库已满（上限 ${maxMaterials} 份），请删除旧素材或升级档位。` },
@@ -447,12 +462,19 @@ export async function POST(req: Request) {
     }
   }
 
+  if (req.signal.aborted) {
+    return new Response(null, { status: 499 });
+  }
+
   const remainingFileSlots = Math.max(0, availableSlots - parsedItems.length);
   const filesToProcess = files.slice(0, remainingFileSlots);
   const fileOutcomes = await mapWithConcurrency(
     filesToProcess,
     FILE_PARSE_CONCURRENCY,
     async (file): Promise<FileParseOutcome> => {
+      if (req.signal.aborted) {
+        return { ok: false, error: `${file.name}: 请求已取消` };
+      }
       if (file.size === 0) {
         return { ok: false, error: `${file.name} 为空文件` };
       }
@@ -470,7 +492,7 @@ export async function POST(req: Request) {
         };
       }
       try {
-        const parsed = await parseFileContent(file, format);
+        const parsed = await parseFileContent(file, format, req.signal);
         if (!parsed.text) {
           return {
             ok: false,
@@ -501,9 +523,15 @@ export async function POST(req: Request) {
         };
       }
     },
+    req.signal,
   );
 
+  if (req.signal.aborted) {
+    return new Response(null, { status: 499 });
+  }
+
   for (const outcome of fileOutcomes) {
+    if (!outcome) continue;
     if (!outcome.ok) {
       errors.push(outcome.error);
       continue;
@@ -519,7 +547,7 @@ export async function POST(req: Request) {
   }
 
   if (parsedItems.length === 0) {
-    await recordTelemetryEvent({
+    void recordTelemetryEvent({
       workspaceId: wid,
       event: "material_uploaded",
       meta: { ok: false, count: totalIncomingCount },
@@ -527,27 +555,42 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: errors.join("；") || "文件解析失败" }, { status: 400 });
   }
 
-  const hadAvatarBefore = Boolean(current.profile.avatarUrl);
-  const db = await updateStore(wid, (draft) => {
-    draft.materials = [...parsedItems, ...draft.materials].slice(0, maxMaterials);
-    if (detectedAvatarUrl && !draft.profile.avatarUrl) {
-      draft.profile.avatarUrl = detectedAvatarUrl;
-    }
-  });
+  const addedIds = new Set(parsedItems.map((i) => i.id));
+  const needsProfile =
+    Boolean(detectedAvatarUrl) || parsedItems.some((item) => Boolean(item.dataUrl));
+  let hadAvatarBefore = false;
+  const res = await updateStoreScoped(
+    wid,
+    { branches: needsProfile ? ["profile"] : [] },
+    (draft) => {
+      hadAvatarBefore = Boolean(draft.profile?.avatarUrl);
+      for (const item of parsedItems) {
+        draft.materials.set(item.id, item);
+      }
+      draft.materialOrder = [
+        ...parsedItems.map((i) => i.id),
+        ...draft.materialOrder.filter((id) => !addedIds.has(id)),
+      ].slice(0, maxMaterials);
+      if (detectedAvatarUrl && draft.profile && !draft.profile.avatarUrl) {
+        draft.profile.avatarUrl = detectedAvatarUrl;
+      }
+    },
+  );
 
-  await recordTelemetryEvent({
+  void recordTelemetryEvent({
     workspaceId: wid,
     event: "material_uploaded",
     meta: { ok: true, count: parsedItems.length, formats: parsedItems.map((i) => i.format).join(",") },
   });
 
-  const addedIds = new Set(parsedItems.map((i) => i.id));
-  const leanAddedItems = db.materials
-    .filter((m) => addedIds.has(m.id))
+  const leanAddedItems = res.materialOrder
+    .filter((id) => addedIds.has(id))
+    .map((id) => res.materials.get(id))
+    .filter((m): m is MaterialItem => Boolean(m))
     .map(projectClientMaterial);
 
   const clientAvatarUrl =
-    !hadAvatarBefore && db.profile.avatarUrl ? buildAvatarMediaUrl(db.profile.avatarUrl) : undefined;
+    !hadAvatarBefore && res.profile?.avatarUrl ? buildAvatarMediaUrl(res.profile.avatarUrl) : undefined;
   return patchResponse(
     {
       action: "add_materials",
@@ -555,7 +598,7 @@ export async function POST(req: Request) {
       maxMaterials,
       ...(clientAvatarUrl ? { avatarUrl: clientAvatarUrl } : {}),
     },
-    db.profile.updatedAt,
+    res.profileUpdatedAt,
     guard.workspaceCookie,
     { warnings: errors },
   );

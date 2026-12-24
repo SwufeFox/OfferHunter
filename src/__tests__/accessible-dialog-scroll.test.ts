@@ -110,9 +110,9 @@ describe("AccessibleDialog viewport-safe scroll defaults (WCAG 1.4.10 / C31 / F1
     assert.match(panelBlock[0], /tabIndex=\{-1\}/);
   });
 
-  it("refactors FeedbackAndPrivacyBar, ConfirmDialog, and AccountTierModal to pass visual overrides only", () => {
+  it("refactors FeedbackDialog, ConfirmDialog, and AccountTierModal to pass visual overrides only", () => {
     const consumers = [
-      "src/components/app/FeedbackAndPrivacyBar.tsx",
+      "src/components/app/FeedbackDialog.tsx",
       "src/components/ui/ConfirmDialog.tsx",
       "src/components/app/AccountTierModal.tsx",
     ];

@@ -11,7 +11,7 @@ import { indexResumeSources, materialLimits } from "@/lib/resume-evidence";
 import { guardApiRequest } from "@/lib/security/access";
 import { acquireRunSlot, buildRunSlotBusyResponse } from "@/lib/security/rate-limit";
 import { recordBetaTokenUsage, type LlmUsagePayload } from "@/lib/security/beta-budget";
-import { projectClientOffer, readStore, updateStore } from "@/lib/storage/db";
+import { projectClientOffer, readStore, updateStoreScoped } from "@/lib/storage/db";
 import { patchResponse } from "@/lib/storage/store-http";
 import {
   applyCustomCssToOfferHtml,
@@ -192,7 +192,9 @@ export async function POST(req: Request) {
   // Load workspace store and best-effort public JD page concurrently (never bypasses login/CAPTCHA)
   const [db, fetchedUrlText] = await Promise.all([
     readStore(wid),
-    validJdUrl ? inspectPublicWork({ url: validJdUrl }).catch(() => "") : Promise.resolve(""),
+    validJdUrl
+      ? inspectPublicWork({ url: validJdUrl, signal: req.signal }).catch(() => "")
+      : Promise.resolve(""),
   ]);
 
   const textBlock = [
@@ -218,7 +220,9 @@ export async function POST(req: Request) {
   // Speculatively resolve company website and chain visual inspection concurrently with the primary LLM call
   const speculativeCompanyUrlPromise =
     companyHint || validJdUrl
-      ? resolveCompanyWebsiteUrl(companyHint, validJdUrl || undefined).catch(() => "")
+      ? resolveCompanyWebsiteUrl(companyHint, validJdUrl || undefined, {
+          signal: speculativeAbort.signal,
+        }).catch(() => "")
       : null;
   const speculativeVisualPromise = speculativeCompanyUrlPromise
     ? speculativeCompanyUrlPromise
@@ -298,24 +302,31 @@ export async function POST(req: Request) {
   const role = (parsed.role || body.roleHint || db.profile.targetRoles[0] || "目标岗位").trim();
 
   // Auto-resolve company homepage & reuse speculative visual inspection when URLs match; abort & run bounded fallback otherwise
-  const speculativeUrl = speculativeCompanyUrlPromise ? await speculativeCompanyUrlPromise : "";
   let candidateCompanyUrl = parsed.companyUrl && URL.canParse(parsed.companyUrl) ? parsed.companyUrl : "";
+  const hintMatches =
+    Boolean(companyHint) && normalizeCompanyName(company) === normalizeCompanyName(companyHint);
+  if (!candidateCompanyUrl && speculativeCompanyUrlPromise && companyHint && !hintMatches) {
+    speculativeAbort.abort();
+  }
+  const speculativeUrl = speculativeCompanyUrlPromise ? await speculativeCompanyUrlPromise : "";
   if (!candidateCompanyUrl) {
     if (speculativeCompanyUrlPromise) {
-      const hintMatches =
-        Boolean(companyHint) && normalizeCompanyName(company) === normalizeCompanyName(companyHint);
       if (hintMatches) {
         candidateCompanyUrl = speculativeUrl;
       } else if (!companyHint && speculativeUrl) {
         candidateCompanyUrl = speculativeUrl;
       } else {
+        speculativeAbort.abort();
         candidateCompanyUrl = await resolveCompanyWebsiteUrl(
           company,
           companyHint ? validJdUrl || undefined : undefined,
+          { signal: req.signal },
         ).catch(() => "");
       }
     } else {
-      candidateCompanyUrl = await resolveCompanyWebsiteUrl(company, validJdUrl || undefined).catch(() => "");
+      candidateCompanyUrl = await resolveCompanyWebsiteUrl(company, validJdUrl || undefined, {
+        signal: req.signal,
+      }).catch(() => "");
     }
   }
 
@@ -380,8 +391,8 @@ export async function POST(req: Request) {
     return new Response(null, { status: 499 });
   }
 
-  const updated = await updateStore(wid, (draft) => {
-    draft.offers.unshift({
+  const updated = await updateStoreScoped(wid, {}, (draft) => {
+    draft.offers.set(offerId, {
       id: offerId,
       company,
       role,
@@ -422,18 +433,19 @@ export async function POST(req: Request) {
       notes: "",
       savedAt: now,
       updatedAt: now,
-      syncedProfileAt: draft.profile.updatedAt,
+      syncedProfileAt: draft.profileUpdatedAt,
       huntQuery: `${platform} · ${company} ${role}`,
     });
+    draft.offerOrder.unshift(offerId);
   });
 
-  const createdOffer = updated.offers.find((o) => o.id === offerId);
+  const createdOffer = updated.offers.get(offerId);
   if (!createdOffer) {
     return NextResponse.json({ error: "导入岗位保存失败，请重试。" }, { status: 500 });
   }
   return patchResponse(
     { action: "upsert_offer", offer: projectClientOffer(createdOffer, { includeBody: true }) },
-    updated.profile.updatedAt,
+    updated.profileUpdatedAt,
     access.workspaceCookie,
     { offerId },
   );

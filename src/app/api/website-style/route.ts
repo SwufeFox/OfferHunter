@@ -1,5 +1,5 @@
 import { guardApiRequest, isWebsiteCaptureSupported } from "@/lib/security/access";
-import { projectClientOffer, readStore, updateStore } from "@/lib/storage/db";
+import { projectClientOffer, readStoreManifest, updateStoreScoped } from "@/lib/storage/db";
 import { patchResponse } from "@/lib/storage/store-http";
 import { recordTelemetryEvent } from "@/lib/telemetry/events";
 import { inspectEmployerWebsiteWithCss } from "@/lib/tools/employer-vision";
@@ -30,11 +30,11 @@ export async function POST(req: Request) {
   ) {
     return Response.json({ error: "请输入公开的 HTTPS 官网地址。" }, { status: 400 });
   }
-  const store = await readStore(wid);
-  if (!store.offers.some((item) => item.id === id)) {
+  const manifest = await readStoreManifest(wid);
+  if (!manifest.offerOrder.includes(id)) {
     return Response.json({ error: "该投递记录已移除。" }, { status: 404 });
   }
-  await recordTelemetryEvent({ workspaceId: wid, event: "website_style_attempted" });
+  void recordTelemetryEvent({ workspaceId: wid, event: "website_style_attempted" });
   let dna;
   let customCss: string | null = null;
   try {
@@ -46,15 +46,15 @@ export async function POST(req: Request) {
       error instanceof Error && /^[\u4e00-\u9fa5]/.test(error.message)
         ? error.message
         : "未能读取官网页面，请检查网址或更换公开页面。";
-    await recordTelemetryEvent({
+    void recordTelemetryEvent({
       workspaceId: wid,
       event: "website_style_failed",
       meta: { reason },
     });
     return Response.json({ error: reason }, { status: 422 });
   }
-  const updated = await updateStore(wid, (draft) => {
-    const record = draft.offers.find((item) => item.id === id);
+  const updated = await updateStoreScoped(wid, { offerIds: [id] }, (draft) => {
+    const record = draft.offers.get(id);
     if (!record) return;
     record.aestheticDna = dna;
     record.tailoredResume.html = customCss
@@ -62,18 +62,18 @@ export async function POST(req: Request) {
       : restyleResumeHtml(record.tailoredResume.html, dna);
     record.updatedAt = Date.now();
   });
-  await recordTelemetryEvent({
+  void recordTelemetryEvent({
     workspaceId: wid,
     event: "website_style_succeeded",
     meta: { customCss: Boolean(customCss) },
   });
-  const updatedOffer = updated.offers.find((item) => item.id === id);
+  const updatedOffer = updated.offers.get(id);
   if (!updatedOffer) {
     return Response.json({ error: "该投递记录已移除。" }, { status: 404 });
   }
   return patchResponse(
     { action: "upsert_offer", offer: projectClientOffer(updatedOffer, { includeBody: true }) },
-    updated.profile.updatedAt,
+    updated.profileUpdatedAt,
     guard.workspaceCookie,
   );
 }

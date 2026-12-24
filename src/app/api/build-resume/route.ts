@@ -14,7 +14,7 @@ import { buildLlmHeaders, forkOpenAIMessages } from "@/lib/llm-session";
 import { guardApiRequest } from "@/lib/security/access";
 import { acquireRunSlot, buildRunSlotBusyResponse } from "@/lib/security/rate-limit";
 import { recordBetaTokenUsage, type LlmUsagePayload } from "@/lib/security/beta-budget";
-import { projectClientResume, readStore, updateStore } from "@/lib/storage/db";
+import { projectClientResume, readStore, updateStoreScoped } from "@/lib/storage/db";
 import { indexResumeSources, materialLimits } from "@/lib/resume-evidence";
 import { recordTelemetryEvent } from "@/lib/telemetry/events";
 import type { ResumeHeaderProposal, TailoredProject } from "@/lib/types";
@@ -309,8 +309,8 @@ export async function POST(req: Request) {
         const recordId = `gen-${now}-${Math.random().toString(36).slice(2, 6)}`;
 
         const evidence = indexResumeSources(db, materialLimits.builder).snapshot(markdown);
-        const updatedDb = await updateStore(wid, (draft) => {
-          draft.generatedResumes.unshift({
+        const updated = await updateStoreScoped(wid, {}, (draft) => {
+          draft.generatedResumes.set(recordId, {
             id: recordId,
             evidence,
             targetRole,
@@ -320,13 +320,14 @@ export async function POST(req: Request) {
             html,
             markdown,
             latex,
-            syncedProfileAt: draft.profile.updatedAt,
+            syncedProfileAt: draft.profileUpdatedAt,
             createdAt: now,
           });
-          draft.generatedResumes = draft.generatedResumes.slice(0, 20);
+          draft.resumeOrder.unshift(recordId);
+          draft.resumeOrder = draft.resumeOrder.slice(0, 20);
         });
 
-        const createdResume = updatedDb.generatedResumes.find((r) => r.id === recordId);
+        const createdResume = updated.generatedResumes.get(recordId);
         send("result", {
           id: recordId,
           ...(createdResume
@@ -336,7 +337,7 @@ export async function POST(req: Request) {
                   resume: projectClientResume(createdResume),
                   maxResumes: 20,
                 },
-                updatedAt: updatedDb.profile.updatedAt,
+                updatedAt: updated.profileUpdatedAt,
               }
             : {}),
         });

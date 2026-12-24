@@ -58,7 +58,7 @@ export async function POST(req: Request) {
     feedback = { rating, context, ...(comment ? { comment } : {}) };
   }
 
-  await recordTelemetryEvent({
+  void recordTelemetryEvent({
     workspaceId: guard.workspaceId,
     event: body.event,
     meta: sanitizeMeta(body.meta),
