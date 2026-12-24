@@ -4,14 +4,51 @@
  * instead of repeatedly asking the user for facts already available online.
  */
 
-import { SafeUrlError, safeFetch, validateSafeUrl } from "@/lib/security/safe-fetch";
+import {
+  SafeUrlError,
+  safeFetch,
+  validateSafeUrl,
+  type SafeFetchOptions,
+  type SafeFetchResponse,
+  type ValidatedSafeUrl,
+} from "@/lib/security/safe-fetch";
 
 const GH_HEADERS: Record<string, string> = {
   Accept: "application/vnd.github+json",
   "User-Agent": "OfferHunt-Mentor-Inspector/1.0",
 };
 
-async function fetchJson<T>(url: string, timeoutMs = 6500, signal?: AbortSignal): Promise<T | null> {
+const GENERIC_FETCH_TOTAL_TIMEOUT_MS = 6000;
+const JINA_HEDGE_DELAY_MS = 1500;
+const DIRECT_WIN_GRACE_MS = 300;
+const JINA_MIN_TEXT_LENGTH = 80;
+
+type PublicWorkFetchTestOptions = Pick<
+  SafeFetchOptions,
+  "dnsLookup" | "_forceWorkersFetch" | "_requestFactory"
+>;
+
+function linkAbortSignal(parent: AbortSignal, child: AbortController): () => void {
+  const onAbort = () => {
+    if (!child.signal.aborted) {
+      child.abort(parent.reason ?? new SafeUrlError("TIMEOUT", "请求已取消。"));
+    }
+  };
+  if (parent.aborted) {
+    onAbort();
+    return () => {};
+  }
+  parent.addEventListener("abort", onAbort, { once: true });
+  return () => {
+    parent.removeEventListener("abort", onAbort);
+  };
+}
+
+async function fetchJson<T>(
+  url: string,
+  timeoutMs = 6500,
+  signal?: AbortSignal,
+): Promise<T | null> {
   if (signal?.aborted) return null;
   try {
     const res = await safeFetch(url, {
@@ -59,7 +96,11 @@ async function inspectGithubPrsByAuthor(
       body?: string | null;
       created_at?: string;
     }>;
-  }>(`https://api.github.com/search/issues?q=${encodeURIComponent(q)}&sort=updated&per_page=6`, 6500, signal);
+  }>(
+    `https://api.github.com/search/issues?q=${encodeURIComponent(q)}&sort=updated&per_page=6`,
+    6500,
+    signal,
+  );
 
   if (signal?.aborted) return "";
   if (!data?.items?.length) {
@@ -228,80 +269,247 @@ async function inspectGithubUrl(parsed: URL, signal?: AbortSignal): Promise<stri
     .join("\n\n");
 }
 
-async function inspectGenericWebPage(url: string, signal?: AbortSignal): Promise<string> {
-  if (signal?.aborted) return "";
-  // Always validate the target URL before contacting any third-party reader or opening a socket
-  let validatedUrl: string;
-  try {
-    const validated = await validateSafeUrl(url, {
-      allowedProtocols: ["https:", "http:"],
-      allowNonStandardPorts: false,
-    });
-    validatedUrl = validated.url.href;
-  } catch (err) {
-    if (err instanceof SafeUrlError) return err.message;
-    return "出于安全限制，不允许访问该网址。";
-  }
-
-  if (signal?.aborted) return `读取网页 ${validatedUrl} 超时或失败。`;
-
-  // Prefer Jina Reader for clean Markdown extraction; fallback to direct HTML strip
-  try {
-    const jinaRes = await safeFetch(`https://r.jina.ai/${validatedUrl}`, {
-      allowedProtocols: ["https:"],
-      headers: { Accept: "text/plain", "User-Agent": "OfferHunt-Mentor-Inspector/1.0" },
-      timeoutMs: 7000,
-      maxRedirects: 3,
-      maxBytes: 512_000,
-      truncateBody: true,
-      signal,
-    });
-    if (jinaRes.ok) {
-      const text = (await jinaRes.text()).trim();
-      if (text.length > 80) {
-        return `网页内容摘录（${validatedUrl}）：\n${text.slice(0, 2800)}`;
-      }
-    } else {
-      await jinaRes.cancel();
-    }
-  } catch {
-    // fallback below
-  }
+async function inspectGenericWebPage(
+  validated: ValidatedSafeUrl,
+  signal?: AbortSignal,
+  fetchOptions?: PublicWorkFetchTestOptions,
+): Promise<string> {
+  const validatedUrl = validated.url.href;
+  const timeoutFallback = `读取网页 ${validatedUrl} 超时或失败。`;
 
   if (signal?.aborted) {
-    return `读取网页 ${validatedUrl} 超时或失败。`;
+    return timeoutFallback;
   }
 
+  const startedAt = Date.now();
+  const remainingBudgetMs = () =>
+    Math.max(1, GENERIC_FETCH_TOTAL_TIMEOUT_MS - (Date.now() - startedAt));
+
+  const budgetController = new AbortController();
+  const unlinkExternal = signal ? linkAbortSignal(signal, budgetController) : () => {};
+  const budgetTimer = setTimeout(() => {
+    if (!budgetController.signal.aborted) {
+      budgetController.abort(new SafeUrlError("TIMEOUT", "请求目标网页超时。"));
+    }
+  }, GENERIC_FETCH_TOTAL_TIMEOUT_MS);
+
+  const jinaController = new AbortController();
+  const directController = new AbortController();
+  const unlinkJina = linkAbortSignal(budgetController.signal, jinaController);
+  const unlinkDirect = linkAbortSignal(budgetController.signal, directController);
+
+  let hedgeTimer: ReturnType<typeof setTimeout> | null = null;
+  let graceTimer: ReturnType<typeof setTimeout> | null = null;
+
+  const cancelJina = () => {
+    if (!jinaController.signal.aborted) {
+      jinaController.abort(new SafeUrlError("TIMEOUT", "请求已取消。"));
+    }
+  };
+  const cancelDirect = () => {
+    if (!directController.signal.aborted) {
+      directController.abort(new SafeUrlError("TIMEOUT", "请求已取消。"));
+    }
+  };
+
+  type JinaOutcome = { ok: true; output: string } | { ok: false };
+  type DirectOutcome =
+    | { kind: "readable"; output: string }
+    | { kind: "empty" | "http_error" | "error"; output: string };
+
+  const runJina = async (): Promise<JinaOutcome> => {
+    let jinaRes: SafeFetchResponse | null = null;
+    try {
+      jinaRes = await safeFetch(`https://r.jina.ai/${validatedUrl}`, {
+        allowedProtocols: ["https:"],
+        headers: { Accept: "text/plain", "User-Agent": "OfferHunt-Mentor-Inspector/1.0" },
+        timeoutMs: remainingBudgetMs(),
+        maxRedirects: 3,
+        maxBytes: 512_000,
+        truncateBody: true,
+        signal: jinaController.signal,
+        dnsLookup: fetchOptions?.dnsLookup,
+        _forceWorkersFetch: fetchOptions?._forceWorkersFetch,
+        _requestFactory: fetchOptions?._requestFactory,
+      });
+      if (jinaController.signal.aborted) {
+        await jinaRes.cancel().catch(() => undefined);
+        return { ok: false };
+      }
+      if (!jinaRes.ok) {
+        await jinaRes.cancel().catch(() => undefined);
+        return { ok: false };
+      }
+      const text = (await jinaRes.text()).trim();
+      if (text.length > JINA_MIN_TEXT_LENGTH) {
+        return {
+          ok: true,
+          output: `网页内容摘录（${validatedUrl}）：\n${text.slice(0, 2800)}`,
+        };
+      }
+      return { ok: false };
+    } catch {
+      if (jinaRes) {
+        await jinaRes.cancel().catch(() => undefined);
+      }
+      return { ok: false };
+    }
+  };
+
+  const runDirect = async (): Promise<DirectOutcome> => {
+    let res: SafeFetchResponse | null = null;
+    try {
+      res = await safeFetch(validatedUrl, {
+        allowedProtocols: ["https:", "http:"],
+        allowNonStandardPorts: false,
+        headers: { "User-Agent": "OfferHunt-Mentor-Inspector/1.0" },
+        timeoutMs: remainingBudgetMs(),
+        maxRedirects: 3,
+        maxBytes: 512_000,
+        truncateBody: true,
+        signal: directController.signal,
+        prevalidatedUrl: validated,
+        dnsLookup: fetchOptions?.dnsLookup,
+        _forceWorkersFetch: fetchOptions?._forceWorkersFetch,
+        _requestFactory: fetchOptions?._requestFactory,
+      });
+      if (directController.signal.aborted) {
+        await res.cancel().catch(() => undefined);
+        return { kind: "error", output: timeoutFallback };
+      }
+      if (!res.ok) {
+        const status = res.status;
+        await res.cancel().catch(() => undefined);
+        return { kind: "http_error", output: `无法读取网页（HTTP ${status}）。` };
+      }
+      const html = await res.text();
+      const stripped = html
+        .replace(/<script[\s\S]*?<\/script>/gi, " ")
+        .replace(/<style[\s\S]*?<\/style>/gi, " ")
+        .replace(/<[^>]+>/g, " ")
+        .replace(/\s+/g, " ")
+        .trim();
+      if (stripped) {
+        return {
+          kind: "readable",
+          output: `网页文本摘录（${res.url || validatedUrl}）：\n${stripped.slice(0, 2400)}`,
+        };
+      }
+      return {
+        kind: "empty",
+        output: `网页 ${validatedUrl} 未提取到可读正文。`,
+      };
+    } catch (err) {
+      if (res) {
+        await res.cancel().catch(() => undefined);
+      }
+      if (err instanceof SafeUrlError && err.code !== "NETWORK_ERROR" && err.code !== "TIMEOUT") {
+        return { kind: "error", output: err.message };
+      }
+      return { kind: "error", output: timeoutFallback };
+    }
+  };
+
   try {
-    const res = await safeFetch(validatedUrl, {
-      allowedProtocols: ["https:", "http:"],
-      allowNonStandardPorts: false,
-      headers: { "User-Agent": "OfferHunt-Mentor-Inspector/1.0" },
-      timeoutMs: 6000,
-      maxRedirects: 3,
-      maxBytes: 512_000,
-      truncateBody: true,
-      signal,
+    return await new Promise<string>((resolve) => {
+      let settled = false;
+      let jinaSettled = false;
+      let directStarted = false;
+      let directResult: DirectOutcome | null = null;
+
+      const onBudgetAbort = () => {
+        if (signal?.aborted) {
+          finish(timeoutFallback, "aborted");
+        } else if (directResult?.kind === "readable") {
+          finish(directResult.output, "direct");
+        } else {
+          finish(directResult?.output ?? timeoutFallback, "aborted");
+        }
+      };
+
+      const finish = (output: string, winner: "jina" | "direct" | "aborted") => {
+        if (settled) return;
+        settled = true;
+        budgetController.signal.removeEventListener("abort", onBudgetAbort);
+        if (hedgeTimer) {
+          clearTimeout(hedgeTimer);
+          hedgeTimer = null;
+        }
+        if (graceTimer) {
+          clearTimeout(graceTimer);
+          graceTimer = null;
+        }
+        if (winner === "jina") {
+          cancelDirect();
+        } else if (winner === "direct") {
+          cancelJina();
+        } else {
+          cancelJina();
+          cancelDirect();
+        }
+        resolve(output);
+      };
+
+      budgetController.signal.addEventListener("abort", onBudgetAbort, { once: true });
+
+      const startDirect = () => {
+        if (settled || directStarted || budgetController.signal.aborted) return;
+        directStarted = true;
+        if (hedgeTimer) {
+          clearTimeout(hedgeTimer);
+          hedgeTimer = null;
+        }
+        void runDirect().then((outcome) => {
+          directResult = outcome;
+          if (settled) return;
+          if (jinaSettled) {
+            finish(outcome.output, "direct");
+            return;
+          }
+          if (outcome.kind === "readable") {
+            const graceMs = Math.min(
+              DIRECT_WIN_GRACE_MS,
+              Math.max(0, GENERIC_FETCH_TOTAL_TIMEOUT_MS - (Date.now() - startedAt)),
+            );
+            if (graceMs <= 0) {
+              finish(outcome.output, "direct");
+              return;
+            }
+            graceTimer = setTimeout(() => {
+              graceTimer = null;
+              finish(outcome.output, "direct");
+            }, graceMs);
+          }
+        });
+      };
+
+      // Prefer Jina Reader for clean Markdown extraction; hedge direct fetch under shared budget
+      void runJina().then((outcome) => {
+        jinaSettled = true;
+        if (settled) return;
+        if (outcome.ok) {
+          finish(outcome.output, "jina");
+          return;
+        }
+        if (directResult) {
+          finish(directResult.output, "direct");
+          return;
+        }
+        startDirect();
+      });
+
+      hedgeTimer = setTimeout(() => {
+        hedgeTimer = null;
+        startDirect();
+      }, JINA_HEDGE_DELAY_MS);
     });
-    if (!res.ok) {
-      await res.cancel();
-      return `无法读取网页（HTTP ${res.status}）。`;
-    }
-    const html = await res.text();
-    const stripped = html
-      .replace(/<script[\s\S]*?<\/script>/gi, " ")
-      .replace(/<style[\s\S]*?<\/style>/gi, " ")
-      .replace(/<[^>]+>/g, " ")
-      .replace(/\s+/g, " ")
-      .trim();
-    return stripped
-      ? `网页文本摘录（${res.url || validatedUrl}）：\n${stripped.slice(0, 2400)}`
-      : `网页 ${validatedUrl} 未提取到可读正文。`;
-  } catch (err) {
-    if (err instanceof SafeUrlError && err.code !== "NETWORK_ERROR" && err.code !== "TIMEOUT") {
-      return err.message;
-    }
-    return `读取网页 ${validatedUrl} 超时或失败。`;
+  } finally {
+    if (hedgeTimer) clearTimeout(hedgeTimer);
+    if (graceTimer) clearTimeout(graceTimer);
+    clearTimeout(budgetTimer);
+    unlinkJina();
+    unlinkDirect();
+    unlinkExternal();
   }
 }
 
@@ -310,11 +518,13 @@ export async function inspectPublicWork(params: {
   githubAuthor?: string;
   repoKeyword?: string;
   signal?: AbortSignal;
+  /** @internal Test hook to inject DNS lookup / request factory into safeFetch. */
+  _fetchOptions?: PublicWorkFetchTestOptions;
 }): Promise<string> {
   const signal = params.signal;
-  if (signal?.aborted) return "";
 
   if (params.githubAuthor?.trim()) {
+    if (signal?.aborted) return "";
     return inspectGithubPrsByAuthor(params.githubAuthor, params.repoKeyword, signal);
   }
 
@@ -323,23 +533,30 @@ export async function inspectPublicWork(params: {
     return "请提供有效的公开 HTTPS 链接，或提供 githubAuthor 查询开源 PR。";
   }
 
-  let validated;
+  if (signal?.aborted) {
+    return `读取网页 ${rawUrl} 超时或失败。`;
+  }
+
+  let validated: ValidatedSafeUrl;
   try {
     validated = await validateSafeUrl(rawUrl, {
       allowedProtocols: ["https:", "http:"],
       allowNonStandardPorts: false,
+      dnsLookup: params._fetchOptions?.dnsLookup,
     });
   } catch (err) {
     if (err instanceof SafeUrlError) return err.message;
     return "出于安全限制，不允许访问内网或本机地址。";
   }
 
-  if (signal?.aborted) return "";
+  if (signal?.aborted) {
+    return `读取网页 ${validated.url.href} 超时或失败。`;
+  }
 
   const parsed = validated.url;
   if (parsed.hostname === "github.com" || parsed.hostname === "www.github.com") {
     return inspectGithubUrl(parsed, signal);
   }
 
-  return inspectGenericWebPage(parsed.href, signal);
+  return inspectGenericWebPage(validated, signal, params._fetchOptions);
 }

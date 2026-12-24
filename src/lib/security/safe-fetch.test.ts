@@ -496,3 +496,130 @@ test("inspectEmployerWebsiteWithCss propagates SafeUrlError directly without fal
     }
   }
 });
+
+test("safeFetch reuses prevalidatedUrl on hop 0 without duplicate dnsLookup while still validating redirect hops", async () => {
+  const server = await startLocalServer((req, res) => {
+    if (req.url === "/direct") {
+      res.writeHead(200, { "Content-Type": "text/plain" });
+      res.end("DIRECT_OK");
+      return;
+    }
+    if (req.url === "/redirect-safe") {
+      res.writeHead(302, { Location: "/direct" });
+      res.end();
+      return;
+    }
+    if (req.url === "/redirect-private") {
+      res.writeHead(302, { Location: "http://127.0.0.1/secret" });
+      res.end();
+      return;
+    }
+    res.writeHead(404).end();
+  });
+
+  const observedPinnedIps: string[] = [];
+  const wrappedRequestFactory = () =>
+    ((url: URL, opts: http.RequestOptions, cb: (res: http.IncomingMessage) => void) => {
+      const originalLookup = opts.lookup as unknown as (
+        host: string,
+        lookupOpts: { all?: boolean },
+        done: (
+          err: NodeJS.ErrnoException | null,
+          addrs: Array<{ address: string; family: number }>,
+        ) => void,
+      ) => void;
+
+      const interceptedLookup = (
+        host: string,
+        lookupOpts: { all?: boolean },
+        done: (
+          err: NodeJS.ErrnoException | null,
+          address: string | Array<{ address: string; family: number }>,
+          family?: number,
+        ) => void,
+      ) => {
+        originalLookup(host, { all: true }, (err, addrs) => {
+          if (err) return done(err, "");
+          const pinnedIp = addrs[0]?.address ?? "";
+          observedPinnedIps.push(pinnedIp);
+          const connectIp = pinnedIp === "93.184.216.34" ? "127.0.0.1" : pinnedIp;
+          if (lookupOpts?.all) {
+            done(null, [{ address: connectIp, family: 4 }]);
+          } else {
+            done(null, connectIp, 4);
+          }
+        });
+      };
+
+      return http.request(url, { ...opts, lookup: interceptedLookup as never }, cb);
+    }) as typeof http.request;
+
+  let dnsCalls = 0;
+  const dnsLookup: DnsLookupFn = async () => {
+    dnsCalls++;
+    return [{ address: "93.184.216.34", family: 4 }];
+  };
+
+  try {
+    // 1. Validate once, then fetch with prevalidatedUrl -> zero extra DNS lookups on hop 0
+    const directUrl = `http://public.example.test:${server.port}/direct`;
+    const validatedDirect = await validateSafeUrl(directUrl, {
+      allowedProtocols: ["https:", "http:"],
+      allowNonStandardPorts: true,
+      dnsLookup,
+    });
+    assert.equal(dnsCalls, 1);
+
+    const res = await safeFetch(directUrl, {
+      allowedProtocols: ["https:", "http:"],
+      allowNonStandardPorts: true,
+      prevalidatedUrl: validatedDirect,
+      dnsLookup,
+      _requestFactory: wrappedRequestFactory,
+    });
+    assert.equal(await res.text(), "DIRECT_OK");
+    assert.equal(dnsCalls, 1, "hop 0 should reuse prevalidatedUrl without calling dnsLookup again");
+    assert.equal(observedPinnedIps.at(-1), "93.184.216.34", "hop 0 must still use pinned IP");
+
+    // 2. Redirect hop (hop > 0) MUST still call validateSafeUrl + dnsLookup
+    dnsCalls = 0;
+    const redirectUrl = `http://public.example.test:${server.port}/redirect-safe`;
+    const validatedRedirect = await validateSafeUrl(redirectUrl, {
+      allowedProtocols: ["https:", "http:"],
+      allowNonStandardPorts: true,
+      dnsLookup,
+    });
+    assert.equal(dnsCalls, 1);
+
+    const redirRes = await safeFetch(redirectUrl, {
+      allowedProtocols: ["https:", "http:"],
+      allowNonStandardPorts: true,
+      prevalidatedUrl: validatedRedirect,
+      dnsLookup,
+      _requestFactory: wrappedRequestFactory,
+    });
+    assert.equal(await redirRes.text(), "DIRECT_OK");
+    assert.equal(dnsCalls, 2, "hop 1 redirect must still run validateSafeUrl/dnsLookup");
+
+    // 3. Redirect to private IP MUST still be blocked even when hop 0 used prevalidatedUrl
+    const privateRedirectUrl = `http://public.example.test:${server.port}/redirect-private`;
+    const validatedPrivateRedirect = await validateSafeUrl(privateRedirectUrl, {
+      allowedProtocols: ["https:", "http:"],
+      allowNonStandardPorts: true,
+      dnsLookup,
+    });
+    await assert.rejects(
+      () =>
+        safeFetch(privateRedirectUrl, {
+          allowedProtocols: ["https:", "http:"],
+          allowNonStandardPorts: true,
+          prevalidatedUrl: validatedPrivateRedirect,
+          dnsLookup,
+          _requestFactory: wrappedRequestFactory,
+        }),
+      (err: unknown) => err instanceof SafeUrlError && err.code === "PRIVATE_HOST",
+    );
+  } finally {
+    await server.close();
+  }
+});
