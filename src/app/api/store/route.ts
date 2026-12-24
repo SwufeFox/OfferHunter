@@ -249,7 +249,7 @@ export async function POST(req: Request) {
   if (body.action === "load_sample") {
     const sample = createSampleDatabase();
     await writeStore(wid, sample);
-    await recordTelemetryEvent({ workspaceId: wid, event: "sample_loaded" });
+    void recordTelemetryEvent({ workspaceId: wid, event: "sample_loaded" });
     return await storeResponse({
       workspaceId: wid,
       session: guard.session,
@@ -259,7 +259,7 @@ export async function POST(req: Request) {
 
   if (body.action === "reset_all") {
     const empty = await deleteStore(wid);
-    await recordTelemetryEvent({ workspaceId: wid, event: "data_cleared" });
+    void recordTelemetryEvent({ workspaceId: wid, event: "data_cleared" });
     return await storeResponse({
       workspaceId: wid,
       session: guard.session,

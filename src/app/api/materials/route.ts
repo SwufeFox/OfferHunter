@@ -355,7 +355,7 @@ export async function POST(req: Request) {
     const db = await updateStore(wid, (draft) => {
       draft.materials.unshift(item);
     });
-    await recordTelemetryEvent({
+    void recordTelemetryEvent({
       workspaceId: wid,
       event: "material_note_added",
       meta: { length: text.length },
@@ -519,7 +519,7 @@ export async function POST(req: Request) {
   }
 
   if (parsedItems.length === 0) {
-    await recordTelemetryEvent({
+    void recordTelemetryEvent({
       workspaceId: wid,
       event: "material_uploaded",
       meta: { ok: false, count: totalIncomingCount },
@@ -535,7 +535,7 @@ export async function POST(req: Request) {
     }
   });
 
-  await recordTelemetryEvent({
+  void recordTelemetryEvent({
     workspaceId: wid,
     event: "material_uploaded",
     meta: { ok: true, count: parsedItems.length, formats: parsedItems.map((i) => i.format).join(",") },
