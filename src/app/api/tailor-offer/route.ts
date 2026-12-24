@@ -130,7 +130,7 @@ export async function POST(req: Request) {
         target!.companyUrl ||
         (/zhipin\.com/i.test(target!.sourceUrl)
           ? ""
-          : await resolveCompanyWebsiteUrl(target!.company, target!.sourceUrl).catch(() => ""));
+          : await resolveCompanyWebsiteUrl(target!.company, target!.sourceUrl, { signal }).catch(() => ""));
 
       const visual =
         resolvedUrl && !target!.aestheticDna.liveInspected
