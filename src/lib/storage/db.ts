@@ -450,6 +450,14 @@ function getResumeKey(workspaceId: string, resumeId: string): string {
   return `${getWorkspacePrefix(workspaceId)}resumes/${encodeEntityId(resumeId)}.json`;
 }
 
+function getResumesIndexKey(workspaceId: string): string {
+  return `${getWorkspacePrefix(workspaceId)}resumes-index.json`;
+}
+
+function getOffersIndexKey(workspaceId: string): string {
+  return `${getWorkspacePrefix(workspaceId)}offers-index.json`;
+}
+
 function getBlobKey(workspaceId: string, hash: string): string {
   return `${getWorkspacePrefix(workspaceId)}blobs/${hash}`;
 }
@@ -493,6 +501,8 @@ interface WorkspaceManifest {
   materialRevs: Record<string, string>;
   resumeOrder: string[];
   resumeRevs: Record<string, string>;
+  resumesIndex?: string;
+  offersIndex?: string;
 }
 
 interface PartitionedCacheState {
@@ -505,6 +515,8 @@ interface PartitionedCacheState {
   offerJson: Map<string, string>;
   materialJson: Map<string, string>;
   resumeJson: Map<string, string>;
+  resumesIndexJson?: string;
+  offersIndexJson?: string;
   blobCache: Map<string, string>;
   blobHashByValue: Map<string, string>;
   knownBlobHashes: Set<string>;
@@ -1081,10 +1093,21 @@ function buildPartitionedDelta(
   let offerOrder: string[];
   let offerRevs: Record<string, string>;
   let offerJson: Map<string, string>;
+  const orderedOffersForIndex: StoredOfferRecord[] = [];
+  const needOffersIndex =
+    !prevPart || !prevDb || nextDb.offers !== prevDb.offers || !prevPart.manifest.offersIndex;
   if (prevPart && prevDb && nextDb.offers === prevDb.offers) {
     offerOrder = prevPart.manifest.offerOrder;
     offerRevs = prevPart.manifest.offerRevs;
     offerJson = prevPart.offerJson;
+    if (needOffersIndex) {
+      const seen = new Set<string>();
+      for (const offer of nextDb.offers) {
+        if (seen.has(offer.id)) continue;
+        seen.add(offer.id);
+        orderedOffersForIndex.push(offer);
+      }
+    }
   } else {
     const prevOfferById = new Map<string, StoredOfferRecord>();
     if (prevDb) {
@@ -1098,6 +1121,7 @@ function buildPartitionedDelta(
       if (seen.has(offer.id)) continue;
       seen.add(offer.id);
       offerOrder.push(offer.id);
+      orderedOffersForIndex.push(offer);
       const prevOffer = prevOfferById.get(offer.id);
       const cachedRev = prevPart?.manifest.offerRevs[offer.id];
       const cachedJson = prevPart?.offerJson.get(offer.id);
@@ -1118,6 +1142,25 @@ function buildPartitionedDelta(
           deletes.push(getOfferKey(workspaceId, oldId));
         }
       }
+    }
+  }
+
+  let offersIndexRev: string;
+  let offersIndexJson: string | undefined;
+  if (!needOffersIndex) {
+    offersIndexRev = prevPart!.manifest.offersIndex!;
+    offersIndexJson = prevPart!.offersIndexJson;
+  } else {
+    const nextOffersIndexJson = JSON.stringify(
+      orderedOffersForIndex.map((o) => projectClientOffer(o, { includeBody: false })),
+    );
+    if (prevPart?.manifest.offersIndex && prevPart.offersIndexJson === nextOffersIndexJson) {
+      offersIndexRev = prevPart.manifest.offersIndex;
+      offersIndexJson = prevPart.offersIndexJson;
+    } else {
+      offersIndexRev = createRevisionToken();
+      offersIndexJson = nextOffersIndexJson;
+      puts.push({ key: getOffersIndexKey(workspaceId), value: offersIndexJson });
     }
   }
 
@@ -1167,10 +1210,24 @@ function buildPartitionedDelta(
   let resumeOrder: string[];
   let resumeRevs: Record<string, string>;
   let resumeJson: Map<string, string>;
+  const orderedResumesForIndex: GeneratedResumeRecord[] = [];
+  const needResumesIndex =
+    !prevPart ||
+    !prevDb ||
+    nextDb.generatedResumes !== prevDb.generatedResumes ||
+    !prevPart.manifest.resumesIndex;
   if (prevPart && prevDb && nextDb.generatedResumes === prevDb.generatedResumes) {
     resumeOrder = prevPart.manifest.resumeOrder;
     resumeRevs = prevPart.manifest.resumeRevs;
     resumeJson = prevPart.resumeJson;
+    if (needResumesIndex) {
+      const seen = new Set<string>();
+      for (const resume of nextDb.generatedResumes) {
+        if (seen.has(resume.id)) continue;
+        seen.add(resume.id);
+        orderedResumesForIndex.push(resume);
+      }
+    }
   } else {
     const prevResById = new Map<string, GeneratedResumeRecord>();
     if (prevDb) {
@@ -1184,6 +1241,7 @@ function buildPartitionedDelta(
       if (seen.has(resume.id)) continue;
       seen.add(resume.id);
       resumeOrder.push(resume.id);
+      orderedResumesForIndex.push(resume);
       const prevRes = prevResById.get(resume.id);
       const cachedRev = prevPart?.manifest.resumeRevs[resume.id];
       const cachedJson = prevPart?.resumeJson.get(resume.id);
@@ -1207,6 +1265,25 @@ function buildPartitionedDelta(
     }
   }
 
+  let resumesIndexRev: string;
+  let resumesIndexJson: string | undefined;
+  if (!needResumesIndex) {
+    resumesIndexRev = prevPart!.manifest.resumesIndex!;
+    resumesIndexJson = prevPart!.resumesIndexJson;
+  } else {
+    const nextResumesIndexJson = JSON.stringify(
+      orderedResumesForIndex.map((r) => projectClientResume(r, { includeBody: false })),
+    );
+    if (prevPart?.manifest.resumesIndex && prevPart.resumesIndexJson === nextResumesIndexJson) {
+      resumesIndexRev = prevPart.manifest.resumesIndex;
+      resumesIndexJson = prevPart.resumesIndexJson;
+    } else {
+      resumesIndexRev = createRevisionToken();
+      resumesIndexJson = nextResumesIndexJson;
+      puts.push({ key: getResumesIndexKey(workspaceId), value: resumesIndexJson });
+    }
+  }
+
   const blobs: Array<{ key: string; value: string }> = [];
   for (const [hash, value] of collector.pendingByHash) {
     blobs.push({ key: getBlobKey(workspaceId, hash), value });
@@ -1227,6 +1304,8 @@ function buildPartitionedDelta(
     materialRevs,
     resumeOrder,
     resumeRevs,
+    resumesIndex: resumesIndexRev,
+    offersIndex: offersIndexRev,
   };
 
   const manifestJson = JSON.stringify(manifest);
@@ -1246,6 +1325,8 @@ function buildPartitionedDelta(
       offerJson,
       materialJson,
       resumeJson,
+      resumesIndexJson,
+      offersIndexJson,
       blobCache,
       blobHashByValue,
       knownBlobHashes,
@@ -1612,6 +1693,12 @@ function parseManifest(raw: string): WorkspaceManifest {
     resumeOrder: Array.isArray(parsed.resumeOrder) ? parsed.resumeOrder : [],
     resumeRevs:
       parsed.resumeRevs && typeof parsed.resumeRevs === "object" ? parsed.resumeRevs : {},
+    ...(typeof parsed.resumesIndex === "string" && parsed.resumesIndex.length > 0
+      ? { resumesIndex: parsed.resumesIndex }
+      : {}),
+    ...(typeof parsed.offersIndex === "string" && parsed.offersIndex.length > 0
+      ? { offersIndex: parsed.offersIndex }
+      : {}),
   };
 }
 
@@ -1619,6 +1706,20 @@ function arraysEqual(a: readonly string[], b: readonly string[]): boolean {
   if (a.length !== b.length) return false;
   for (let i = 0; i < a.length; i++) {
     if (a[i] !== b[i]) return false;
+  }
+  return true;
+}
+
+function isIndexSyncedWithOrder<T extends { id: string }>(
+  parsed: unknown,
+  order: readonly string[],
+): parsed is T[] {
+  if (!Array.isArray(parsed) || parsed.length !== order.length) return false;
+  for (let i = 0; i < order.length; i++) {
+    const item = parsed[i];
+    if (!item || typeof item !== "object" || (item as { id?: unknown }).id !== order[i]) {
+      return false;
+    }
   }
   return true;
 }
@@ -1940,6 +2041,20 @@ async function loadPartitionedWorkspace(
       offerJson: nextOfferJson,
       materialJson: nextMaterialJson,
       resumeJson: nextResumeJson,
+      resumesIndexJson:
+        prevPart &&
+        prevManifest &&
+        nextManifest.resumesIndex &&
+        prevManifest.resumesIndex === nextManifest.resumesIndex
+          ? prevPart.resumesIndexJson
+          : undefined,
+      offersIndexJson:
+        prevPart &&
+        prevManifest &&
+        nextManifest.offersIndex &&
+        prevManifest.offersIndex === nextManifest.offersIndex
+          ? prevPart.offersIndexJson
+          : undefined,
       blobCache,
       blobHashByValue,
       knownBlobHashes,
@@ -2482,6 +2597,55 @@ export async function getScopedStorePayload(
     }
 
     if (scope === "resumes") {
+      if (manifest.resumeOrder.length === 0) {
+        const payload: ResumesStoreSlice = {
+          scope: "resumes",
+          generatedResumes: [],
+          counts,
+        };
+        return {
+          notModified: false,
+          etag,
+          body: Buffer.from(JSON.stringify(payload), "utf-8"),
+        };
+      }
+
+      if (manifest.resumesIndex) {
+        const activeId =
+          options.selectedId && manifest.resumeOrder.includes(options.selectedId)
+            ? options.selectedId
+            : manifest.resumeOrder[0]!;
+        const resumesIndexKey = getResumesIndexKey(id);
+        const activeResumeKey = getResumeKey(id, activeId);
+        const fetched = await fetchKeys(id, [resumesIndexKey, activeResumeKey]);
+        const indexItem = fetched.get(resumesIndexKey);
+        const activeItem = fetched.get(activeResumeKey);
+        if (indexItem && activeItem) {
+          try {
+            const parsedIndex = JSON.parse(indexItem.text) as unknown;
+            if (isIndexSyncedWithOrder<ClientGeneratedResumeRecord>(parsedIndex, manifest.resumeOrder)) {
+              const activeResume = JSON.parse(activeItem.text) as GeneratedResumeRecord;
+              if (activeResume && activeResume.id === activeId) {
+                const activeIdx = manifest.resumeOrder.indexOf(activeId);
+                parsedIndex[activeIdx] = projectClientResume(activeResume, { includeBody: true });
+                const payload: ResumesStoreSlice = {
+                  scope: "resumes",
+                  generatedResumes: parsedIndex,
+                  counts,
+                };
+                return {
+                  notModified: false,
+                  etag,
+                  body: Buffer.from(JSON.stringify(payload), "utf-8"),
+                };
+              }
+            }
+          } catch {
+            // Fall through to full entity read if index or active entity JSON is corrupt
+          }
+        }
+      }
+
       const keysToFetch = manifest.resumeOrder.map((resId) => getResumeKey(id, resId));
       const fetched = await fetchKeys(id, keysToFetch);
       const resumes: GeneratedResumeRecord[] = [];
@@ -2512,13 +2676,76 @@ export async function getScopedStorePayload(
 
     // scope === "offers"
     const playbookKey = getBranchKey(id, "latestPlaybook");
-    const keysToFetch: string[] = [playbookKey];
+    if (manifest.offerOrder.length === 0) {
+      const fetched = await fetchKeys(id, [playbookKey]);
+      const playbookItem = fetched.get(playbookKey);
+      const latestPlaybook: BatchApplyPlaybook | null = playbookItem
+        ? (JSON.parse(playbookItem.text) as BatchApplyPlaybook | null)
+        : null;
+      const payload: OffersStoreSlice = {
+        scope: "offers",
+        offers: [],
+        latestPlaybook,
+        counts,
+      };
+      return {
+        notModified: false,
+        etag,
+        body: Buffer.from(JSON.stringify(payload), "utf-8"),
+      };
+    }
+
+    let prefetchedPlaybook: { text: string; etag: string } | undefined;
+    let hasPrefetchedPlaybook = false;
+    if (manifest.offersIndex) {
+      const activeId =
+        options.selectedId && manifest.offerOrder.includes(options.selectedId)
+          ? options.selectedId
+          : manifest.offerOrder[0]!;
+      const offersIndexKey = getOffersIndexKey(id);
+      const activeOfferKey = getOfferKey(id, activeId);
+      const fetched = await fetchKeys(id, [playbookKey, offersIndexKey, activeOfferKey]);
+      prefetchedPlaybook = fetched.get(playbookKey);
+      hasPrefetchedPlaybook = true;
+      const indexItem = fetched.get(offersIndexKey);
+      const activeItem = fetched.get(activeOfferKey);
+      if (indexItem && activeItem) {
+        try {
+          const parsedIndex = JSON.parse(indexItem.text) as unknown;
+          if (isIndexSyncedWithOrder<ClientOfferRecord>(parsedIndex, manifest.offerOrder)) {
+            const activeOffer = JSON.parse(activeItem.text) as StoredOfferRecord;
+            if (activeOffer && activeOffer.id === activeId) {
+              const latestPlaybook: BatchApplyPlaybook | null = prefetchedPlaybook
+                ? (JSON.parse(prefetchedPlaybook.text) as BatchApplyPlaybook | null)
+                : null;
+              const activeIdx = manifest.offerOrder.indexOf(activeId);
+              parsedIndex[activeIdx] = projectClientOffer(activeOffer, { includeBody: true });
+              const payload: OffersStoreSlice = {
+                scope: "offers",
+                offers: parsedIndex,
+                latestPlaybook,
+                counts,
+              };
+              return {
+                notModified: false,
+                etag,
+                body: Buffer.from(JSON.stringify(payload), "utf-8"),
+              };
+            }
+          }
+        } catch {
+          // Fall through to full entity read if index or active entity JSON is corrupt
+        }
+      }
+    }
+
+    const keysToFetch: string[] = hasPrefetchedPlaybook ? [] : [playbookKey];
     for (const offerId of manifest.offerOrder) {
       keysToFetch.push(getOfferKey(id, offerId));
     }
     const fetched = await fetchKeys(id, keysToFetch);
 
-    const playbookItem = fetched.get(playbookKey);
+    const playbookItem = hasPrefetchedPlaybook ? prefetchedPlaybook : fetched.get(playbookKey);
     const latestPlaybook: BatchApplyPlaybook | null = playbookItem
       ? (JSON.parse(playbookItem.text) as BatchApplyPlaybook | null)
       : null;
