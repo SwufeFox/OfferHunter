@@ -12,6 +12,7 @@ import {
 } from "@/lib/security/accounts";
 import {
   buildWorkspaceCookieHeader,
+  getClientIp,
   INTERNAL_PEER_IP_HEADER,
   INTERNAL_PEER_TOKEN_HEADER,
   isSecureRequest,
@@ -189,6 +190,143 @@ describe("isSecureRequest trusted proxy gating", () => {
     assert.equal(isSecureRequest(new Headers({ "X-Forwarded-Proto": "http, https" })), true);
     assert.equal(isSecureRequest(new Headers({ "X-Forwarded-Proto": "https, http" })), false);
     assert.equal(isSecureRequest(new Headers()), true);
+  });
+});
+
+describe("getClientIp trusted proxy gating", () => {
+  it("fails closed to local in CIDR mode when __OFFERHUNT_PEER_IP_SECRET is unset", () => {
+    setEnv({
+      OFFERHUNT_TRUST_PROXY: "10.0.0.0/8",
+      __OFFERHUNT_PEER_IP_SECRET: undefined,
+    });
+
+    assert.equal(
+      getClientIp(
+        new Headers({
+          "X-Forwarded-For": "198.51.100.42",
+        }),
+      ),
+      "local",
+    );
+
+    // Spoofed raw peer IP header without secret must also be ignored
+    assert.equal(
+      getClientIp(
+        new Headers({
+          "X-Forwarded-For": "198.51.100.42",
+          [INTERNAL_PEER_IP_HEADER]: "10.1.2.3",
+          [INTERNAL_PEER_TOKEN_HEADER]: TEST_PEER_SECRET,
+        }),
+      ),
+      "local",
+    );
+  });
+
+  it("fails closed to local in CIDR mode when peer token is missing or invalid", () => {
+    setEnv({
+      OFFERHUNT_TRUST_PROXY: "10.0.0.0/8",
+      __OFFERHUNT_PEER_IP_SECRET: TEST_PEER_SECRET,
+    });
+
+    assert.equal(
+      getClientIp(
+        new Headers({
+          "X-Forwarded-For": "198.51.100.42",
+          [INTERNAL_PEER_IP_HEADER]: "10.1.2.3",
+        }),
+      ),
+      "local",
+    );
+
+    assert.equal(
+      getClientIp(
+        new Headers({
+          "X-Forwarded-For": "198.51.100.42",
+          [INTERNAL_PEER_IP_HEADER]: "10.1.2.3",
+          [INTERNAL_PEER_TOKEN_HEADER]: "wrong-token",
+        }),
+      ),
+      "local",
+    );
+  });
+
+  it("ignores X-Forwarded-For in CIDR mode when verified peer IP is untrusted", () => {
+    setEnv({
+      OFFERHUNT_TRUST_PROXY: "10.0.0.0/8",
+      __OFFERHUNT_PEER_IP_SECRET: TEST_PEER_SECRET,
+    });
+
+    assert.equal(
+      getClientIp(
+        new Headers({
+          "X-Forwarded-For": "198.51.100.42",
+          [INTERNAL_PEER_IP_HEADER]: "203.0.113.7",
+          [INTERNAL_PEER_TOKEN_HEADER]: TEST_PEER_SECRET,
+        }),
+      ),
+      "203.0.113.7",
+    );
+  });
+
+  it("extracts rightmost untrusted hop in CIDR mode when verified peer IP is trusted", () => {
+    setEnv({
+      OFFERHUNT_TRUST_PROXY: "10.0.0.0/8",
+      __OFFERHUNT_PEER_IP_SECRET: TEST_PEER_SECRET,
+    });
+
+    assert.equal(
+      getClientIp(
+        new Headers({
+          "X-Forwarded-For": "192.0.2.10, 198.51.100.42, 10.2.3.4",
+          [INTERNAL_PEER_IP_HEADER]: "10.1.2.3",
+          [INTERNAL_PEER_TOKEN_HEADER]: TEST_PEER_SECRET,
+        }),
+      ),
+      "198.51.100.42",
+    );
+
+    assert.equal(
+      getClientIp(
+        new Headers({
+          "X-Forwarded-For": "198.51.100.99",
+          [INTERNAL_PEER_IP_HEADER]: "::ffff:10.1.2.3",
+          [INTERNAL_PEER_TOKEN_HEADER]: TEST_PEER_SECRET,
+        }),
+      ),
+      "198.51.100.99",
+    );
+  });
+
+  it("preserves hop-count mode and Cloudflare Workers cf-connecting-ip behavior", () => {
+    setEnv({
+      OFFERHUNT_TRUST_PROXY: "1",
+      __OFFERHUNT_PEER_IP_SECRET: undefined,
+    });
+    assert.equal(
+      getClientIp(new Headers({ "X-Forwarded-For": "192.0.2.10, 198.51.100.42" })),
+      "198.51.100.42",
+    );
+
+    setEnv({
+      OFFERHUNT_TRUST_PROXY: "2",
+      __OFFERHUNT_PEER_IP_SECRET: undefined,
+    });
+    assert.equal(
+      getClientIp(new Headers({ "X-Forwarded-For": "192.0.2.10, 198.51.100.42, 10.0.0.1" })),
+      "198.51.100.42",
+    );
+
+    setEnv({ OFFERHUNT_TRUST_PROXY: undefined, __OFFERHUNT_PEER_IP_SECRET: undefined });
+    setCloudflareNavigator(true);
+    assert.equal(
+      getClientIp(
+        new Headers({
+          "cf-connecting-ip": "203.0.113.55",
+          "X-Forwarded-For": "198.51.100.42",
+        }),
+      ),
+      "203.0.113.55",
+    );
   });
 });
 

@@ -239,9 +239,9 @@ function extractForwardedClientIp(
     return hops[idx] ?? null;
   }
 
-  // CIDR mode: require direct peer (when known) to be a trusted proxy,
+  // CIDR mode: require a verified direct peer matching trusted CIDRs (fail closed when unavailable),
   // then walk right-to-left skipping trusted proxies to find the rightmost untrusted hop.
-  if (peerIp && !matchesTrustedCidrs(peerIp, proxyConfig.matchers)) {
+  if (!peerIp || !matchesTrustedCidrs(peerIp, proxyConfig.matchers)) {
     return null;
   }
   for (let i = hops.length - 1; i >= 0; i--) {
