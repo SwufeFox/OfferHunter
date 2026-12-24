@@ -11,7 +11,8 @@ const GH_HEADERS: Record<string, string> = {
   "User-Agent": "OfferHunt-Mentor-Inspector/1.0",
 };
 
-async function fetchJson<T>(url: string, timeoutMs = 6500): Promise<T | null> {
+async function fetchJson<T>(url: string, timeoutMs = 6500, signal?: AbortSignal): Promise<T | null> {
+  if (signal?.aborted) return null;
   try {
     const res = await safeFetch(url, {
       allowedProtocols: ["https:"],
@@ -19,6 +20,7 @@ async function fetchJson<T>(url: string, timeoutMs = 6500): Promise<T | null> {
       timeoutMs,
       maxRedirects: 3,
       maxBytes: 1_048_576,
+      signal,
     });
     if (!res.ok) {
       await res.cancel();
@@ -30,7 +32,12 @@ async function fetchJson<T>(url: string, timeoutMs = 6500): Promise<T | null> {
   }
 }
 
-async function inspectGithubPrsByAuthor(author: string, keyword?: string): Promise<string> {
+async function inspectGithubPrsByAuthor(
+  author: string,
+  keyword?: string,
+  signal?: AbortSignal,
+): Promise<string> {
+  if (signal?.aborted) return "";
   const cleanAuthor = author.trim().replace(/^@/, "");
   if (!/^[a-zA-Z0-9-]{1,39}$/.test(cleanAuthor)) {
     return "无效的 GitHub 用户名。";
@@ -52,8 +59,9 @@ async function inspectGithubPrsByAuthor(author: string, keyword?: string): Promi
       body?: string | null;
       created_at?: string;
     }>;
-  }>(`https://api.github.com/search/issues?q=${encodeURIComponent(q)}&sort=updated&per_page=6`);
+  }>(`https://api.github.com/search/issues?q=${encodeURIComponent(q)}&sort=updated&per_page=6`, 6500, signal);
 
+  if (signal?.aborted) return "";
   if (!data?.items?.length) {
     return `未在 GitHub 公开 PR 中检索到 author:${cleanAuthor}${kw ? ` 关键词「${kw}」` : ""} 的记录。`;
   }
@@ -64,17 +72,21 @@ async function inspectGithubPrsByAuthor(author: string, keyword?: string): Promi
 
   // Enrich top 2 PRs with modified file paths so the agent knows exact modules touched
   const topItems = data.items.slice(0, 5);
-  const fileLists = await Promise.all(
-    topItems.slice(0, 2).map(async (item) => {
-      const repoMatch = item.repository_url?.match(/\/repos\/([^/]+\/[^/]+)$/);
-      if (!repoMatch) return [];
-      const files = await fetchJson<Array<{ filename: string; additions?: number; deletions?: number }>>(
-        `https://api.github.com/repos/${repoMatch[1]}/pulls/${item.number}/files?per_page=10`,
-        5000,
+  const fileLists = signal?.aborted
+    ? []
+    : await Promise.all(
+        topItems.slice(0, 2).map(async (item) => {
+          if (signal?.aborted) return [];
+          const repoMatch = item.repository_url?.match(/\/repos\/([^/]+\/[^/]+)$/);
+          if (!repoMatch) return [];
+          const files = await fetchJson<Array<{ filename: string; additions?: number; deletions?: number }>>(
+            `https://api.github.com/repos/${repoMatch[1]}/pulls/${item.number}/files?per_page=10`,
+            5000,
+            signal,
+          );
+          return (files ?? []).map((f) => `${f.filename}(+${f.additions ?? 0}/-${f.deletions ?? 0})`);
+        }),
       );
-      return (files ?? []).map((f) => `${f.filename}(+${f.additions ?? 0}/-${f.deletions ?? 0})`);
-    }),
-  );
 
   topItems.forEach((item, idx) => {
     const repo = item.repository_url?.replace(/^https:\/\/api\.github\.com\/repos\//, "") ?? "";
@@ -93,7 +105,8 @@ async function inspectGithubPrsByAuthor(author: string, keyword?: string): Promi
   return lines.join("\n");
 }
 
-async function inspectGithubUrl(parsed: URL): Promise<string> {
+async function inspectGithubUrl(parsed: URL, signal?: AbortSignal): Promise<string> {
+  if (signal?.aborted) return "";
   const parts = parsed.pathname.replace(/^\/+|\/+$/g, "").split("/").filter(Boolean);
   if (parts.length === 0) return "未提供具体的 GitHub 用户名或仓库路径。";
 
@@ -110,9 +123,11 @@ async function inspectGithubUrl(parsed: URL): Promise<string> {
         additions?: number;
         deletions?: number;
         changed_files?: number;
-      }>(`https://api.github.com/repos/${owner}/${repo}/pulls/${num}`),
+      }>(`https://api.github.com/repos/${owner}/${repo}/pulls/${num}`, 6500, signal),
       fetchJson<Array<{ filename: string; additions?: number; deletions?: number }>>(
         `https://api.github.com/repos/${owner}/${repo}/pulls/${num}/files?per_page=12`,
+        6500,
+        signal,
       ),
     ]);
     if (!pr) return `无法读取 PR ${owner}/${repo}#${num}。`;
@@ -140,12 +155,16 @@ async function inspectGithubUrl(parsed: URL): Promise<string> {
         language?: string;
         stargazers_count?: number;
         topics?: string[];
-      }>(`https://api.github.com/repos/${owner}/${repo}`),
+      }>(`https://api.github.com/repos/${owner}/${repo}`, 6500, signal),
       fetchJson<{ content?: string; encoding?: string }>(
         `https://api.github.com/repos/${owner}/${repo}/readme`,
+        6500,
+        signal,
       ),
       fetchJson<Array<{ commit?: { message?: string; author?: { date?: string } } }>>(
         `https://api.github.com/repos/${owner}/${repo}/commits?per_page=5`,
+        6500,
+        signal,
       ),
     ]);
     if (!meta) return `无法读取 GitHub 仓库 ${owner}/${repo}（可能为私有仓库或不存在）。`;
@@ -182,11 +201,15 @@ async function inspectGithubUrl(parsed: URL): Promise<string> {
   const [user, repos, prSummary] = await Promise.all([
     fetchJson<{ login?: string; name?: string; bio?: string; public_repos?: number }>(
       `https://api.github.com/users/${username}`,
+      6500,
+      signal,
     ),
     fetchJson<Array<{ name: string; description?: string; language?: string; stargazers_count?: number; fork?: boolean }>>(
       `https://api.github.com/users/${username}/repos?sort=updated&per_page=6`,
+      6500,
+      signal,
     ),
-    inspectGithubPrsByAuthor(username),
+    inspectGithubPrsByAuthor(username, undefined, signal),
   ]);
 
   const repoLines = (repos ?? [])
@@ -205,7 +228,8 @@ async function inspectGithubUrl(parsed: URL): Promise<string> {
     .join("\n\n");
 }
 
-async function inspectGenericWebPage(url: string): Promise<string> {
+async function inspectGenericWebPage(url: string, signal?: AbortSignal): Promise<string> {
+  if (signal?.aborted) return "";
   // Always validate the target URL before contacting any third-party reader or opening a socket
   let validatedUrl: string;
   try {
@@ -219,6 +243,8 @@ async function inspectGenericWebPage(url: string): Promise<string> {
     return "出于安全限制，不允许访问该网址。";
   }
 
+  if (signal?.aborted) return `读取网页 ${validatedUrl} 超时或失败。`;
+
   // Prefer Jina Reader for clean Markdown extraction; fallback to direct HTML strip
   try {
     const jinaRes = await safeFetch(`https://r.jina.ai/${validatedUrl}`, {
@@ -228,6 +254,7 @@ async function inspectGenericWebPage(url: string): Promise<string> {
       maxRedirects: 3,
       maxBytes: 512_000,
       truncateBody: true,
+      signal,
     });
     if (jinaRes.ok) {
       const text = (await jinaRes.text()).trim();
@@ -241,6 +268,10 @@ async function inspectGenericWebPage(url: string): Promise<string> {
     // fallback below
   }
 
+  if (signal?.aborted) {
+    return `读取网页 ${validatedUrl} 超时或失败。`;
+  }
+
   try {
     const res = await safeFetch(validatedUrl, {
       allowedProtocols: ["https:", "http:"],
@@ -250,6 +281,7 @@ async function inspectGenericWebPage(url: string): Promise<string> {
       maxRedirects: 3,
       maxBytes: 512_000,
       truncateBody: true,
+      signal,
     });
     if (!res.ok) {
       await res.cancel();
@@ -277,9 +309,13 @@ export async function inspectPublicWork(params: {
   url?: string;
   githubAuthor?: string;
   repoKeyword?: string;
+  signal?: AbortSignal;
 }): Promise<string> {
+  const signal = params.signal;
+  if (signal?.aborted) return "";
+
   if (params.githubAuthor?.trim()) {
-    return inspectGithubPrsByAuthor(params.githubAuthor, params.repoKeyword);
+    return inspectGithubPrsByAuthor(params.githubAuthor, params.repoKeyword, signal);
   }
 
   const rawUrl = (params.url ?? "").trim();
@@ -298,10 +334,12 @@ export async function inspectPublicWork(params: {
     return "出于安全限制，不允许访问内网或本机地址。";
   }
 
+  if (signal?.aborted) return "";
+
   const parsed = validated.url;
   if (parsed.hostname === "github.com" || parsed.hostname === "www.github.com") {
-    return inspectGithubUrl(parsed);
+    return inspectGithubUrl(parsed, signal);
   }
 
-  return inspectGenericWebPage(parsed.href);
+  return inspectGenericWebPage(parsed.href, signal);
 }

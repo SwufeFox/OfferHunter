@@ -132,6 +132,7 @@ export function createOfferHuntTools(
           excludeCompanies: [...excludeCompanies, ...alreadyFoundCompanies],
           targetCompanies: state.rawOffers.length === 0 ? opts?.targetCompanies : undefined,
           limit: typeof args.limit === "number" ? args.limit : 8,
+          signal,
         });
         signal?.throwIfAborted();
         const seenKeys = new Set(

@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { combineAbortSignal, isAbortError } from "@/lib/abort-signal";
 import { buildLlmHeaders } from "@/lib/llm-session";
 import { guardApiRequest } from "@/lib/security/access";
 import {
@@ -145,7 +146,9 @@ function stripRtf(rtf: string): string {
 async function extractTextFromImage(
   file: File,
   dataUrl: string,
+  signal?: AbortSignal,
 ): Promise<{ text: string; isPortrait: boolean }> {
+  signal?.throwIfAborted();
   const apiKey = process.env.OPENAI_API_KEY?.trim();
   if (!apiKey) {
     throw new Error("服务端未配置模型密钥，暂无法识别图片内容");
@@ -159,7 +162,7 @@ async function extractTextFromImage(
   const response = await fetch(`${endpoint}/chat/completions`, {
     method: "POST",
     headers: buildLlmHeaders(apiKey, "offerhunt-ocr"),
-    signal: AbortSignal.timeout(45_000),
+    signal: combineAbortSignal(45_000, signal),
     body: JSON.stringify({
       model,
       temperature: 0.1,
@@ -197,10 +200,13 @@ async function extractTextFromImage(
 async function parseFileContent(
   file: File,
   format: MaterialFormat,
+  signal?: AbortSignal,
 ): Promise<{ text: string; dataUrl?: string; isPortrait?: boolean }> {
+  signal?.throwIfAborted();
   const buf = await file.arrayBuffer();
 
   if (format === "image") {
+    signal?.throwIfAborted();
     const sniffedMime = sniffRasterImageMime(buf);
     if (!sniffedMime || !ALLOWED_IMAGE_MIMES.has(sniffedMime)) {
       throw new Error("图片文件内容无效或格式不受支持，仅支持有效的 PNG / JPG / WebP / GIF 图片");
@@ -208,9 +214,12 @@ async function parseFileContent(
     const dataUrl = `data:${sniffedMime};base64,${Buffer.from(buf).toString("base64")}`;
     const storedDataUrl = file.size <= 450 * 1024 ? dataUrl : undefined;
     try {
-      const { text, isPortrait } = await extractTextFromImage(file, dataUrl);
+      const { text, isPortrait } = await extractTextFromImage(file, dataUrl, signal);
       return { text: text || (storedDataUrl ? "[图片素材]" : ""), dataUrl: storedDataUrl, isPortrait };
     } catch (err) {
+      if (signal?.aborted || isAbortError(err)) {
+        throw err;
+      }
       if (storedDataUrl) {
         return { text: "[图片素材（可直接设为简历头像）]", dataUrl: storedDataUrl, isPortrait: false };
       }
@@ -254,15 +263,17 @@ async function mapWithConcurrency<T, R>(
   items: readonly T[],
   concurrency: number,
   worker: (item: T, index: number) => Promise<R>,
-): Promise<R[]> {
+  signal?: AbortSignal,
+): Promise<Array<R | undefined>> {
   if (items.length === 0) return [];
-  const results = new Array<R>(items.length);
+  const results = new Array<R | undefined>(items.length);
   let nextIndex = 0;
   const workerCount = Math.min(Math.max(1, Math.floor(concurrency)), items.length);
 
   await Promise.all(
     Array.from({ length: workerCount }, async () => {
       while (nextIndex < items.length) {
+        if (signal?.aborted) break;
         const currentIndex = nextIndex;
         nextIndex += 1;
         results[currentIndex] = await worker(items[currentIndex], currentIndex);
@@ -447,12 +458,19 @@ export async function POST(req: Request) {
     }
   }
 
+  if (req.signal.aborted) {
+    return new Response(null, { status: 499 });
+  }
+
   const remainingFileSlots = Math.max(0, availableSlots - parsedItems.length);
   const filesToProcess = files.slice(0, remainingFileSlots);
   const fileOutcomes = await mapWithConcurrency(
     filesToProcess,
     FILE_PARSE_CONCURRENCY,
     async (file): Promise<FileParseOutcome> => {
+      if (req.signal.aborted) {
+        return { ok: false, error: `${file.name}: 请求已取消` };
+      }
       if (file.size === 0) {
         return { ok: false, error: `${file.name} 为空文件` };
       }
@@ -470,7 +488,7 @@ export async function POST(req: Request) {
         };
       }
       try {
-        const parsed = await parseFileContent(file, format);
+        const parsed = await parseFileContent(file, format, req.signal);
         if (!parsed.text) {
           return {
             ok: false,
@@ -501,9 +519,15 @@ export async function POST(req: Request) {
         };
       }
     },
+    req.signal,
   );
 
+  if (req.signal.aborted) {
+    return new Response(null, { status: 499 });
+  }
+
   for (const outcome of fileOutcomes) {
+    if (!outcome) continue;
     if (!outcome.ok) {
       errors.push(outcome.error);
       continue;

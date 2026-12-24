@@ -14,6 +14,7 @@ async function fetchWithTimeout(
   url: string,
   timeoutMs = 6500,
   method: "GET" | "HEAD" = "GET",
+  signal?: AbortSignal,
 ): Promise<SafeFetchResponse> {
   return safeFetch(url, {
     method,
@@ -27,13 +28,18 @@ async function fetchWithTimeout(
     maxRedirects: 3,
     maxBytes: 1_048_576,
     truncateBody: true,
+    signal,
   });
 }
 
 async function fetchTextWithTimeout(
   url: string,
   timeoutMs = 4500,
+  signal?: AbortSignal,
 ): Promise<{ ok: boolean; status: number; text: string }> {
+  if (signal?.aborted) {
+    return { ok: false, status: 0, text: "" };
+  }
   try {
     const res = await safeFetch(url, {
       allowedProtocols: ["https:", "http:"],
@@ -46,6 +52,7 @@ async function fetchTextWithTimeout(
       maxRedirects: 3,
       maxBytes: 1_048_576,
       truncateBody: true,
+      signal,
     });
     const text = await res.text();
     return { ok: res.ok, status: res.status, text };
@@ -58,7 +65,10 @@ async function fetchTextWithTimeout(
  * Verifies whether candidate portfolio / GitHub URLs are publicly reachable
  * (OfferHunter's "作品链接无需登录即可公开查看" rule).
  */
-export async function auditUrlsAccessibility(urls: string[]): Promise<VerifiableLinkAudit[]> {
+export async function auditUrlsAccessibility(
+  urls: string[],
+  signal?: AbortSignal,
+): Promise<VerifiableLinkAudit[]> {
   const unique = [...new Set(urls.map((u) => u.trim()).filter((u) => /^https?:\/\//i.test(u)))].slice(
     0,
     6,
@@ -85,11 +95,28 @@ export async function auditUrlsAccessibility(urls: string[]): Promise<Verifiable
         // ignore
       }
 
+      if (signal?.aborted) {
+        return {
+          url,
+          label,
+          status: "unreachable",
+          note: "请求超时或无法连接，建议确认链接地址与公开网络可访问性。",
+        };
+      }
+
       try {
-        let res = await fetchWithTimeout(url, 4500, "HEAD");
+        let res = await fetchWithTimeout(url, 4500, "HEAD", signal);
         if (res.status === 405 || res.status === 403 || res.status === 501) {
           await res.cancel();
-          res = await fetchWithTimeout(url, 4500, "GET");
+          if (signal?.aborted) {
+            return {
+              url,
+              label,
+              status: "unreachable",
+              note: "请求超时或无法连接，建议确认链接地址与公开网络可访问性。",
+            };
+          }
+          res = await fetchWithTimeout(url, 4500, "GET", signal);
         }
         const status = res.status;
         const ok = res.ok;
@@ -2223,9 +2250,11 @@ async function fetchRemotiveOffers(
   filterMatchers: readonly CompiledTermMatcher[],
   limit: number,
   timeoutMs = 4500,
+  signal?: AbortSignal,
 ): Promise<RawWebOffer[]> {
+  if (signal?.aborted) return [];
   const remotiveUrl = `https://remotive.com/api/remote-jobs?search=${encodeURIComponent(searchTerm)}&limit=${limit}`;
-  const res = await fetchTextWithTimeout(remotiveUrl, timeoutMs);
+  const res = await fetchTextWithTimeout(remotiveUrl, timeoutMs, signal);
   if (!res.ok) return [];
   try {
     const json = JSON.parse(res.text) as {
@@ -2268,8 +2297,10 @@ async function fetchArbeitnowOffers(
   filterMatchers: readonly CompiledTermMatcher[],
   limit: number,
   timeoutMs = 4500,
+  signal?: AbortSignal,
 ): Promise<RawWebOffer[]> {
-  const res = await fetchTextWithTimeout("https://www.arbeitnow.com/api/job-board-api", timeoutMs);
+  if (signal?.aborted) return [];
+  const res = await fetchTextWithTimeout("https://www.arbeitnow.com/api/job-board-api", timeoutMs, signal);
   if (!res.ok) return [];
   try {
     const json = JSON.parse(res.text) as {
@@ -2310,8 +2341,10 @@ async function fetchRemoteOkOffers(
   filterMatchers: readonly CompiledTermMatcher[],
   limit: number,
   timeoutMs = 5000,
+  signal?: AbortSignal,
 ): Promise<RawWebOffer[]> {
-  const res = await fetchTextWithTimeout("https://remoteok.com/api", timeoutMs);
+  if (signal?.aborted) return [];
+  const res = await fetchTextWithTimeout("https://remoteok.com/api", timeoutMs, signal);
   if (!res.ok) return [];
   try {
     const json = JSON.parse(res.text) as Array<{
@@ -2362,8 +2395,10 @@ async function fetchJobicyOffers(
   filterMatchers: readonly CompiledTermMatcher[],
   limit: number,
   timeoutMs = 5000,
+  signal?: AbortSignal,
 ): Promise<RawWebOffer[]> {
-  const res = await fetchTextWithTimeout("https://jobicy.com/api/v2/remote-jobs?count=50", timeoutMs);
+  if (signal?.aborted) return [];
+  const res = await fetchTextWithTimeout("https://jobicy.com/api/v2/remote-jobs?count=50", timeoutMs, signal);
   if (!res.ok) return [];
   try {
     const json = JSON.parse(res.text) as {
@@ -2411,8 +2446,10 @@ async function fetchHimalayasOffers(
   filterMatchers: readonly CompiledTermMatcher[],
   limit: number,
   timeoutMs = 5000,
+  signal?: AbortSignal,
 ): Promise<RawWebOffer[]> {
-  const res = await fetchTextWithTimeout("https://himalayas.app/jobs/api?limit=100", timeoutMs);
+  if (signal?.aborted) return [];
+  const res = await fetchTextWithTimeout("https://himalayas.app/jobs/api?limit=100", timeoutMs, signal);
   if (!res.ok) return [];
   try {
     const json = JSON.parse(res.text) as {
@@ -2485,8 +2522,10 @@ async function fetchWwrOffers(
   filterMatchers: readonly CompiledTermMatcher[],
   limit: number,
   timeoutMs = 5000,
+  signal?: AbortSignal,
 ): Promise<RawWebOffer[]> {
-  const res = await fetchTextWithTimeout("https://weworkremotely.com/remote-jobs.rss", timeoutMs);
+  if (signal?.aborted) return [];
+  const res = await fetchTextWithTimeout("https://weworkremotely.com/remote-jobs.rss", timeoutMs, signal);
   if (!res.ok) return [];
   const scored: Array<{
     item: string;
@@ -2621,8 +2660,9 @@ async function fetchGreenhouseOffers(
   scale: CompanyScale,
   timeoutMs = 4500,
   maxBoards = 4,
+  signal?: AbortSignal,
 ): Promise<RawWebOffer[]> {
-  if (scale === "startup" || filterMatchers.length === 0) return [];
+  if (signal?.aborted || scale === "startup" || filterMatchers.length === 0) return [];
   const perBoard = Math.max(2, Math.ceil(limit / 2));
   const offset = Math.floor(Date.now() / (5 * 60 * 1000)) % GREENHOUSE_BOARDS.length;
   const selectedBoards = Array.from(
@@ -2631,9 +2671,11 @@ async function fetchGreenhouseOffers(
   );
   const groups = await Promise.all(
     selectedBoards.map(async (board) => {
+      if (signal?.aborted) return [];
       const res = await fetchTextWithTimeout(
         `https://boards-api.greenhouse.io/v1/boards/${board.token}/jobs`,
         timeoutMs,
+        signal,
       );
       if (!res.ok) return [];
       try {
@@ -3113,11 +3155,18 @@ export async function resolveCompanyWebsiteUrl(
   return awaitLookupWithSignal(cacheKey, inFlight, signal);
 }
 
-async function fetchV2exJobOffers(filterTerms: string[], limit: number): Promise<RawWebOffer[]> {
+async function fetchV2exJobOffers(
+  filterTerms: string[],
+  limit: number,
+  signal?: AbortSignal,
+): Promise<RawWebOffer[]> {
+  if (signal?.aborted) return [];
   try {
     const res = await fetchWithTimeout(
       "https://www.v2ex.com/api/topics/show.json?node_name=jobs",
       5500,
+      "GET",
+      signal,
     );
     if (!res.ok) return [];
     const topics = (await res.json()) as Array<{
@@ -3172,11 +3221,18 @@ async function fetchV2exJobOffers(filterTerms: string[], limit: number): Promise
   }
 }
 
-async function fetchEleduckJobOffers(filterTerms: string[], limit: number): Promise<RawWebOffer[]> {
+async function fetchEleduckJobOffers(
+  filterTerms: string[],
+  limit: number,
+  signal?: AbortSignal,
+): Promise<RawWebOffer[]> {
+  if (signal?.aborted) return [];
   try {
     const res = await fetchWithTimeout(
       "https://svc.eleduck.com/api/v1/posts?category=5&page=1",
       5500,
+      "GET",
+      signal,
     );
     if (!res.ok) return [];
     const data = (await res.json()) as {
@@ -3265,13 +3321,18 @@ function inferCompanySizeFromScale(scale?: string): RawWebOffer["companySize"] {
  * Nowcoder (牛客广场) official public internship & campus job search API.
  * Covers hundreds of real Chinese tech/AI/internet companies with full JD, salary, and city.
  */
-async function fetchNowcoderJobOffers(query: string, limit: number): Promise<RawWebOffer[]> {
+async function fetchNowcoderJobOffers(
+  query: string,
+  limit: number,
+  signal?: AbortSignal,
+): Promise<RawWebOffer[]> {
+  if (signal?.aborted) return [];
   const isCampus = /校招|应届|秋招|春招/.test(query) && !/实习/.test(query);
   const keyword = cleanDomesticKeyword(query).slice(0, 24);
   try {
     const res = await fetch("https://www.nowcoder.com/np-api/u/job/square-search", {
       method: "POST",
-      signal: AbortSignal.timeout(5500),
+      signal: combineAbortSignal(5500, signal),
       headers: {
         "User-Agent": USER_AGENT,
         "Content-Type": "application/json",
@@ -3355,14 +3416,19 @@ async function fetchNowcoderJobOffers(query: string, limit: number): Promise<Raw
  * Xiaohongshu (小红书) official campus/intern careers API.
  * Often includes direct team/HR emails inside job qualifications.
  */
-async function fetchXiaohongshuJobOffers(query: string, limit: number): Promise<RawWebOffer[]> {
+async function fetchXiaohongshuJobOffers(
+  query: string,
+  limit: number,
+  signal?: AbortSignal,
+): Promise<RawWebOffer[]> {
+  if (signal?.aborted) return [];
   const keyword = cleanDomesticKeyword(query).slice(0, 20);
   try {
     const res = await fetch(
       "https://job.xiaohongshu.com/websiterecruit/position/pageQueryPosition",
       {
         method: "POST",
-        signal: AbortSignal.timeout(5000),
+        signal: combineAbortSignal(5000, signal),
         headers: {
           "User-Agent": USER_AGENT,
           "Content-Type": "application/json",
@@ -3418,14 +3484,19 @@ async function fetchXiaohongshuJobOffers(query: string, limit: number): Promise<
 /**
  * Kuaishou (快手) official campus/intern careers API.
  */
-async function fetchKuaishouJobOffers(query: string, limit: number): Promise<RawWebOffer[]> {
+async function fetchKuaishouJobOffers(
+  query: string,
+  limit: number,
+  signal?: AbortSignal,
+): Promise<RawWebOffer[]> {
+  if (signal?.aborted) return [];
   const keyword = cleanDomesticKeyword(query).slice(0, 20);
   try {
     const res = await fetch(
       "https://campus.kuaishou.cn/recruit/campus/e/api/v1/open/positions/simple",
       {
         method: "POST",
-        signal: AbortSignal.timeout(5000),
+        signal: combineAbortSignal(5000, signal),
         headers: {
           "User-Agent": USER_AGENT,
           "Content-Type": "application/json",
@@ -3480,12 +3551,19 @@ async function fetchKuaishouJobOffers(query: string, limit: number): Promise<Raw
 /**
  * Tencent (腾讯) official careers API.
  */
-async function fetchTencentJobOffers(query: string, limit: number): Promise<RawWebOffer[]> {
+async function fetchTencentJobOffers(
+  query: string,
+  limit: number,
+  signal?: AbortSignal,
+): Promise<RawWebOffer[]> {
+  if (signal?.aborted) return [];
   const keyword = cleanDomesticKeyword(query).slice(0, 20);
   try {
     const res = await fetchWithTimeout(
       `https://careers.tencent.com/tencentcareer/api/post/Query?keyword=${encodeURIComponent(keyword)}&pageIndex=1&pageSize=${Math.min(4, Math.max(2, limit))}&language=zh-cn&area=cn`,
       5000,
+      "GET",
+      signal,
     );
     if (!res.ok) return [];
     const json = (await res.json()) as {
@@ -3527,7 +3605,9 @@ async function fetchDeepSeekSearchOffers(
   query: string,
   limit: number,
   scale: CompanyScale,
+  signal?: AbortSignal,
 ): Promise<RawWebOffer[]> {
+  if (signal?.aborted) return [];
   const apiKey = process.env.DEEPSEEK_API_KEY?.trim();
   if (!apiKey) return [];
   const baseHost = (process.env.DEEPSEEK_BASE_URL?.trim() || "https://api.deepseek.com")
@@ -3585,6 +3665,7 @@ async function fetchDeepSeekSearchOffers(
   };
 
   async function runOne(ch: { channel: string; q: string; count: number; priority: number }) {
+    if (signal?.aborted) return [] as Array<{ ch: typeof ch; item: DsSearchResult }>;
     try {
       const res = await fetch(endpoint, {
         method: "POST",
@@ -3592,7 +3673,7 @@ async function fetchDeepSeekSearchOffers(
           "Content-Type": "application/json",
           Authorization: `Bearer ${apiKey}`,
         },
-        signal: AbortSignal.timeout(7500),
+        signal: combineAbortSignal(7500, signal),
         body: JSON.stringify({
           query: ch.q,
           count: ch.count,
@@ -3696,14 +3777,19 @@ async function fetchDeepSeekSearchOffers(
     .slice(0, limit);
 }
 
-async function fetchTavilyOffers(query: string, limit: number): Promise<RawWebOffer[]> {
+async function fetchTavilyOffers(
+  query: string,
+  limit: number,
+  signal?: AbortSignal,
+): Promise<RawWebOffer[]> {
+  if (signal?.aborted) return [];
   const apiKey = process.env.TAVILY_API_KEY?.trim();
   if (!apiKey) return [];
   try {
     const res = await fetch("https://api.tavily.com/search", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      signal: AbortSignal.timeout(7000),
+      signal: combineAbortSignal(7000, signal),
       body: JSON.stringify({
         api_key: apiKey,
         query: `${query} hiring OR jobs OR 招聘 (site:zhipin.com OR site:shixiseng.com OR site:nowcoder.com OR site:maimai.cn OR site:linkedin.com/jobs OR site:jobs.ashbyhq.com OR site:boards.greenhouse.io OR site:jobs.lever.co OR site:ycombinator.com/companies)`,
@@ -3754,14 +3840,19 @@ async function fetchTavilyOffers(query: string, limit: number): Promise<RawWebOf
   }
 }
 
-async function fetchSearxngOffers(query: string, limit: number): Promise<RawWebOffer[]> {
+async function fetchSearxngOffers(
+  query: string,
+  limit: number,
+  signal?: AbortSignal,
+): Promise<RawWebOffer[]> {
+  if (signal?.aborted) return [];
   const base = process.env.SEARXNG_URL?.trim().replace(/\/+$/, "");
   if (!base) return [];
   try {
     const searchUrl = `${base}/search?q=${encodeURIComponent(
       `${query} jobs OR careers OR 招聘`,
     )}&format=json&language=auto`;
-    const res = await fetchWithTimeout(searchUrl, 6500);
+    const res = await fetchWithTimeout(searchUrl, 6500, "GET", signal);
     if (!res.ok) return [];
     const data = (await res.json()) as {
       results?: Array<{ title?: string; url?: string; content?: string }>;
@@ -3802,7 +3893,11 @@ async function fetchSearxngOffers(query: string, limit: number): Promise<RawWebO
   }
 }
 
-async function enrichShortPostingSnippets(offers: RawWebOffer[]): Promise<RawWebOffer[]> {
+async function enrichShortPostingSnippets(
+  offers: RawWebOffer[],
+  signal?: AbortSignal,
+): Promise<RawWebOffer[]> {
+  if (signal?.aborted) return offers;
   const toEnrich = offers
     .filter(
       (o) =>
@@ -3815,12 +3910,14 @@ async function enrichShortPostingSnippets(offers: RawWebOffer[]): Promise<RawWeb
 
   await Promise.allSettled(
     toEnrich.map(async (offer) => {
+      if (signal?.aborted) return;
       try {
         const validated = await validateSafeUrl(offer.sourceUrl, {
           allowedProtocols: ["https:"],
           allowNonStandardPorts: false,
         });
-        const res = await fetchWithTimeout(`https://r.jina.ai/${validated.url.href}`, 4500);
+        if (signal?.aborted) return;
+        const res = await fetchWithTimeout(`https://r.jina.ai/${validated.url.href}`, 4500, "GET", signal);
         if (!res.ok) {
           await res.cancel();
           return;
@@ -3848,7 +3945,7 @@ interface CachedLiveFeed {
   offers: RawWebOffer[];
 }
 
-function getLiveFeedCache(): Map<string, CachedLiveFeed> {
+export function getLiveFeedCache(): Map<string, CachedLiveFeed> {
   const g = globalThis as unknown as { __offerhuntLiveFeedCache?: Map<string, CachedLiveFeed> };
   if (!g.__offerhuntLiveFeedCache) g.__offerhuntLiveFeedCache = new Map();
   return g.__offerhuntLiveFeedCache;
@@ -3861,12 +3958,14 @@ export async function searchInternetOffers(params: {
   salt?: string;
   excludeCompanies?: string[];
   limit?: number;
+  signal?: AbortSignal;
 }): Promise<{
   offers: RawWebOffer[];
   liveFetchedCount: number;
   sourcesTried: string[];
   expandedQueries: string[];
 }> {
+  const signal = params.signal;
   const limit = Math.min(Math.max(params.limit ?? 8, 1), 16);
   const scale: CompanyScale = params.companyScale ?? "all";
   const salt = params.salt || `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
@@ -3938,6 +4037,8 @@ export async function searchInternetOffers(params: {
   if (cachedFeed && cachedFeed.expiresAt > Date.now()) {
     liveOffers = cachedFeed.offers;
     sourcesTried.push("edge-cache-hit");
+  } else if (signal?.aborted) {
+    liveOffers = [];
   } else {
     const isChineseQuery = /[\u4e00-\u9fa5]/.test(plan.originalQuery);
     const hasDeepSeek = Boolean(process.env.DEEPSEEK_API_KEY?.trim());
@@ -3963,49 +4064,49 @@ export async function searchInternetOffers(params: {
       tavily,
       searxng,
     ] = await Promise.all([
-      isChineseQuery ? fetchNowcoderJobOffers(plan.originalQuery, fetchLimit) : Promise.resolve([]),
+      isChineseQuery ? fetchNowcoderJobOffers(plan.originalQuery, fetchLimit, signal) : Promise.resolve([]),
       isChineseQuery && !hasDeepSeek && scale !== "startup"
-        ? fetchXiaohongshuJobOffers(plan.originalQuery, fetchLimit)
+        ? fetchXiaohongshuJobOffers(plan.originalQuery, fetchLimit, signal)
         : Promise.resolve([]),
       isChineseQuery && !hasDeepSeek && scale !== "startup"
-        ? fetchKuaishouJobOffers(plan.originalQuery, fetchLimit)
+        ? fetchKuaishouJobOffers(plan.originalQuery, fetchLimit, signal)
         : Promise.resolve([]),
       isChineseQuery && scale !== "startup"
-        ? fetchTencentJobOffers(plan.originalQuery, fetchLimit)
+        ? fetchTencentJobOffers(plan.originalQuery, fetchLimit, signal)
         : Promise.resolve([]),
-      isChineseQuery ? fetchV2exJobOffers(plan.filterTerms, fetchLimit) : Promise.resolve([]),
+      isChineseQuery ? fetchV2exJobOffers(plan.filterTerms, fetchLimit, signal) : Promise.resolve([]),
       isChineseQuery && !hasDeepSeek
-        ? fetchEleduckJobOffers(plan.filterTerms, fetchLimit)
+        ? fetchEleduckJobOffers(plan.filterTerms, fetchLimit, signal)
         : Promise.resolve([]),
       runGlobalBoards
-        ? fetchRemotiveOffers(plan.englishQueries[0] ?? plan.originalQuery, plan.filterMatchers, fetchLimit)
+        ? fetchRemotiveOffers(plan.englishQueries[0] ?? plan.originalQuery, plan.filterMatchers, fetchLimit, 4500, signal)
         : Promise.resolve([]),
       runGlobalBoards && !hasDeepSeek
-        ? fetchArbeitnowOffers(plan.filterMatchers, fetchLimit)
+        ? fetchArbeitnowOffers(plan.filterMatchers, fetchLimit, 4500, signal)
         : Promise.resolve([]),
       runGlobalBoards && !hasDeepSeek
-        ? fetchRemoteOkOffers(plan.filterMatchers, fetchLimit)
+        ? fetchRemoteOkOffers(plan.filterMatchers, fetchLimit, 5000, signal)
         : Promise.resolve([]),
       runGlobalBoards && !hasDeepSeek && !isChineseQuery
-        ? fetchJobicyOffers(plan.filterMatchers, fetchLimit)
+        ? fetchJobicyOffers(plan.filterMatchers, fetchLimit, 5000, signal)
         : Promise.resolve([]),
       runGlobalBoards && !hasDeepSeek
-        ? fetchHimalayasOffers(plan.filterMatchers, fetchLimit)
+        ? fetchHimalayasOffers(plan.filterMatchers, fetchLimit, 5000, signal)
         : Promise.resolve([]),
       runGlobalBoards && !hasDeepSeek && !isChineseQuery
-        ? fetchWwrOffers(plan.filterMatchers, fetchLimit)
+        ? fetchWwrOffers(plan.filterMatchers, fetchLimit, 5000, signal)
         : Promise.resolve([]),
       greenhouseLimit > 0
-        ? fetchGreenhouseOffers(plan.filterMatchers, fetchLimit, scale, 4500, greenhouseLimit)
+        ? fetchGreenhouseOffers(plan.filterMatchers, fetchLimit, scale, 4500, greenhouseLimit, signal)
         : Promise.resolve([]),
-      fetchDeepSeekSearchOffers(plan.originalQuery, fetchLimit, scale),
-      fetchTavilyOffers(plan.originalQuery, fetchLimit),
-      fetchSearxngOffers(plan.originalQuery, fetchLimit),
+      fetchDeepSeekSearchOffers(plan.originalQuery, fetchLimit, scale, signal),
+      fetchTavilyOffers(plan.originalQuery, fetchLimit, signal),
+      fetchSearxngOffers(plan.originalQuery, fetchLimit, signal),
     ]);
     const remotive =
-      !runGlobalBoards || primaryRemotive.length > 0 || !plan.englishQueries[1]
+      signal?.aborted || !runGlobalBoards || primaryRemotive.length > 0 || !plan.englishQueries[1]
         ? primaryRemotive
-        : await fetchRemotiveOffers(plan.englishQueries[1], plan.filterMatchers, fetchLimit, 3500);
+        : await fetchRemotiveOffers(plan.englishQueries[1], plan.filterMatchers, fetchLimit, 3500, signal);
 
     const domesticLive = [
       ...deepseekSearch.filter((o) => /BOSS直聘|字节|腾讯|小红书|nowcoder|shixiseng/i.test(`${o.source} ${o.company} ${o.sourceUrl}`)),
@@ -4032,7 +4133,7 @@ export async function searchInternetOffers(params: {
       .map(withKnownCompanySize)
       .filter((offer) => !allowedSizes || !offer.companySize || allowedSizes.includes(offer.companySize));
 
-    if (liveOffers.length > 0) {
+    if (!signal?.aborted && liveOffers.length > 0) {
       if (feedCache.size >= LIVE_FEED_CACHE_MAX) {
         const oldestKey = feedCache.keys().next().value;
         if (oldestKey) feedCache.delete(oldestKey);
@@ -4064,6 +4165,7 @@ export async function searchInternetOffers(params: {
       excludeCompanies,
       salt,
     }),
+    signal,
   );
 
   return {
