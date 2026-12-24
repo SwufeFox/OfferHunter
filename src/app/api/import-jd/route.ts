@@ -192,7 +192,7 @@ export async function POST(req: Request) {
   // Load workspace store and best-effort public JD page concurrently (never bypasses login/CAPTCHA)
   const [db, fetchedUrlText] = await Promise.all([
     readStore(wid),
-    validJdUrl ? inspectPublicWork({ url: validJdUrl }).catch(() => "") : Promise.resolve(""),
+    validJdUrl ? inspectPublicWork({ url: validJdUrl, signal: req.signal }).catch(() => "") : Promise.resolve(""),
   ]);
 
   const textBlock = [
@@ -218,7 +218,7 @@ export async function POST(req: Request) {
   // Speculatively resolve company website and chain visual inspection concurrently with the primary LLM call
   const speculativeCompanyUrlPromise =
     companyHint || validJdUrl
-      ? resolveCompanyWebsiteUrl(companyHint, validJdUrl || undefined).catch(() => "")
+      ? resolveCompanyWebsiteUrl(companyHint, validJdUrl || undefined, speculativeAbort.signal).catch(() => "")
       : null;
   const speculativeVisualPromise = speculativeCompanyUrlPromise
     ? speculativeCompanyUrlPromise
@@ -312,10 +312,13 @@ export async function POST(req: Request) {
         candidateCompanyUrl = await resolveCompanyWebsiteUrl(
           company,
           companyHint ? validJdUrl || undefined : undefined,
+          req.signal,
         ).catch(() => "");
       }
     } else {
-      candidateCompanyUrl = await resolveCompanyWebsiteUrl(company, validJdUrl || undefined).catch(() => "");
+      candidateCompanyUrl = await resolveCompanyWebsiteUrl(company, validJdUrl || undefined, req.signal).catch(
+        () => "",
+      );
     }
   }
 

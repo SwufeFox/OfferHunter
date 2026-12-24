@@ -84,6 +84,7 @@ export function createMentorTools(state: MentorRunState, firstProfile = false): 
           url: typeof args.url === "string" ? args.url : undefined,
           githubAuthor: typeof args.githubAuthor === "string" ? args.githubAuthor : undefined,
           repoKeyword: typeof args.repoKeyword === "string" ? args.repoKeyword : undefined,
+          signal,
         });
         signal?.throwIfAborted();
         return { text };
@@ -129,7 +130,7 @@ export function createMentorTools(state: MentorRunState, firstProfile = false): 
       async execute(args, _ctx, signal) {
         signal?.throwIfAborted();
         const urls = Array.isArray(args.urls) ? args.urls.map(String) : [];
-        const audits = await auditUrlsAccessibility(urls);
+        const audits = await auditUrlsAccessibility(urls, signal);
         signal?.throwIfAborted();
         state.linkAudits = audits;
         return {
