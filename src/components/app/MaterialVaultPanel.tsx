@@ -511,6 +511,7 @@ export function MaterialVaultPanel({
       )}
       <ConfirmDialog
         open={Boolean(pendingDeleteId)}
+        cssScope="material-vault"
         title="从素材库删除这份素材？"
         description="删除后将不再参与后续的简历点评和生成。"
         confirmLabel="删除"

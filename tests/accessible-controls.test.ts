@@ -299,7 +299,7 @@ console.log(JSON.stringify({ outlinedHtml, embeddedHtml, textareaHtml, selectHtm
       "src/components/app/ImportJdDrawer.tsx",
       "src/components/app/WebsiteStyle.tsx",
       "src/components/app/MaterialVaultPanel.tsx",
-      "src/components/app/FeedbackAndPrivacyBar.tsx",
+      "src/components/app/FeedbackDialog.tsx",
       "src/components/app/AccountTierModal.tsx",
       "src/components/app/InviteGateModal.tsx",
     ];

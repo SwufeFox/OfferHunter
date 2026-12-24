@@ -20,6 +20,9 @@ export async function resolve(specifier, context, nextResolve) {
   if (specifier === "next/server") {
     return nextResolve("next/server.js", context);
   }
+  if (specifier === "next/dynamic") {
+    return nextResolve("next/dynamic.js", context);
+  }
   if (specifier.startsWith("@/")) {
     const abs = path.join(rootDir, "src", specifier.slice(2));
     const resolved = resolveWithExt(abs);

@@ -1,0 +1,10 @@
+/* @lazy-scope feedback-dialog */
+/* Scoped Tailwind utilities for lazy-loaded FeedbackDialog chunk (no Preflight) */
+@layer theme, base, components, utilities;
+@import "tailwindcss/theme.css" layer(theme);
+@import "tailwindcss/utilities.css" layer(utilities) source(none);
+
+@source "./FeedbackDialog.tsx";
+@source "../ui/AccessibleControls.tsx";
+@source "../ui/AccessibleDialog.tsx";
+@source "../ui/FormField.tsx";

@@ -12,6 +12,7 @@ interface ConfirmDialogProps {
   cancelLabel?: string;
   destructive?: boolean;
   busy?: boolean;
+  cssScope?: string;
   fallbackFocusRef?: RefObject<HTMLElement | null>;
   onConfirm: () => void | Promise<void>;
   onCancel: () => void;
@@ -25,6 +26,7 @@ export function ConfirmDialog({
   cancelLabel = "取消",
   destructive = true,
   busy = false,
+  cssScope,
   fallbackFocusRef,
   onConfirm,
   onCancel,
@@ -38,6 +40,7 @@ export function ConfirmDialog({
       role="alertdialog"
       hasDescription={Boolean(description)}
       busy={busy}
+      cssScope={cssScope}
       initialFocusRef={cancelButtonRef}
       fallbackFocusRef={fallbackFocusRef}
       backdropClassName="bg-black/35 p-2 backdrop-blur-[2px] sm:p-4"

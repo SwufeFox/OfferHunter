@@ -10,7 +10,7 @@ export interface StepSliderOption<T extends string> {
   hint?: string;
 }
 
-interface TactileStepSliderProps<T extends string> {
+export interface TactileStepSliderProps<T extends string> {
   label?: string;
   options: readonly StepSliderOption<T>[];
   value: T;
