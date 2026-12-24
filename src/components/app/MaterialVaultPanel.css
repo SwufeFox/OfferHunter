@@ -1,0 +1,11 @@
+/* @lazy-scope material-vault */
+/* Scoped Tailwind utilities for lazy-loaded MaterialVaultPanel chunk (no Preflight) */
+@layer theme, base, components, utilities;
+@import "tailwindcss/theme.css" layer(theme);
+@import "tailwindcss/utilities.css" layer(utilities) source(none);
+
+@source "./MaterialVaultPanel.tsx";
+@source "../ui/AccessibleControls.tsx";
+@source "../ui/AccessibleDialog.tsx";
+@source "../ui/ConfirmDialog.tsx";
+@source "../ui/FormField.tsx";

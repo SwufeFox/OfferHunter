@@ -1835,6 +1835,7 @@ export const OfferHuntWorkspace = memo(function OfferHuntWorkspace({
       )}
       <ConfirmDialog
         open={Boolean(pendingDeleteOffer)}
+        cssScope="radar"
         title={`移除 ${pendingDeleteOffer?.company ?? ""} 的投递记录？`}
         description="移除后将一并删除对应的定制简历和备注。"
         confirmLabel="移除"

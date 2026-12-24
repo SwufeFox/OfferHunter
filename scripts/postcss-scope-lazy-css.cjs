@@ -15,6 +15,9 @@ const FILE_SCOPE_MAP = {
   "OfferHuntWorkspace.css": "radar",
   "AccountTierModal.css": "account-modal",
   "InviteGateModal.css": "invite-gate",
+  "MaterialVaultPanel.css": "material-vault",
+  "TactileStepSlider.css": "tone-slider",
+  "FeedbackDialog.css": "feedback-dialog",
 };
 
 function splitSelectors(selectorText) {

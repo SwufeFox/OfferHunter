@@ -11,6 +11,8 @@
 @source "./app/WebsiteStyle.tsx";
 @source "./app/DeferredMotionConfig.tsx";
 @source "./ui/AccessibleControls.tsx";
+@source "./ui/AccessibleDialog.tsx";
+@source "./ui/ConfirmDialog.tsx";
 @source "./ui/AgentStageTimeline.tsx";
 @source "./ui/DinoRunnerGame.tsx";
 @source "./ui/ElapsedTimer.tsx";

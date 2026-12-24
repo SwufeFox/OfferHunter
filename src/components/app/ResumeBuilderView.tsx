@@ -2339,6 +2339,7 @@ export const ResumeBuilderView = memo(function ResumeBuilderView({
 
       <ConfirmDialog
         open={Boolean(pendingDeleteId)}
+        cssScope="builder"
         title="删除这个简历版本？"
         description="对应的本地修改也会一并移除，但不会影响你的个人档案和素材库。"
         confirmLabel="删除"

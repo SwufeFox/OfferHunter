@@ -7,22 +7,17 @@
 @source "./not-found.tsx";
 @source "../components/app/AppHeaderIslands.tsx";
 @source "../components/app/FeedbackAndPrivacyBar.tsx";
-@source "../components/app/MaterialVaultPanel.tsx";
 @source "../components/app/MotionPreferenceProvider.tsx";
 @source "../components/app/ProfileMentorView.tsx";
 @source "../components/app/TierBadgeButton.tsx";
 @source "../components/material/MaterialProvider.tsx";
 @source "../components/ui/AccessibleControls.tsx";
-@source "../components/ui/AccessibleDialog.tsx";
-@source "../components/ui/ConfirmDialog.tsx";
 @source "../components/ui/DynamicNavIcons.tsx";
 @source "../components/ui/ElapsedTimer.tsx";
-@source "../components/ui/FormField.tsx";
 @source "../components/ui/GeminiSpark.tsx";
 @source "../components/ui/LiveAnnouncer.tsx";
 @source "../components/ui/StepStatusIndicator.tsx";
 @source "../components/ui/Tabs.tsx";
-@source "../components/ui/TactileStepSlider.tsx";
 
 :root {
   /* Crisp Tailwind radius scale */
